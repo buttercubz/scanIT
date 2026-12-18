@@ -66,6 +66,10 @@ public enum STLExport {
         public var source: ScaleSource
         /// La pieza se orientó con el plano de la hoja: queda apoyada en la cama como estaba durante la captura.
         public var alignedToSheet: Bool
+        /// Orientada con la vertical de la mesa que midió ARKit (captura guiada).
+        public var alignedToTable: Bool
+        /// Recorte con el volumen de la captura guiada, si se aplicó.
+        public var crop: MeshCrop.Report?
     }
 
     /// - Parameter alignToSheet: `nil` = automático (alinear si hay escala por hoja). Si no se alinea,
@@ -75,15 +79,18 @@ public enum STLExport {
                               convertYUpToZUp: Bool = true, placeOnBed: Bool = true,
                               to destination: URL? = nil) throws -> Report {
         let manifest = try folder.readManifest()
-        guard let objURL = ReconOutputs.objURL(for: folder) else { throw ReconError.missingModel }
-        let mesh = try OBJReader.read(url: objURL).mesh
+        // Recortada con el volumen de la captura guiada (mesa, suelo y restos fuera) y orientada con la mesa real.
+        let part = try PartGeometry.load(folder: folder)
+        let mesh = part.mesh
         // Mismo sistema que el diagnóstico (`PartFrame`): mm, Z arriba, apoyada en la cama.
         let frame = PartFrame.make(manifest: manifest, mesh: mesh, factorOverride: factorOverride, alignToSheet: alignToSheet,
-                                   convertYUpToZUp: convertYUpToZUp, placeOnBed: placeOnBed)
+                                   convertYUpToZUp: convertYUpToZUp, placeOnBed: placeOnBed, tableUp: part.tableUp)
         var options = STLWriter.Options(scale: 1, convertYUpToZUp: false, placeOnBed: false)
-        options.header = "scanIT \(manifest.name) escala=\(String(format: "%.5f", frame.factor)) (\(frame.source.rawValue)) mm\(frame.alignedToSheet ? " hoja" : "")"
+        options.header = "scanIT \(manifest.name) escala=\(String(format: "%.5f", frame.factor)) (\(frame.source.rawValue)) mm"
+            + (frame.alignedToSheet ? " hoja" : frame.alignedToTable ? " mesa" : "") + (part.cropReport != nil ? " recortada" : "")
         let url = destination ?? folder.scaledSTLURL
         let summary = try STLWriter.writeBinary(mesh: frame.transform(mesh), to: url, options: options)
-        return Report(url: url, summary: summary, factor: frame.factor, source: frame.source, alignedToSheet: frame.alignedToSheet)
+        return Report(url: url, summary: summary, factor: frame.factor, source: frame.source, alignedToSheet: frame.alignedToSheet,
+                      alignedToTable: frame.alignedToTable, crop: part.cropReport)
     }
 }

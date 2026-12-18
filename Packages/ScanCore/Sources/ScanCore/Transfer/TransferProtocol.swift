@@ -75,12 +75,19 @@ public struct LiveCaptureState: Codable, Sendable, Equatable {
     public var messageIsWarning: Bool
     /// Archivos que el iPhone aún no ha podido subir.
     public var pendingUploads: Int
+    /// Captura guiada: pasada en curso (1 normal, 2 volteada…), si la cúpula es de pieza volteada y puntos ya hechos.
+    public var domePass: Int?
+    public var domeFlipped: Bool?
+    public var domeCaptured: [Int]?
+    /// El usuario descartó el escaneo en el iPhone: el Mac lo manda a la Papelera.
+    public var cancelled: Bool?
 
     public init(sessionID: UUID? = nil, sessionName: String? = nil, shotCount: Int = 0, ring: CaptureRing = .low,
                 ringCounts: [String: Int] = [:], coveredSectors: [String: [Int]] = [:], sectorsPerRing: Int = 24,
                 currentSector: Int? = nil, elevationDegrees: Double? = nil, opticsLocked: Bool = false,
                 captureMode: CaptureMode = .heif48, depthStrategy: DepthStrategy? = nil, autoShutter: Bool = false,
-                message: String? = nil, messageIsWarning: Bool = false, pendingUploads: Int = 0) {
+                message: String? = nil, messageIsWarning: Bool = false, pendingUploads: Int = 0,
+                domePass: Int? = nil, domeFlipped: Bool? = nil, domeCaptured: [Int]? = nil, cancelled: Bool? = nil) {
         self.sessionID = sessionID
         self.sessionName = sessionName
         self.shotCount = shotCount
@@ -97,6 +104,10 @@ public struct LiveCaptureState: Codable, Sendable, Equatable {
         self.message = message
         self.messageIsWarning = messageIsWarning
         self.pendingUploads = pendingUploads
+        self.domePass = domePass
+        self.domeFlipped = domeFlipped
+        self.domeCaptured = domeCaptured
+        self.cancelled = cancelled
     }
 }
 

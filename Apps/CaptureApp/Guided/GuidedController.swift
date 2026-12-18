@@ -1,0 +1,336 @@
+import CoreGraphics
+import Foundation
+import Observation
+import ScanCore
+import UIKit
+import simd
+
+/// Lo que cambia ~30 veces por segundo (pose para dibujar la cúpula). Aparte del controlador para que solo se
+/// redibuje la capa que lo usa, no toda la pantalla.
+@MainActor
+@Observable
+final class GuidedOverlay {
+    var frame: GuidedFrame?
+    var holdProgress = 0.0
+}
+
+/// Captura guiada: encuentra la pieza, dibuja la cúpula de puntos a su alrededor y dispara sola en cada punto.
+@MainActor
+@Observable
+final class GuidedController {
+    enum Phase: Equatable {
+        /// Buscando la pieza (silueta en vivo); «Empezar» la fija.
+        case aiming
+        case locating
+        case scanning
+        case paused
+        /// Cúpula completa: voltear la pieza o terminar.
+        case passComplete
+        /// Terminado: se está sincronizando o ya está en el Mac.
+        case finished
+    }
+
+    struct Layers: Equatable {
+        var outline = true
+        var dome = true
+        var radar = true
+    }
+
+    weak var model: CaptureModel?
+    let overlay = GuidedOverlay()
+    private(set) var source: (any GuidedSource)?
+
+    var phase: Phase = .aiming
+    var layers = Layers()
+    /// Silueta de la pieza en vivo (para el contorno) y su imagen ya coloreada.
+    private(set) var mask: LiveObjectMask?
+    private(set) var maskImage: CGImage?
+    /// Punto de la imagen donde está la pieza a escanear (centro de la pantalla o donde se toque).
+    var focus = CGPoint(x: 0.5, y: 0.5)
+    /// Pista que se muestra: cambia como mucho cada ~0,35 s para que el texto no parpadee entre «quieto» y «rodea».
+    private(set) var hint: GuidedShutter.Hint?
+    private var hintChangedAt: TimeInterval = 0
+    /// Punto de la cúpula al que guiar ahora (se resalta en la cúpula y en el mapa).
+    private(set) var nextTarget: DomeTarget?
+    private(set) var trackingProblem: String?
+    private(set) var shutter: GuidedShutter?
+    private(set) var pass = 1
+    private(set) var flipped = false
+    private(set) var objectRadius = 0.05
+    private(set) var lastCapturedTarget: Int?
+    private(set) var isCapturing = false
+    private(set) var errorText: String?
+    /// Vista previa del simulador (en el iPhone la cámara la dibuja ARKit).
+    private(set) var simulatedPreview: CGImage?
+
+    private var active = false
+    private var maskTask: Task<Void, Never>?
+    private let impact = UIImpactFeedbackGenerator(style: .rigid)
+    private let notify = UINotificationFeedbackGenerator()
+
+    var dome: CaptureDome { shutter?.dome ?? .standard(flipped: flipped) }
+    var captured: Set<Int> { shutter?.captured ?? [] }
+    var isSimulated: Bool { source?.arSession == nil }
+
+    // MARK: Ciclo de vida
+
+    func activate() {
+        guard !active else { return }
+        active = true
+        if source == nil {
+            #if targetEnvironment(simulator)
+            source = SimulatedGuidedSource()
+            #else
+            source = ARGuidedSource()
+            #endif
+        }
+        guard let source else { return }
+        source.onFrame = { [weak self] frame in self?.handle(frame) }
+        source.onPreview = { [weak self] image in
+            guard let self else { return }
+            self.model?.relayPreview(image)
+            if self.isSimulated { self.simulatedPreview = image }
+        }
+        do {
+            try source.start()
+            errorText = nil
+        } catch {
+            errorText = error.localizedDescription
+        }
+        startMaskLoop()
+    }
+
+    func deactivate() {
+        active = false
+        maskTask?.cancel()
+        maskTask = nil
+        source?.stop()
+    }
+
+    /// Silueta de la pieza unas 3 veces por segundo (Vision en el Neural Engine; en el simulador, la escena).
+    private func startMaskLoop() {
+        maskTask?.cancel()
+        maskTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let source = self.source else { return }
+                let interval = self.phase == .scanning ? 500 : 300
+                if self.layers.outline || self.phase == .aiming {
+                    let mask = await source.detectObject(focus: self.focus)
+                    self.mask = mask
+                    self.maskImage = mask?.overlayImage(red: 0.25, green: 0.7, blue: 1)
+                }
+                try? await Task.sleep(for: .milliseconds(interval))
+            }
+        }
+    }
+
+    // MARK: Pasos
+
+    /// Fija la pieza y empieza a fotografiar.
+    func begin() async {
+        guard let model, let source, phase == .aiming else { return }
+        phase = .locating
+        do {
+            if model.folder == nil { try model.newSession(guided: true) }
+        } catch {
+            errorText = error.localizedDescription
+            phase = .aiming
+            return
+        }
+        if let params = await source.lockOptics() { model.setCameraParameters(params) }
+        var estimate: ObjectLocator.Estimate?
+        if let mask { estimate = await source.locateObject(mask: mask) }
+        if estimate == nil, let frame = overlay.frame {
+            // Sin silueta ni puntos: la pieza a 30 cm delante de la cámara.
+            estimate = ObjectLocator.Estimate(center: frame.position + frame.forward * 0.3, radius: 0.05, height: 0.1, tableHeight: nil)
+            model.say("No veo bien la pieza: centrada a 30 cm. Mejor con buena luz y la pieza destacando del fondo", warning: true)
+        }
+        guard let estimate else {
+            phase = .aiming
+            return
+        }
+        objectRadius = estimate.radius
+        let dome = CaptureDome.standard(flipped: flipped)
+        shutter = GuidedShutter(dome: dome, center: estimate.center)
+        model.beginGuidedPass(GuidedCaptureInfo.Pass(
+            id: pass, flipped: flipped, center: estimate.center.vector3, radius: estimate.radius, height: estimate.height,
+            tableHeight: estimate.tableHeight, targetsTotal: dome.targets.count))
+        impact.prepare()
+        phase = .scanning
+        model.say(String(format: "Pieza fijada: unos %.0f × %.0f cm. Rodéala despacio", estimate.radius * 200, estimate.height * 100))
+    }
+
+    func pause() { if phase == .scanning { phase = .paused; source?.follow(nil) } }
+    func resume() { if phase == .paused { phase = .scanning } }
+
+    /// Segunda pasada con la pieza volteada (para la base). ARKit empieza un mundo nuevo y hay que volver a fijarla.
+    func flipPart() {
+        guard phase == .passComplete else { return }
+        pass += 1
+        flipped = true
+        shutter = nil
+        source?.unlockOptics()
+        source?.resetWorld()
+        phase = .aiming
+        model?.say("Voltea la pieza, apunta a ella y toca «Seguir»")
+    }
+
+    func finish() {
+        source?.follow(nil)
+        model?.finishScan()
+        phase = .finished
+    }
+
+    /// Descarta el escaneo en curso (fotos incluidas).
+    func cancel() {
+        model?.cancelScan()
+        reset()
+    }
+
+    /// Lista para una pieza nueva.
+    func reset() {
+        let newWorld = pass > 1
+        shutter = nil
+        pass = 1
+        flipped = false
+        hint = nil
+        lastCapturedTarget = nil
+        source?.unlockOptics()
+        source?.follow(nil)
+        if newWorld { source?.resetWorld() }
+        phase = .aiming
+    }
+
+    // MARK: Fotogramas y disparo
+
+    private func handle(_ frame: GuidedFrame) {
+        overlay.frame = frame
+        trackingProblem = frame.trackingProblem
+        guard phase == .scanning, var shutter else {
+            if overlay.holdProgress != 0 { overlay.holdProgress = 0 }
+            if phase != .scanning, hint != nil { hint = nil; nextTarget = nil }
+            return
+        }
+        let decision = shutter.update(GuidedShutter.Frame(time: frame.time, cameraPosition: frame.position, cameraForward: frame.forward,
+                                                          trackingNormal: frame.trackingNormal, busy: isCapturing))
+        self.shutter = shutter
+        if decision.hint != hint, frame.time - hintChangedAt >= 0.35 || Self.urgent(decision.hint) {
+            hint = decision.hint
+            hintChangedAt = frame.time
+        }
+        if decision.next?.id != nextTarget?.id { nextTarget = decision.next }
+        source?.follow(decision.hint)
+        if case .holdSteady(let p) = decision.hint { overlay.holdProgress = p } else if overlay.holdProgress != 0 { overlay.holdProgress = 0 }
+        if let target = decision.fire { Task { await capture(target, distance: decision.view.distance) } }
+    }
+
+    private func capture(_ target: DomeTarget, distance: Double) async {
+        guard let source, let model, !isCapturing else { return }
+        isCapturing = true
+        defer { isCapturing = false }
+        do {
+            let shot = try await source.capture()
+            if case .retry(let message) = model.sharpnessVerdict(shot.photo) {
+                shutter?.shotRejected()
+                model.say(message, warning: true)
+                return
+            }
+            let band = target.band
+            let view = CaptureDome.direction(camera: shot.position, center: shutter?.center ?? shot.position + shot.forward * 0.3)
+            try await model.storeGuidedShot(shot, target: target.id, view: view, ring: band.ring(flipped: flipped), pass: pass,
+                                            photoSize: source.photoSize)
+            shutter?.markCaptured(target.id, distance: distance)
+            lastCapturedTarget = target.id
+            impact.impactOccurred()
+            refineCenter()
+            let progress = dome.progress(of: band, captured: captured)
+            if shutter?.isComplete == true {
+                notify.notificationOccurred(.success)
+                phase = .passComplete
+                source.follow(nil)
+                model.say(flipped ? "Base completa" : "Cúpula completa: \(captured.count) fotos")
+            } else if progress.done == progress.total {
+                notify.notificationOccurred(.success)
+                model.say("Anillo \(band.displayName.lowercased()) completo · ahora más alto")
+            } else {
+                model.say("\(captured.count) de \(dome.targets.count)")
+            }
+        } catch {
+            shutter?.shotRejected()
+            model.say(error.localizedDescription, warning: true)
+        }
+    }
+
+    /// Con las fotos ya hechas, el cruce de los ejes ópticos afina dónde está de verdad la pieza.
+    private func refineCenter() {
+        guard let shutter, let model else { return }
+        let rays = model.guidedRays(pass: pass)
+        if let center = ObjectLocator.refinedCenter(initial: shutter.center, rays: rays),
+           simd_length(center - shutter.center) > 0.003 {
+            self.shutter?.center = center
+            model.updateGuidedCenter(pass: pass, center: center)
+        }
+    }
+
+    /// Pistas que se muestran al momento (no esperan al ritmo de refresco del texto).
+    private static func urgent(_ hint: GuidedShutter.Hint) -> Bool {
+        switch hint {
+        case .trackingLimited, .aimAtObject, .complete: true
+        default: false
+        }
+    }
+
+    // MARK: Textos
+
+    var hintText: String {
+        if let trackingProblem, phase == .scanning || phase == .aiming { return trackingProblem }
+        switch phase {
+        case .aiming:
+            if mask == nil { return flipped ? "Apunta a la pieza volteada" : "Apunta a la pieza" }
+            return flipped ? "Toca «Seguir» para fotografiar la base" : "Toca «Empezar»: la app hará las fotos sola"
+        case .locating: return "Midiendo la pieza…"
+        case .paused: return "En pausa"
+        case .passComplete: return flipped ? "Base completa" : "Cúpula completa"
+        case .finished: return "Escaneo terminado"
+        case .scanning: break
+        }
+        switch hint {
+        case .trackingLimited?: return "Seguimiento limitado"
+        case .aimAtObject?: return "Apunta a la pieza"
+        case .moveCloser?: return "Acércate un poco"
+        case .moveFarther?: return "Aléjate un poco"
+        case .slowDown?: return "Más despacio"
+        case .holdSteady?: return "Quieto…"
+        case .move(let h, let v)?:
+            if v > 12 { return "Sube y mira hacia la pieza" }
+            if v < -12 { return "Baja un poco" }
+            return h >= 0 ? "Rodea hacia la derecha" : "Rodea hacia la izquierda"
+        case .complete?: return "Cúpula completa"
+        case nil: return "Rodea la pieza despacio"
+        }
+    }
+
+    var hintSymbol: String {
+        if trackingProblem != nil { return "exclamationmark.triangle" }
+        switch phase {
+        case .aiming: return "viewfinder"
+        case .locating: return "ruler"
+        case .paused: return "pause"
+        case .passComplete, .finished: return "checkmark.circle"
+        case .scanning: break
+        }
+        switch hint {
+        case .aimAtObject?: return "scope"
+        case .moveCloser?: return "plus.magnifyingglass"
+        case .moveFarther?: return "minus.magnifyingglass"
+        case .slowDown?: return "tortoise"
+        case .holdSteady?: return "hand.raised"
+        case .move(let h, let v)?:
+            if v > 12 { return "arrow.up" }
+            if v < -12 { return "arrow.down" }
+            return h >= 0 ? "arrow.right" : "arrow.left"
+        case .complete?: return "checkmark.circle"
+        default: return "arrow.triangle.2.circlepath.camera"
+        }
+    }
+}

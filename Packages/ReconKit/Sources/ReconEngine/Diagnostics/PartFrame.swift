@@ -15,6 +15,8 @@ public struct PartFrame: Sendable {
     public var factor: Double
     public var source: ScaleSource
     public var alignedToSheet: Bool
+    /// Orientada con la vertical real que midió ARKit: queda apoyada como estaba sobre la mesa.
+    public var alignedToTable = false
 
     public func apply(_ p: SIMD3<Double>) -> SIMD3<Double> { rotation.act(p * scale) + translation }
     public func apply(_ p: SIMD3<Float>) -> SIMD3<Double> { apply(SIMD3<Double>(p)) }
@@ -30,15 +32,21 @@ public struct PartFrame: Sendable {
     /// Y arriba → Z arriba: +90° sobre X, (x, y, z) → (x, −z, y).
     public static let yUpToZUp = simd_quatd(angle: .pi / 2, axis: [1, 0, 0])
 
+    /// - Parameter tableUp: vertical real de la mesa en el sistema del modelo (captura guiada con ARKit). Sin hoja,
+    ///   la pieza se orienta con ella en vez de suponer que la Y de RealityKit es la vertical.
     public static func make(manifest: SessionManifest, mesh: TriangleMesh, factorOverride: Double? = nil,
-                            alignToSheet: Bool? = nil, convertYUpToZUp: Bool = true, placeOnBed: Bool = true) -> PartFrame {
+                            alignToSheet: Bool? = nil, convertYUpToZUp: Bool = true, placeOnBed: Bool = true,
+                            tableUp: SIMD3<Double>? = nil) -> PartFrame {
         let (factor, source) = factorOverride.map { ($0, ScaleSource.caliper) } ?? manifest.effectiveScale
         // Sin indicación expresa manda lo guardado en la sesión: STL y diagnóstico coinciden siempre.
         let align = (alignToSheet ?? manifest.alignToSheet ?? true) && manifest.markerScale != nil
+        let useTable = !align && convertYUpToZUp && tableUp.map { simd_length($0) > 0.5 } == true
         let rotation = align ? manifest.markerScale!.rotation
+            : useTable ? simd_quatd(from: simd_normalize(tableUp!), to: SIMD3(0, 0, 1))
             : convertYUpToZUp ? yUpToZUp : simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
         var frame = PartFrame(rotation: rotation, scale: 1000 * factor, translation: .zero, factor: factor,
                               source: source, alignedToSheet: align)
+        frame.alignedToTable = useTable
         if placeOnBed, !mesh.positions.isEmpty {
             var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
             for v in mesh.positions {

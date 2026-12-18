@@ -35,6 +35,12 @@ enum MeshEntityBuilder {
     /// El trabajo pesado (millones de búsquedas en un diccionario con mallas grandes) va fuera del hilo principal.
     @MainActor
     static func entity(for model: LoadedModel) async throws -> ModelEntity {
+        try await entities(for: model).textured
+    }
+
+    /// Entidad texturizada y la geometría de render (para las variantes sombreada y de cobertura, mismo orden de triángulos).
+    @MainActor
+    static func entities(for model: LoadedModel) async throws -> (textured: ModelEntity, render: RenderMesh) {
         let obj = model.obj
         let render = await Task.detached(priority: .userInitiated) { renderMesh(obj) }.value
         try Task.checkCancellation()
@@ -65,7 +71,56 @@ enum MeshEntityBuilder {
             materials = [materials.first ?? SimpleMaterial(color: .gray, isMetallic: false)]
         }
         let mesh = try await MeshResource(from: [descriptor])
-        return ModelEntity(mesh: mesh, materials: materials)
+        return (ModelEntity(mesh: mesh, materials: materials), render)
+    }
+
+    /// Misma malla sin textura, sombreada en gris claro (para ver la forma real).
+    @MainActor
+    static func shaded(_ render: RenderMesh) async throws -> ModelEntity {
+        var d = MeshDescriptor(name: "shaded")
+        d.positions = MeshBuffers.Positions(render.positions)
+        d.normals = MeshBuffers.Normals(render.normals)
+        d.primitives = .triangles(render.indices)
+        let material = SimpleMaterial(color: .init(white: 0.8, alpha: 1), roughness: 0.5, isMetallic: false)
+        return ModelEntity(mesh: try await MeshResource(from: [d]), materials: [material])
+    }
+
+    /// Mapa de cobertura: rojo sin cámaras, naranja 1–2, verde 3 o más.
+    @MainActor
+    static func coverage(_ render: RenderMesh, views: [UInt8]) async throws -> ModelEntity {
+        var d = MeshDescriptor(name: "coverage")
+        d.positions = MeshBuffers.Positions(render.positions)
+        d.normals = MeshBuffers.Normals(render.normals)
+        d.primitives = .triangles(render.indices)
+        let n = render.indices.count / 3
+        d.materials = .perFace((0..<n).map { t in
+            let v = t < views.count ? views[t] : 0
+            return v == 0 ? 0 : v < 3 ? 1 : 2
+        })
+        let materials: [any RealityKit.Material] = [
+            SimpleMaterial(color: .systemRed, roughness: 0.6, isMetallic: false),
+            SimpleMaterial(color: .systemOrange, roughness: 0.6, isMetallic: false),
+            SimpleMaterial(color: .systemGreen, roughness: 0.6, isMetallic: false),
+        ]
+        return ModelEntity(mesh: try await MeshResource(from: [d]), materials: materials)
+    }
+
+    /// La pieza tal como sale en el STL (recortada), en el color de acento.
+    @MainActor
+    static func isolated(_ mesh: TriangleMesh) async throws -> ModelEntity {
+        var normals = [SIMD3<Float>](repeating: .zero, count: mesh.positions.count)
+        for t in stride(from: 0, to: mesh.indices.count, by: 3) {
+            let a = mesh.positions[Int(mesh.indices[t])], b = mesh.positions[Int(mesh.indices[t + 1])], c = mesh.positions[Int(mesh.indices[t + 2])]
+            let nrm = simd_cross(b - a, c - a)
+            for k in 0..<3 { normals[Int(mesh.indices[t + k])] += nrm }
+        }
+        var d = MeshDescriptor(name: "isolated")
+        d.positions = MeshBuffers.Positions(mesh.positions)
+        d.normals = MeshBuffers.Normals(normals.map { simd_length($0) > 0 ? simd_normalize($0) : [0, 1, 0] })
+        d.primitives = .triangles(mesh.indices)
+        let material = SimpleMaterial(color: NSColor.controlAccentColor.blended(withFraction: 0.35, of: .white) ?? .systemBlue,
+                                      roughness: 0.45, isMetallic: false)
+        return ModelEntity(mesh: try await MeshResource(from: [d]), materials: [material])
     }
 
     nonisolated static func renderMesh(_ obj: OBJModel) -> RenderMesh {
@@ -125,6 +180,8 @@ final class OrbitARView: ARView {
     private let clickTolerance: CGFloat = 4
     private var markerEntities: [ModelEntity] = []
     private var modelEntity: Entity?
+    private var overlayEntity: Entity?
+    private var framed = false
 
     required init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -144,11 +201,28 @@ final class OrbitARView: ARView {
         modelEntity?.removeFromParent()
         modelEntity = entity
         rig.addChild(entity)
+        // Cambiar de capa (textura, sombreado, cobertura) no mueve la cámara; un modelo nuevo sí la encuadra.
+        guard !framed || simd_distance(center, target) > radius * 0.5 || abs(radius - modelRadius) > radius * 0.2 else { return }
+        framed = true
         target = center
         modelRadius = radius
         distance = radius * 3
         cameraEntity.camera.near = radius * 0.01
-        cameraEntity.camera.far = radius * 100
+        cameraEntity.camera.far = radius * 200
+        updateCamera()
+    }
+
+    func setOverlay(_ entity: Entity?) {
+        overlayEntity?.removeFromParent()
+        overlayEntity = entity
+        if let entity { rig.addChild(entity) }
+    }
+
+    /// Vuelve a encuadrar la pieza.
+    func reframe() {
+        yaw = .pi / 5
+        pitch = 0.35
+        distance = modelRadius * 3
         updateCamera()
     }
 
@@ -203,10 +277,18 @@ struct ModelViewer: NSViewRepresentable {
     var model: LoadedModel?
     var entity: ModelEntity?
     var markers: [SIMD3<Float>]
+    /// Capas superpuestas (cámaras, ARKit, volumen, cúpula); se sustituyen enteras.
+    var overlay: Entity? = nil
+    /// Cambia para pedir que la cámara vuelva a encuadrar la pieza.
+    var reframeToken = 0
+    /// Encuadre (centro xyz, radio w) si no es el de la malla entera (p. ej. la pieza aislada).
+    var frame: SIMD4<Float>? = nil
     var onPick: (SIMD3<Float>?) -> Void
 
     final class Coordinator {
         var shownEntity: ObjectIdentifier?
+        var shownOverlay: ObjectIdentifier?
+        var reframeToken = 0
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -217,8 +299,18 @@ struct ModelViewer: NSViewRepresentable {
         view.onPick = onPick
         view.rays = model?.rays
         if let entity, let model, context.coordinator.shownEntity != ObjectIdentifier(entity) {
-            view.show(entity, center: model.center, radius: model.radius)
+            let center = frame.map { SIMD3($0.x, $0.y, $0.z) } ?? model.center
+            view.show(entity, center: center, radius: frame?.w ?? model.radius)
             context.coordinator.shownEntity = ObjectIdentifier(entity)
+        }
+        let overlayID = overlay.map(ObjectIdentifier.init)
+        if overlayID != context.coordinator.shownOverlay {
+            view.setOverlay(overlay)
+            context.coordinator.shownOverlay = overlayID
+        }
+        if reframeToken != context.coordinator.reframeToken {
+            context.coordinator.reframeToken = reframeToken
+            view.reframe()
         }
         view.setMarkers(markers, radius: model?.radius ?? 0.05)
     }

@@ -92,6 +92,14 @@ public actor LiveLink {
         close()
     }
 
+    /// Corta el canal de archivos (la sincronización en curso falla y no sale nada más). Se usa al descartar un
+    /// escaneo: así ningún archivo tardío vuelve a crear en el Mac la carpeta que acaba de ir a la Papelera.
+    public func dropFileLane() {
+        fileLane?.connection.cancel()
+        fileLane = nil
+        pendingSync = nil
+    }
+
     /// Cierra el enlace. Después hay que crear otro `LiveLink`.
     public func close() {
         readerTask?.cancel()

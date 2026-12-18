@@ -6,6 +6,7 @@ import Network
 import Observation
 import ReconEngine
 import ScanCore
+import UserNotifications
 
 /// Estado de ReconStudio: biblioteca de sesiones, receptor Wi‑Fi, captura en vivo, QA, cola de reconstrucción y escala.
 @MainActor
@@ -20,9 +21,17 @@ public final class StudioModel {
         public var hasUSDZ = false
         /// Fecha de la malla: cambia con cada reconstrucción, y con ella todo lo que dependa de sus coordenadas.
         public var meshStamp: Date?
+        /// Último proceso automático (`exports/auto.json`).
+        public var autoReport: AutoReport?
+        /// Ese proceso corresponde a la captura actual y el STL sigue ahí.
+        public var autoUpToDate = false
+        public var hasSTL = false
+
+        public var thumbnailShot: ShotRecord? { manifest.activeShots.first ?? manifest.shots.first }
 
         public static func == (a: SessionItem, b: SessionItem) -> Bool {
             a.id == b.id && a.manifest == b.manifest && a.hasModel == b.hasModel && a.hasUSDZ == b.hasUSDZ && a.meshStamp == b.meshStamp
+                && a.autoReport == b.autoReport && a.autoUpToDate == b.autoUpToDate && a.hasSTL == b.hasSTL
         }
 
         public func hash(into h: inout Hasher) { h.combine(id) }
@@ -61,6 +70,36 @@ public final class StudioModel {
     public enum BannerAction: Equatable {
         case openSession(URL)
         case showLive
+        case reveal(URL)
+    }
+
+    /// Lo que se ve en el centro de la ventana para la sesión elegida.
+    public enum DetailMode: String, CaseIterable, Identifiable {
+        case model, photos, diagnostics, assistant
+        public var id: String { rawValue }
+        public var title: String {
+            switch self {
+            case .model: "Modelo"
+            case .photos: "Fotos"
+            case .diagnostics: "Diagnóstico"
+            case .assistant: "Asistente"
+            }
+        }
+        public var symbol: String {
+            switch self {
+            case .model: "cube.transparent"
+            case .photos: "photo.on.rectangle.angled"
+            case .diagnostics: "stethoscope"
+            case .assistant: "sparkles"
+            }
+        }
+    }
+
+    /// Progreso del proceso automático de una sesión.
+    public struct AutoProgress: Equatable {
+        public var stage: AutoPipeline.Stage
+        public var fraction: Double
+        public var detail: String?
     }
 
     /// Carpeta de una transferencia que nunca llegó a completarse (sin `session.json`).
@@ -99,6 +138,22 @@ public final class StudioModel {
     public var banner: Banner?
     public var incompleteTransfers: [IncompleteTransfer] = []
     public var isImporting = false
+    public var detailMode: DetailMode = .model
+    public var showInspector = true
+    /// Puntos marcados en el visor para el calibre o una cota (coordenadas del modelo).
+    public var pickedPoints: [SIMD3<Float>] = []
+
+    // MARK: Proceso automático
+
+    /// Procesar solo (de las fotos al STL) cada captura que el iPhone da por terminada.
+    public var autoProcess = UserDefaults.standard.object(forKey: "autoProcess") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoProcess, forKey: "autoProcess") }
+    }
+    public var autoQueue: [URL] = []
+    public private(set) var autoRunningID: URL?
+    public var autoProgress: AutoProgress?
+    private var autoRun: AutoPipeline.Run?
+    private var lastFeedbackSent: (stage: AutoPipeline.Stage, fraction: Double)?
 
     // MARK: Receptor Wi‑Fi
 
@@ -206,6 +261,9 @@ public final class StudioModel {
             item.meshStamp = try? obj.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
         }
         item.hasUSDZ = FileManager.default.fileExists(atPath: folder.modelUSDZURL.path)
+        item.hasSTL = FileManager.default.fileExists(atPath: folder.scaledSTLURL.path)
+        item.autoReport = AutoPipeline.loadReport(folder)
+        item.autoUpToDate = item.autoReport.map { $0.succeeded && $0.fingerprint == AutoPipeline.fingerprint(manifest) && item.hasSTL } ?? false
         return item
     }
 
@@ -252,6 +310,7 @@ public final class StudioModel {
         showLive = false
         guard id != selectedID else { return }
         selectedID = id
+        pickedPoints = []
         loadCachedQuality()
         if let s = selected, let saved = ReconSettings.load(from: s.folder.exportsDirectory.appending(path: "recon_settings.json")) {
             settings = saved
@@ -322,6 +381,7 @@ public final class StudioModel {
         switch action {
         case .openSession(let id): select(id)
         case .showLive: showLive = true
+        case .reveal(let url): reveal(url)
         }
         banner = nil
     }
@@ -455,7 +515,11 @@ public final class StudioModel {
             case .sessionCompleted(let folder):
                 sessionSynced(folder)
             case .liveState(let state):
-                live?.state = state
+                if state.cancelled == true, let id = state.sessionID {
+                    discardCancelled(sessionID: id, device: live?.deviceName)
+                } else {
+                    live?.state = state
+                }
             case .livePreview:
                 break // se atiende en `consumePreview`
             case .disconnected(let hello):
@@ -479,6 +543,11 @@ public final class StudioModel {
     private func sessionSynced(_ folder: SessionFolder) {
         let isNew = !sessions.contains { $0.id == folder.root }
         refresh(folder.root)
+        // El iPhone dio la captura por terminada: de las fotos al STL sin que nadie toque nada.
+        if autoProcess, let item = sessions.first(where: { $0.id == folder.root }), item.manifest.captureFinishedAt != nil,
+           !item.autoUpToDate, autoRunningID != item.id, !autoQueue.contains(item.id) {
+            enqueueAuto(item.id, announce: false)
+        }
         let name = sessions.first { $0.id == folder.root }?.manifest.name ?? folder.root.lastPathComponent
         if live?.isConnected == true {
             // Captura en vivo: cada foto dispara este aviso. No se anuncia ni se cambia la selección.
@@ -663,7 +732,8 @@ public final class StudioModel {
     }
 
     private func startNextIfIdle() {
-        guard !isReconstructing, runningSessionID == nil, !queue.isEmpty else { return }
+        guard !isReconstructing, runningSessionID == nil else { return }
+        guard !queue.isEmpty else { startNextAuto(); return }
         let id = queue.removeFirst()
         guard let item = sessions.first(where: { $0.id == id }) else { startNextIfIdle(); return }
         let settings = ReconSettings.load(from: item.folder.exportsDirectory.appending(path: "recon_settings.json")) ?? self.settings
@@ -755,6 +825,176 @@ public final class StudioModel {
         }
     }
 
+    // MARK: - Proceso automático
+
+    /// Procesa (de las fotos al STL) la sesión indicada o la seleccionada.
+    public func process(_ id: URL? = nil) {
+        guard let id = id ?? selectedID else { return }
+        enqueueAuto(id, announce: true)
+    }
+
+    private func enqueueAuto(_ id: URL, announce: Bool) {
+        guard sessions.contains(where: { $0.id == id }) else { return }
+        if autoRunningID == id || autoQueue.contains(id) {
+            if announce { say("Esta sesión ya se está procesando") }
+            return
+        }
+        autoQueue.append(id)
+        startNextIfIdle()
+        if announce, autoRunningID != id { say("En cola para procesar") }
+    }
+
+    /// Cancela el proceso automático en marcha (o lo quita de la cola).
+    public func cancelProcessing(_ id: URL? = nil) {
+        let target = id ?? selectedID
+        if let target, autoQueue.contains(target) {
+            autoQueue.removeAll { $0 == target }
+            return
+        }
+        autoRun?.cancel()
+    }
+
+    public func isQueuedOrProcessing(_ id: URL) -> Bool { autoRunningID == id || autoQueue.contains(id) }
+
+    private func startNextAuto() {
+        guard runningSessionID == nil, !autoQueue.isEmpty else { return }
+        let id = autoQueue.removeFirst()
+        guard let item = sessions.first(where: { $0.id == id }) else { startNextAuto(); return }
+        var options = AutoPipeline.Options()
+        if sheetInfo.isMeasured { options.sheet = sheetInfo }
+        let run = AutoPipeline.Run(folder: item.folder, options: options)
+        autoRun = run
+        autoRunningID = id
+        runningSessionID = id
+        reconBusy.value = true
+        phase = .running(label: item.manifest.name)
+        progress = 0
+        stage = AutoPipeline.Stage.quality.displayName
+        remaining = nil
+        downsamplingAlert = false
+        autoProgress = AutoProgress(stage: .quality, fraction: 0, detail: nil)
+        lastFeedbackSent = nil
+        log = [LogLine(kind: .info, text: "«\(item.manifest.name)»: proceso automático")]
+        let sessionID = item.manifest.sessionID, shots = item.manifest.shots.count
+        Task {
+            var outcome: Result<AutoReport, any Error>
+            do {
+                let report = try await run.run(progress: { p in
+                    Task { @MainActor in self.autoAdvanced(p, sessionID: sessionID, shots: shots) }
+                }, reconEvents: { event in
+                    Task { @MainActor in self.apply(event) }
+                })
+                outcome = .success(report)
+            } catch {
+                outcome = .failure(error)
+            }
+            autoFinished(item, outcome: outcome)
+        }
+    }
+
+    private func autoAdvanced(_ p: AutoPipeline.Progress, sessionID: UUID, shots: Int) {
+        guard autoRunningID != nil else { return }
+        autoProgress = AutoProgress(stage: p.stage, fraction: p.fraction, detail: p.detail)
+        progress = p.fraction
+        stage = p.stage.displayName + (p.detail.map { " · \($0)" } ?? "")
+        // Al iPhone, si sigue enlazado: solo cambios de paso o avances de un 4 % (no saturar el canal en vivo).
+        if lastFeedbackSent == nil || lastFeedbackSent!.stage != p.stage || p.fraction - lastFeedbackSent!.fraction >= 0.04 {
+            lastFeedbackSent = (p.stage, p.fraction)
+            server?.sendFeedback(LiveFeedback(sessionID: sessionID, receivedShots: shots,
+                                              status: "Procesando en el Mac · \(p.stage.displayName) \(Int(p.fraction * 100)) %",
+                                              previewProgress: p.fraction))
+        }
+    }
+
+    private func autoFinished(_ item: SessionItem, outcome: Result<AutoReport, any Error>) {
+        let id = item.id
+        autoRun = nil
+        autoRunningID = nil
+        autoProgress = nil
+        runningSessionID = nil
+        reconBusy.value = false
+        assistant.invalidate(folder: item.folder)
+        refresh(id)
+        if selectedID == id { pickedPoints = [] }
+        let name = item.manifest.name
+        switch outcome {
+        case .success(let report):
+            phase = report.warnings.isEmpty ? .finished : .finishedWithWarnings(report.warnings[0])
+            let size = report.stl.map { String(format: "%.1f × %.1f × %.1f mm", $0.sizeMillimeters[0], $0.sizeMillimeters[1], $0.sizeMillimeters[2]) } ?? ""
+            let scale = report.scale.map { Self.scaleName($0.source).lowercased() } ?? "sin escala"
+            log.append(LogLine(kind: .output, text: "STL listo: \(size) (escala: \(scale))"))
+            for w in report.warnings { log.append(LogLine(kind: .warning, text: w)) }
+            say("«\(name)» lista para imprimir: \(size)", actionTitle: "Mostrar STL", action: .reveal(item.folder.scaledSTLURL))
+            notify(title: "STL listo", body: "«\(name)» · \(size) · escala \(scale)")
+            server?.sendFeedback(LiveFeedback(sessionID: item.manifest.sessionID, receivedShots: item.manifest.shots.count,
+                                              status: "STL listo en el Mac · \(size)", hints: report.warnings,
+                                              sizeMillimeters: report.stl?.sizeMillimeters))
+        case .failure(let error):
+            let cancelled = error is CancellationError
+            phase = cancelled ? .cancelled : .failed(error.localizedDescription)
+            log.append(LogLine(kind: cancelled ? .info : .error, text: cancelled ? "Proceso cancelado" : error.localizedDescription))
+            if !cancelled {
+                say("No se pudo procesar «\(name)»: \(error.localizedDescription)", actionTitle: "Ver", action: .openSession(id))
+                server?.sendFeedback(LiveFeedback(sessionID: item.manifest.sessionID, receivedShots: item.manifest.shots.count,
+                                                  status: "No se pudo procesar en el Mac: \(error.localizedDescription)"))
+            }
+        }
+        startNextIfIdle()
+    }
+
+    /// Aviso del sistema (solo con la app empaquetada: `swift run` no tiene identificador de bundle).
+    private func notify(title: String, body: String) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            content.sound = .default
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        }
+    }
+
+    /// El iPhone descartó el escaneo: la carpeta va a la Papelera (se puede recuperar desde el Finder).
+    private func discardCancelled(sessionID: UUID, device: String?) {
+        let url = sessionsRoot.appending(path: sessionID.uuidString, directoryHint: .isDirectory)
+        let name = sessions.first { $0.id == url }?.manifest.name ?? "escaneo"
+        if autoRunningID == url { autoRun?.cancel() }
+        autoQueue.removeAll { $0 == url }
+        queue.removeAll { $0 == url }
+        if live?.sessionRoot == url { live?.sessionRoot = nil }
+        live?.state = nil
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        do {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+            appendTransfer("🗑 \(device ?? "El iPhone") descartó «\(name)»: está en la Papelera")
+            say("Escaneo descartado en el iPhone: «\(name)» está en la Papelera")
+        } catch {
+            appendTransfer("✗ No se pudo mover «\(name)» a la Papelera: \(error.localizedDescription)")
+        }
+        refresh(url)
+    }
+
+    /// Recortar (o no) la pieza con el volumen de la captura guiada al exportar y diagnosticar.
+    public func setCropEnabled(_ enabled: Bool) {
+        guard let s = selected else { return }
+        do {
+            try PartGeometry.setCropEnabled(enabled, folder: s.folder)
+            assistant.invalidate(folder: s.folder)
+            refresh(s.id)
+            cropRevision += 1
+        } catch {
+            say("No se pudo guardar el recorte: \(error.localizedDescription)")
+        }
+    }
+
+    /// Cambia cuando cambia el recorte (el visor recarga la capa de la pieza aislada).
+    public var cropRevision = 0
+
+    public func cropVolume(for item: SessionItem) -> CropVolume? {
+        PartGeometry.currentCrop(folder: item.folder, manifest: item.manifest, alignment: ARKitAlignmentFile.load(item.folder))
+    }
+
     // MARK: - Escala y exportación
 
     public func estimateLiDARScale(for folder: SessionFolder? = nil, quiet: Bool = false) async {
@@ -840,6 +1080,7 @@ public final class StudioModel {
         case .markers: "Hoja de calibración"
         case .lidar: "LiDAR"
         case .caliper: "Calibre"
+        case .arkit: "ARKit (trayectoria)"
         }
     }
 

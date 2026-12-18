@@ -1,0 +1,259 @@
+#if !targetEnvironment(simulator)
+import ARKit
+import AVFoundation
+import CoreImage
+import ImageIO
+import ScanCore
+import UIKit
+
+/// Captura guiada con ARKit: posición de la cámara en metros (cualquier iPhone, también sin LiDAR) y fotos de alta
+/// resolución tomadas sin parar el seguimiento.
+@MainActor
+final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
+    private let session = ARSession()
+    var arSession: ARSession? { session }
+    var onPreview: ((CGImage) -> Void)?
+    var onFrame: ((GuidedFrame) -> Void)?
+    private(set) var photoSize: PixelSize?
+
+    private var configuration: ARWorldTrackingConfiguration?
+    private var lastFrameTime: TimeInterval = 0
+    private var lastPreviewTime: TimeInterval = 0
+    private var previewBusy = false
+    private nonisolated let context = CIContext(options: [.cacheIntermediates: false])
+
+    static var isSupported: Bool { ARWorldTrackingConfiguration.isSupported }
+
+    func start() throws {
+        guard Self.isSupported else { throw CameraError.configuration("este iPhone no admite ARKit") }
+        let config = ARWorldTrackingConfiguration()
+        config.planeDetection = [.horizontal]
+        // El formato que ARKit recomienda para fotos de alta resolución (no agrupa píxeles del sensor).
+        if let format = ARWorldTrackingConfiguration.recommendedVideoFormatForHighResolutionFrameCapturing {
+            config.videoFormat = format
+        }
+        config.isAutoFocusEnabled = true
+        configuration = config
+        session.delegate = self
+        session.run(config)
+    }
+
+    func stop() { session.pause() }
+
+    func resetWorld() {
+        guard let configuration else { return }
+        session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
+    }
+
+    // MARK: Fotogramas
+
+    nonisolated func session(_ session: ARSession, didUpdate frame: ARFrame) {
+        // ARKit entrega en la cola principal (sin `delegateQueue`).
+        MainActor.assumeIsolated { handle(frame) }
+    }
+
+    private func handle(_ frame: ARFrame) {
+        // 30 por segundo bastan para la guía.
+        guard frame.timestamp - lastFrameTime >= 1.0 / 30 else { return }
+        lastFrameTime = frame.timestamp
+        let camera = frame.camera
+        let transform = camera.transform
+        let view = camera.viewMatrix(for: .portrait)
+        var problem: String?
+        var normal = false
+        switch camera.trackingState {
+        case .normal: normal = true
+        case .notAvailable: problem = "Iniciando la cámara…"
+        case .limited(let reason):
+            switch reason {
+            case .initializing: problem = "Mueve el teléfono despacio para empezar"
+            case .excessiveMotion: problem = "Más despacio"
+            case .insufficientFeatures: problem = "Hace falta más luz o más textura alrededor de la pieza"
+            case .relocalizing: problem = "Recuperando la posición…"
+            @unknown default: problem = "Seguimiento limitado"
+            }
+        }
+        onFrame?(GuidedFrame(
+            time: frame.timestamp, position: transform.position, forward: transform.forward, transform: transform,
+            trackingNormal: normal, trackingProblem: problem,
+            project: { p, size in
+                let world = SIMD3<Float>(Float(p.x), Float(p.y), Float(p.z))
+                guard (view * SIMD4(world, 1)).z < 0 else { return nil }
+                return camera.projectPoint(world, orientation: .portrait, viewportSize: size)
+            }))
+        sendPreview(frame)
+    }
+
+    /// Fotogramas pequeños para el enlace en vivo con el Mac (~7 por segundo, sin bloquear la interfaz).
+    private func sendPreview(_ frame: ARFrame) {
+        guard onPreview != nil, !previewBusy, frame.timestamp - lastPreviewTime >= 0.14 else { return }
+        lastPreviewTime = frame.timestamp
+        previewBusy = true
+        let buffer = PixelBufferBox(frame.capturedImage), context = context
+        Task.detached(priority: .utility) {
+            let image = Self.upright(buffer.buffer, maxSide: 480, context: context)
+            await MainActor.run {
+                self.previewBusy = false
+                if let image { self.onPreview?(image) }
+            }
+        }
+    }
+
+    private nonisolated static func upright(_ buffer: CVPixelBuffer, maxSide: CGFloat, context: CIContext) -> CGImage? {
+        let image = CIImage(cvPixelBuffer: buffer).oriented(.right)
+        let scale = min(1, maxSide / max(image.extent.width, image.extent.height))
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        return context.createCGImage(scaled, from: scaled.extent)
+    }
+
+    // MARK: Pieza
+
+    func detectObject(focus: CGPoint) async -> LiveObjectMask? {
+        guard let buffer = session.currentFrame?.capturedImage else { return nil }
+        return try? await LiveObjectMask.detect(in: buffer, orientation: .right, focus: focus)
+    }
+
+    func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate? {
+        guard let frame = session.currentFrame else { return nil }
+        let camera = frame.camera
+        let view = camera.viewMatrix(for: .portrait)
+        let viewport = CGSize(width: mask.width, height: mask.height)
+        // Puntos de ARKit que caen dentro de la silueta.
+        var points: [SIMD3<Double>] = []
+        for p in frame.rawFeaturePoints?.points ?? [] where (view * SIMD4(p, 1)).z < 0 {
+            let s = camera.projectPoint(p, orientation: .portrait, viewportSize: viewport)
+            if mask.contains(x: Int(s.x), y: Int(s.y)) { points.append(SIMD3(Double(p.x), Double(p.y), Double(p.z))) }
+        }
+        let table = tableHeight(frame: frame, mask: mask)
+        if let estimate = ObjectLocator.estimate(points: points, tableHeight: table) { return estimate }
+        // Pieza lisa (pocos puntos): rayo al centro de la silueta contra la mesa y tamaño angular de la silueta.
+        guard let table, let box = mask.boundingBox, let c = mask.centroid else { return nil }
+        let k = camera.intrinsics, res = camera.imageResolution
+        // Vertical (u, v) → imagen del sensor (x, y): x = v, y = 1 − u.
+        let px = Double(c.y) * Double(res.width), py = (1 - Double(c.x)) * Double(res.height)
+        let local = SIMD3<Float>(Float((px - Double(k[2][0])) / Double(k[0][0])), -Float((py - Double(k[2][1])) / Double(k[1][1])), -1)
+        let world = camera.transform * SIMD4(local, 0)
+        let width = 2 * atan(Double(box.width) * Double(res.height) / 2 / Double(k[1][1]))
+        let height = 2 * atan(Double(box.height) * Double(res.width) / 2 / Double(k[0][0]))
+        return ObjectLocator.estimate(rayOrigin: camera.transform.position,
+                                      rayDirection: simd_normalize(SIMD3(Double(world.x), Double(world.y), Double(world.z))),
+                                      tableHeight: table, maskWidthRadians: width, maskHeightRadians: height)
+    }
+
+    /// Altura de la mesa: rayo desde la base de la silueta contra los planos horizontales que ve ARKit.
+    private func tableHeight(frame: ARFrame, mask: LiveObjectMask) -> Double? {
+        guard let box = mask.boundingBox else { return nil }
+        for u in [box.midX, box.minX + box.width * 0.25, box.maxX - box.width * 0.25] {
+            let v = min(0.999, box.maxY + 0.01)
+            let query = frame.raycastQuery(from: CGPoint(x: v, y: 1 - u), allowing: .estimatedPlane, alignment: .horizontal)
+            if let hit = session.raycast(query).first { return Double(hit.worldTransform.columns.3.y) }
+        }
+        // Sin rayo: el plano horizontal detectado más alto que quede por debajo de la cámara.
+        let cameraY = frame.camera.transform.columns.3.y
+        return frame.anchors.compactMap { $0 as? ARPlaneAnchor }
+            .filter { $0.alignment == .horizontal && $0.transform.columns.3.y < cameraY - 0.05 }
+            .map { Double($0.transform.columns.3.y) }.max()
+    }
+
+    // MARK: Óptica
+
+    func lockOptics() async -> LockedCameraParameters? {
+        guard let configuration, let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else { return nil }
+        configuration.isAutoFocusEnabled = false
+        session.run(configuration)
+        do {
+            try device.lockForConfiguration()
+            defer { device.unlockForConfiguration() }
+            if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
+            if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
+            if device.isWhiteBalanceModeSupported(.locked) { device.whiteBalanceMode = .locked }
+        } catch {
+            return nil
+        }
+        let gains = device.deviceWhiteBalanceGains
+        return LockedCameraParameters(deviceModel: UIDevice.current.model, deviceType: device.deviceType.rawValue,
+                                      lensPosition: device.lensPosition,
+                                      exposureDurationSeconds: device.exposureDuration.seconds, iso: device.iso,
+                                      whiteBalanceGains: .init(red: gains.redGain, green: gains.greenGain, blue: gains.blueGain),
+                                      photoDimensions: photoSize ?? PixelSize(width: 0, height: 0))
+    }
+
+    func unlockOptics() {
+        if let configuration {
+            configuration.isAutoFocusEnabled = true
+            session.run(configuration)
+        }
+        guard let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera,
+              (try? device.lockForConfiguration()) != nil else { return }
+        if device.isExposureModeSupported(.continuousAutoExposure) { device.exposureMode = .continuousAutoExposure }
+        if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
+        device.unlockForConfiguration()
+    }
+
+    // MARK: Foto
+
+    func capture() async throws -> GuidedShot {
+        let settings = configuration?.videoFormat.defaultPhotoSettings
+        let raw: RawShot = try await withCheckedThrowingContinuation { cont in
+            session.captureHighResolutionFrame(using: settings) { frame, error in
+                guard let frame else {
+                    cont.resume(throwing: CameraError.captureFailed(error?.localizedDescription ?? "ARKit no devolvió la foto"))
+                    return
+                }
+                var tracking = "normal"
+                if case .limited(let r) = frame.camera.trackingState { tracking = "limited:\(r)" }
+                cont.resume(returning: RawShot(buffer: PixelBufferBox(frame.capturedImage), transform: frame.camera.transform,
+                                               intrinsics: frame.camera.intrinsics, tracking: tracking))
+            }
+        }
+        let context = context, model = UIDevice.current.model
+        let encoded = try await Task.detached(priority: .userInitiated) { try Self.encode(raw, model: model, context: context) }.value
+        photoSize = encoded.uprightSize
+        return GuidedShot(photo: CapturedPhoto(fileData: encoded.data, fileExtension: "heic", preview: nil, previewImage: encoded.preview,
+                                               depth: nil, uprightSize: encoded.uprightSize, intrinsics: encoded.intrinsics),
+                          position: raw.transform.position, forward: raw.transform.forward, transform: raw.transform,
+                          tracking: raw.tracking)
+    }
+
+    private struct RawShot: Sendable {
+        var buffer: PixelBufferBox
+        var transform: simd_float4x4
+        var intrinsics: simd_float3x3
+        var tracking: String
+    }
+
+    private struct Encoded: Sendable {
+        var data: Data
+        var preview: CGImage?
+        var uprightSize: PixelSize
+        var intrinsics: CameraIntrinsics
+    }
+
+    /// HEIC ya en vertical, con la focal equivalente en el EXIF (RealityKit la usa como punto de partida).
+    private nonisolated static func encode(_ raw: RawShot, model: String, context: CIContext) throws -> Encoded {
+        let buffer = raw.buffer.buffer
+        let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
+        let k = raw.intrinsics
+        let fx = Double(k[0][0]), fy = Double(k[1][1]), cx = Double(k[2][0]), cy = Double(k[2][1])
+        // Girar 90° a la derecha: u = H − y, v = x.
+        let uprightSize = PixelSize(width: h, height: w)
+        let intrinsics = CameraIntrinsics(fx: fy, fy: fx, cx: Double(h) - cy, cy: cx, referenceSize: uprightSize)
+        let focal35 = Int((fx * 43.27 / Double(w * w + h * h).squareRoot()).rounded())
+        let image = CIImage(cvPixelBuffer: buffer).oriented(.right).settingProperties([
+            kCGImagePropertyExifDictionary: [kCGImagePropertyExifFocalLenIn35mmFilm: focal35],
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "Apple", kCGImagePropertyTIFFModel: model + " · ARKit"],
+        ])
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let data = context.heifRepresentation(of: image, format: .RGBA8, colorSpace: space,
+                                                    options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92])
+        else { throw CameraError.captureFailed("no se pudo codificar la foto") }
+        return Encoded(data: data, preview: upright(buffer, maxSide: 1024, context: context), uprightSize: uprightSize, intrinsics: intrinsics)
+    }
+}
+
+/// `CVPixelBuffer` entre tareas: ARKit no lo vuelve a escribir una vez entregado el fotograma.
+struct PixelBufferBox: @unchecked Sendable {
+    let buffer: CVPixelBuffer
+    init(_ buffer: CVPixelBuffer) { self.buffer = buffer }
+}
+#endif

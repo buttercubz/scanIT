@@ -219,6 +219,10 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
     /// Inclinación de la cámara respecto al horizonte, en grados (negativo = mirando hacia abajo).
     public var pitchDegrees: Double?
     public var capturedAt: Date
+    /// Pose de ARKit (solo captura guiada): da la escala sin LiDAR ni hoja y el volumen de recorte.
+    public var arkit: ARKitShotPose?
+    /// Punto de la cúpula guiada que cubrió esta toma (`CaptureDome`).
+    public var domeTarget: Int?
     /// Marcado en el Mac durante la curación; no se envía a reconstrucción.
     public var excluded: Bool
     public var exclusionReason: String?
@@ -242,6 +246,8 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
         yawDegrees: Double? = nil,
         pitchDegrees: Double? = nil,
         capturedAt: Date = Date(),
+        arkit: ARKitShotPose? = nil,
+        domeTarget: Int? = nil,
         excluded: Bool = false,
         exclusionReason: String? = nil
     ) {
@@ -261,13 +267,15 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
         self.yawDegrees = yawDegrees
         self.pitchDegrees = pitchDegrees
         self.capturedAt = capturedAt
+        self.arkit = arkit
+        self.domeTarget = domeTarget
         self.excluded = excluded
         self.exclusionReason = exclusionReason
     }
 
     private enum CodingKeys: String, CodingKey {
         case index, frameFile, sha256, byteCount, maskFile, maskSHA256, depthFile, depthSHA256, intrinsics, imageSize, metaFile
-        case gravity, ring, yawDegrees, pitchDegrees, capturedAt, excluded, exclusionReason
+        case gravity, ring, yawDegrees, pitchDegrees, capturedAt, arkit, domeTarget, excluded, exclusionReason
     }
 
     public init(from decoder: any Decoder) throws {
@@ -288,6 +296,8 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
         yawDegrees = try c.decodeIfPresent(Double.self, forKey: .yawDegrees)
         pitchDegrees = try c.decodeIfPresent(Double.self, forKey: .pitchDegrees)
         capturedAt = try c.decodeIfPresent(Date.self, forKey: .capturedAt) ?? Date(timeIntervalSince1970: 0)
+        arkit = (try? c.decodeIfPresent(ARKitShotPose.self, forKey: .arkit)) ?? nil
+        domeTarget = try c.decodeIfPresent(Int.self, forKey: .domeTarget)
         excluded = try c.decodeIfPresent(Bool.self, forKey: .excluded) ?? false
         exclusionReason = try c.decodeIfPresent(String.self, forKey: .exclusionReason)
     }
@@ -319,6 +329,8 @@ public enum ScaleSource: String, Codable, Sendable, CaseIterable {
     case markers
     case lidar
     case caliper
+    /// Trayectoria de la cámara medida por ARKit (captura guiada, cualquier iPhone; ±1–2 %).
+    case arkit
 }
 
 /// Escala métrica estimada automáticamente comparando la profundidad LiDAR con la malla.
@@ -375,6 +387,12 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     /// Se guarda aquí para que el STL exportado y el diagnóstico usen siempre el mismo sistema de coordenadas.
     public var alignToSheet: Bool?
     public var notes: String?
+    /// Captura guiada con ARKit: pasadas, centro y volumen de la pieza.
+    public var guided: GuidedCaptureInfo?
+    /// El iPhone pulsó «Terminar»: la captura está completa y el Mac puede procesarla sola.
+    public var captureFinishedAt: Date?
+    /// Escala automática por la trayectoria de ARKit (la calcula el Mac).
+    public var arkitScale: ARKitScaleEstimate?
     /// Origen de la sesión: "CaptureApp", "import", etc.
     public var source: String?
 
@@ -409,6 +427,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, sessionID, name, createdAt, captureMode, depthSource, depthStrategy, camera, shots, calibration, depthScale, markerScale, calibrationSheet, knownDimensions, preferredScaleSource, alignToSheet, notes, source
+        case guided, captureFinishedAt, arkitScale
     }
 
     public init(from decoder: any Decoder) throws {
@@ -436,6 +455,9 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         alignToSheet = (try? c.decodeIfPresent(Bool.self, forKey: .alignToSheet)) ?? nil
         notes = try c.decodeIfPresent(String.self, forKey: .notes)
         source = try c.decodeIfPresent(String.self, forKey: .source)
+        guided = (try? c.decodeIfPresent(GuidedCaptureInfo.self, forKey: .guided)) ?? nil
+        captureFinishedAt = (try? c.decodeIfPresent(Date.self, forKey: .captureFinishedAt)) ?? nil
+        arkitScale = (try? c.decodeIfPresent(ARKitScaleEstimate.self, forKey: .arkitScale)) ?? nil
     }
 
     public var activeShots: [ShotRecord] { shots.filter { !$0.excluded } }
@@ -443,12 +465,13 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     public var hasDepth: Bool { depthSource != .none && shots.contains { $0.depthFile != nil } }
 
     /// Escalas disponibles, en orden de prioridad por defecto: hoja de marcadores (geometría conocida),
-    /// LiDAR y calibre de 2 puntos.
+    /// LiDAR, calibre de 2 puntos y, por último, la trayectoria de ARKit (la menos precisa, pero siempre hay).
     public var availableScales: [(source: ScaleSource, factor: Double)] {
         var out: [(ScaleSource, Double)] = []
         if let markerScale { out.append((.markers, markerScale.factor)) }
         if let depthScale { out.append((.lidar, depthScale.factor)) }
         if let calibration { out.append((.caliper, calibration.factor)) }
+        if let arkitScale { out.append((.arkit, arkitScale.factor)) }
         return out
     }
 
@@ -498,6 +521,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         out.calibration = calibration ?? remote.calibration
         out.depthScale = depthScale ?? remote.depthScale
         out.markerScale = markerScale ?? remote.markerScale
+        out.arkitScale = arkitScale ?? remote.arkitScale
         out.calibrationSheet = calibrationSheet ?? remote.calibrationSheet
         if !knownDimensions.isEmpty { out.knownDimensions = knownDimensions }
         out.preferredScaleSource = preferredScaleSource ?? remote.preferredScaleSource

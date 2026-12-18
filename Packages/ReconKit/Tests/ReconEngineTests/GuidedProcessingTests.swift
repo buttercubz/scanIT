@@ -1,0 +1,154 @@
+import Foundation
+import simd
+import Testing
+@testable import ReconEngine
+@testable import ScanCore
+
+@Suite("Captura guiada en el Mac: escala ARKit y recorte")
+struct GuidedProcessingTests {
+    /// Generador determinista para el ruido.
+    struct RNG {
+        var state: UInt64
+        mutating func next() -> Double {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Double(state >> 11) / Double(1 << 53)
+        }
+        mutating func gaussian() -> Double {
+            let u = max(next(), 1e-12), v = next()
+            return (-2 * log(u)).squareRoot() * cos(2 * .pi * v)
+        }
+    }
+
+    /// Cúpula de cámaras alrededor del origen (metros reales).
+    static func dome(count: Int, radius: Double, rng: inout RNG) -> [SIMD3<Double>] {
+        (0..<count).map { i in
+            let az = Double(i) / Double(count) * 2 * .pi * 3 + rng.next() * 0.2
+            let el = [0.17, 0.6, 1.05][i % 3]
+            return SIMD3(cos(el) * sin(az), sin(el), cos(el) * cos(az)) * radius
+        }
+    }
+
+    static func yaw(_ radians: Double) -> simd_double3x3 {
+        simd_double3x3(simd_quatd(angle: radians, axis: [0, 1, 0]))
+    }
+
+    @Test func arkitScaleRecoversFactorRejectsOutliersAndHandlesTwoPasses() throws {
+        var rng = RNG(state: 7)
+        let truthFactor = 1.37 // metros reales por unidad del modelo
+        let modelRotation = simd_double3x3(simd_quatd(angle: 0.7, axis: simd_normalize(SIMD3(0.3, 1, -0.2))))
+        let modelOffset = SIMD3<Double>(0.4, -0.2, 1.1)
+        func toModel(_ world: SIMD3<Double>) -> SIMD3<Double> { modelRotation * world / truthFactor + modelOffset }
+
+        var manifest = SessionManifest(name: "guiada", captureMode: .heif48)
+        var entries: [PoseFile.Entry] = []
+        let outliers: Set<Int> = [5, 17, 33]
+        var index = 0
+        // Pasada 1: pieza en su sitio. Pasada 2 (volteada): otro mundo de ARKit (rumbo y origen distintos).
+        for (pass, frame) in [(1, (Self.yaw(0.9), SIMD3<Double>(1.2, -0.7, 0.3))), (2, (Self.yaw(-2.1), SIMD3<Double>(-0.4, 0.1, 2.0)))] {
+            for world in Self.dome(count: pass == 1 ? 48 : 24, radius: 0.32, rng: &rng) {
+                index += 1
+                var arkit = frame.0 * world + frame.1
+                arkit += SIMD3(rng.gaussian(), rng.gaussian(), rng.gaussian()) * 0.002 // 2 mm de ruido de ARKit
+                if outliers.contains(index) { arkit += SIMD3(0.08, 0, -0.05) }
+                let pose = ARKitShotPose(pass: pass, position: Vector3(x: arkit.x, y: arkit.y, z: arkit.z),
+                                         forward: Vector3(x: 0, y: 0, z: -1), transform: [])
+                manifest.shots.append(ShotRecord(index: index, frameFile: "frames/\(index).jpg", sha256: "\(index)", byteCount: 1,
+                                                 ring: .low, arkit: pose))
+                let m = toModel(world)
+                entries.append(.init(id: index, pose: CameraPose(translation: SIMD3<Float>(m), rotation: simd_quatf(ix: 0, iy: 0, iz: 0, r: 1))))
+            }
+        }
+        let result = try ARKitScale.estimate(manifest: manifest, poses: PoseFile(entries: entries))
+        #expect(abs(result.estimate.factor / truthFactor - 1) < 0.003, "factor \(result.estimate.factor)")
+        #expect(result.estimate.relativeMAD < 0.02)
+        #expect(result.alignments.count == 2)
+        let p1 = try #require(result.alignments.first { $0.pass == 1 })
+        #expect(Set(p1.outlierShots).isSuperset(of: outliers.filter { $0 <= 48 }))
+        #expect(p1.residualRMSMillimeters < 6, "residuo \(p1.residualRMSMillimeters) mm")
+        // La vertical de ARKit acaba en la vertical del mundo real expresada en el modelo.
+        let expectedUp = simd_normalize(modelRotation * SIMD3(0, 1, 0))
+        #expect(simd_dot(p1.upInModel, expectedUp) > cos(1.0 * .pi / 180))
+        let p2 = try #require(result.alignments.first { $0.pass == 2 })
+        #expect(simd_dot(p2.upInModel, expectedUp) > cos(1.0 * .pi / 180))
+    }
+
+    @Test func arkitScaleNeedsPoses() {
+        let manifest = SessionManifest(name: "manual", captureMode: .heif48,
+                                       shots: [ShotRecord(index: 1, frameFile: "f", sha256: "a", byteCount: 1, ring: .low)])
+        #expect(throws: ARKitScaleError.self) { try ARKitScale.estimate(manifest: manifest, poses: PoseFile(entries: [])) }
+    }
+
+    // MARK: - Recorte
+
+    static func box(min lo: SIMD3<Float>, max hi: SIMD3<Float>, offset: UInt32) -> ([SIMD3<Float>], [UInt32]) {
+        let p: [SIMD3<Float>] = [
+            [lo.x, lo.y, lo.z], [hi.x, lo.y, lo.z], [hi.x, hi.y, lo.z], [lo.x, hi.y, lo.z],
+            [lo.x, lo.y, hi.z], [hi.x, lo.y, hi.z], [hi.x, hi.y, hi.z], [lo.x, hi.y, hi.z],
+        ]
+        // Normales hacia fuera.
+        let f: [UInt32] = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5]
+        return (p, f.map { $0 + offset })
+    }
+
+    static func identityAlignment() -> ARKitAlignmentFile {
+        ARKitAlignmentFile(passes: [ARKitPassAlignment(pass: 1, scale: 1, rotation: matrix_identity_double3x3, translation: .zero,
+                                                       shotsUsed: 10, residualRMSMillimeters: 1, outlierShots: [])],
+                           posesFingerprint: "", estimatedAt: Date())
+    }
+
+    @Test func cropRemovesTableAndLooseBitsAndCapsTheBase() throws {
+        // Pieza: caja de 4 cm cuya base cerrada por RealityKit baja 3 mm por debajo de la mesa.
+        var (positions, indices) = Self.box(min: [-0.02, -0.003, -0.02], max: [0.02, 0.04, 0.02], offset: 0)
+        // Mesa: un cuadrado de 30 cm en y = 0.
+        let t = UInt32(positions.count)
+        positions += [[-0.15, 0, -0.15], [0.15, 0, -0.15], [0.15, 0, 0.15], [-0.15, 0, 0.15]]
+        indices += [t, t + 2, t + 1, t, t + 3, t + 2]
+        // Resto suelto pequeño dentro del volumen y objeto vecino fuera de él.
+        let (small, smallI) = Self.box(min: [0.028, 0.03, 0], max: [0.031, 0.033, 0.003], offset: UInt32(positions.count))
+        positions += small; indices += smallI
+        let (other, otherI) = Self.box(min: [0.09, 0, 0.09], max: [0.12, 0.05, 0.12], offset: UInt32(positions.count))
+        positions += other; indices += otherI
+        let mesh = TriangleMesh(positions: positions, indices: indices)
+
+        let guided = GuidedCaptureInfo(passes: [.init(id: 1, flipped: false, center: Vector3(x: 0, y: 0.02, z: 0), radius: 0.02,
+                                                      height: 0.04, tableHeight: 0, targetsTotal: 60)])
+        let volume = try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment()))
+        let (cropped, report) = MeshCrop.apply(volume, to: mesh)
+
+        #expect(report.componentsRemoved >= 1)
+        #expect(report.capTriangles > 0)
+        #expect(cropped.positions.allSatisfy { $0.y >= 0.0005 && abs($0.x) < 0.05 && abs($0.z) < 0.05 })
+        // Cerrada: cada arista la comparten exactamente dos triángulos, con sentidos opuestos.
+        var edges: [SIMD2<UInt32>: Int] = [:]
+        for k in stride(from: 0, to: cropped.indices.count, by: 3) {
+            let a = cropped.indices[k], b = cropped.indices[k + 1], c = cropped.indices[k + 2]
+            for (u, v) in [(a, b), (b, c), (c, a)] { edges[SIMD2(u, v), default: 0] += 1 }
+        }
+        #expect(edges.allSatisfy { $0.value == 1 && edges[SIMD2($0.key.y, $0.key.x)] == 1 })
+        // La tapa mira hacia abajo (fuera de la pieza): volumen con signo positivo.
+        var volume6 = 0.0
+        for k in stride(from: 0, to: cropped.indices.count, by: 3) {
+            let a = SIMD3<Double>(cropped.positions[Int(cropped.indices[k])]), b = SIMD3<Double>(cropped.positions[Int(cropped.indices[k + 1])])
+            let c = SIMD3<Double>(cropped.positions[Int(cropped.indices[k + 2])])
+            volume6 += simd_dot(a, simd_cross(b, c))
+        }
+        #expect(abs(volume6 / 6 - 0.04 * 0.04 * (0.04 - 0.0006)) < 2e-6)
+    }
+
+    @Test func flippedPassKeepsTheFaceThatTouchedTheTable() throws {
+        let (positions, indices) = Self.box(min: [-0.02, 0, -0.02], max: [0.02, 0.04, 0.02], offset: 0)
+        let guided = GuidedCaptureInfo(passes: [
+            .init(id: 1, flipped: false, center: Vector3(x: 0, y: 0.02, z: 0), radius: 0.02, height: 0.04, tableHeight: 0, targetsTotal: 60),
+            .init(id: 2, flipped: true, center: Vector3(x: 0, y: 0.02, z: 0), radius: 0.02, height: 0.04, tableHeight: 0, targetsTotal: 28),
+        ])
+        var alignments = Self.identityAlignment()
+        // Pasada volteada: su mundo está girado 180° respecto al modelo (la mesa de entonces toca la cara de arriba).
+        alignments.passes.append(ARKitPassAlignment(pass: 2, scale: 1, rotation: simd_double3x3(simd_quatd(angle: .pi, axis: [1, 0, 0])),
+                                                    translation: [0, 0.04, 0], shotsUsed: 10, residualRMSMillimeters: 1, outlierShots: []))
+        let volume = try #require(CropVolume.make(guided: guided, alignments: alignments))
+        let (cropped, report) = MeshCrop.apply(volume, to: TriangleMesh(positions: positions, indices: indices))
+        #expect(report.capTriangles == 0)
+        #expect(report.trianglesAfter == 12)
+        #expect(cropped.positions.count == 8)
+    }
+}

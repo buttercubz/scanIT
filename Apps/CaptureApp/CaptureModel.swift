@@ -147,6 +147,29 @@ final class CaptureModel {
     private var maskWorker: MaskWorker?
     private var maskFailuresInARow = 0
 
+    // MARK: Modo de captura
+    enum CaptureStyle: String, CaseIterable, Identifiable {
+        /// Grabación guiada con ARKit: la app dispara sola en cada punto de la cúpula.
+        case guided
+        /// Foto a foto con la cámara a 48 MP (o RAW) y anillos elegidos a mano.
+        case manual
+        var id: String { rawValue }
+    }
+
+    var captureStyle: CaptureStyle = CaptureStyle(rawValue: UserDefaults.standard.string(forKey: "captureStyle") ?? "") ?? .guided {
+        didSet {
+            UserDefaults.standard.set(captureStyle.rawValue, forKey: "captureStyle")
+            if captureStyle != oldValue { Task { await applyStyle() } }
+        }
+    }
+    let guided = GuidedController()
+    /// Se pulsó «Terminar»: la sesión sigue abierta hasta que termine de subir y se empiece otra.
+    private(set) var scanFinished = false
+    /// Último escaneo terminado y lo que el Mac dice de él (procesando, STL listo), aunque ya se escanee otra pieza.
+    private var lastFinished: (id: UUID, name: String)?
+    private(set) var processingNote: String?
+    private(set) var processingDone = false
+
     static let sectorsPerRing = 24
     static let ringTargets: [CaptureRing: Int] = [.low: 40, .mid: 48, .high: 32, .flipped: 40]
     static let sessionTarget = 150...200
@@ -216,6 +239,7 @@ final class CaptureModel {
         self.camera = camera
         hasLiDAR = camera.hasLiDAR
         useLiDAR = camera.hasLiDAR
+        guided.model = self
     }
 
     // MARK: - Arranque
@@ -229,7 +253,7 @@ final class CaptureModel {
             return
         }
         #endif
-        await reconfigureCamera()
+        if captureStyle == .guided { guided.activate() } else { await reconfigureCamera() }
         motion.start()
         autoConnect()
         Task { [weak self] in
@@ -238,6 +262,21 @@ final class CaptureModel {
                 guard let self else { return }
                 self.tick()
             }
+        }
+    }
+
+    /// Cambia entre la cámara de fotos (manual) y ARKit (guiada): no pueden usar la cámara a la vez.
+    private func applyStyle() async {
+        guard started else { return }
+        switch captureStyle {
+        case .guided:
+            camera.setPreviewHandler(nil)
+            camera.stop()
+            isLocked = false
+            guided.activate()
+        case .manual:
+            guided.deactivate()
+            await reconfigureCamera()
         }
     }
 
@@ -313,15 +352,17 @@ final class CaptureModel {
         UIApplication.shared.isIdleTimerDisabled = manifest != nil || isSending
     }
 
-    func newSession() throws {
+    func newSession(guided: Bool = false) throws {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH.mm"
         let name = "Pieza \(formatter.string(from: Date()))"
-        let manifest = SessionManifest(
+        let depth = guided ? nil : depthStrategy
+        var manifest = SessionManifest(
             name: name, captureMode: captureMode,
-            depthSource: depthStrategy == nil ? .none : .lidar, depthStrategy: depthStrategy,
-            source: "CaptureApp \(UIDevice.current.model)"
+            depthSource: depth == nil ? .none : .lidar, depthStrategy: depth,
+            source: "CaptureApp \(UIDevice.current.model)\(guided ? " · guiada" : "")"
         )
+        if guided { manifest.guided = GuidedCaptureInfo() }
         let root = Self.sessionsRoot.appending(path: manifest.sessionID.uuidString, directoryHint: .isDirectory)
         folder = try SessionFolder.create(at: root, manifest: manifest)
         store(manifest)
@@ -332,11 +373,13 @@ final class CaptureModel {
         macFeedback = nil
         macImage = nil
         ring = .low
+        scanFinished = false
         say("Sesión nueva: \(name)")
     }
 
     func closeSession() {
         folder = nil
+        scanFinished = false
         store(nil)
         camera.unlockOptics()
         isLocked = false
@@ -406,80 +449,222 @@ final class CaptureModel {
 
             // QA en vivo con MPS (~1024 px en GPU, unos milisegundos): si sale movida se pide repetirla.
             var softWarning: String?
-            if let variance = sharpness(of: photo) {
-                let sorted = sharpnessHistory.sorted()
-                if sorted.count >= 5, variance < 0.5 * sorted[sorted.count / 2] {
-                    let percent = variance / sorted[sorted.count / 2] * 100
-                    if blurryInARow == 0 {
-                        blurryInARow = 1
-                        autoShutter.allowRetry()
-                        say(String(format: "Foto movida o desenfocada (%.0f %% de lo normal): repítela", percent), warning: true)
-                        return
-                    }
-                    // Dos seguidas: quizá esta vista tiene poca textura de verdad. Se guarda y el Mac decide.
-                    softWarning = String(format: "parece poco nítida (%.0f %%); el Mac la revisará", percent)
-                } else {
-                    sharpnessHistory.append(variance)
-                    if sharpnessHistory.count > 40 { sharpnessHistory.removeFirst() }
-                }
-                blurryInARow = 0
-            }
-
-            // Índice que no se reutiliza aunque se deshaga una toma: ninguna máscara tardía puede acabar en otra foto.
-            let index = max(lastIssuedIndex + 1, manifest?.nextShotIndex ?? 1)
-            lastIssuedIndex = index
-            let framePath = "frames/\(SessionFolder.padded(index)).\(photo.fileExtension)"
-            let frameURL = try folder.resolve(framePath)
-            let depthPath = photo.depth == nil ? nil : SessionFolder.depthFileName(index: index)
-            let depthURL = try depthPath.map { try folder.resolve($0) }
-
-            // Escritura y SHA-256 fuera del hilo principal: la interfaz y la guía no se paran.
-            let stored = try await Task.detached(priority: .userInitiated) { () throws -> (sha: String, depthSHA: String?) in
-                try photo.fileData.write(to: frameURL, options: .atomic)
-                var depthSHA: String?
-                if let depth = photo.depth, let depthURL {
-                    try depth.write(to: depthURL)
-                    depthSHA = try FileHasher.sha256Hex(of: depthURL)
-                }
-                return (FileHasher.sha256Hex(of: photo.fileData), depthSHA)
-            }.value
-
-            // Se relee el manifest actual: una máscara puede haberse añadido mientras tanto.
-            guard var manifest, manifest.sessionID == sessionID else {
-                for url in [frameURL, depthURL].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) }
+            switch sharpnessVerdict(photo) {
+            case .retry(let message):
+                autoShutter.allowRetry()
+                say(message, warning: true)
                 return
+            case .soft(let message): softWarning = message
+            case .ok: break
             }
-            var shot = ShotRecord(index: index, frameFile: framePath, sha256: stored.sha, byteCount: Int64(photo.fileData.count),
-                                  imageSize: photo.uprightSize, ring: ringAtShutter)
-            if let m = motionAtShutter {
-                if yawReference == nil { yawReference = m.headingDegrees }
-                shot.gravity = m.gravity
-                shot.yawDegrees = relativeYaw(m.headingDegrees)
-                shot.pitchDegrees = m.elevationDegrees
-            }
-            shot.intrinsics = photo.depth?.intrinsics ?? photo.intrinsics
-            if let depthPath {
-                shot.depthFile = depthPath
-                shot.depthSHA256 = stored.depthSHA
-            }
-            manifest.shots.append(shot)
-            try folder.writeManifest(manifest)
-            store(manifest)
+
+            guard let shot = try await storeShot(photo, ring: ringAtShutter, sessionID: sessionID, folder: folder, configure: { shot in
+                if let m = motionAtShutter {
+                    if self.yawReference == nil { self.yawReference = m.headingDegrees }
+                    shot.gravity = m.gravity
+                    shot.yawDegrees = self.relativeYaw(m.headingDegrees)
+                    shot.pitchDegrees = m.elevationDegrees
+                }
+            }) else { return }
 
             if wantsDepth, shot.depthFile == nil {
-                say("#\(index) guardada, pero sin profundidad LiDAR", warning: true)
+                say("#\(shot.index) guardada, pero sin profundidad LiDAR", warning: true)
             } else if let softWarning {
-                say("#\(index) guardada: \(softWarning)", warning: true)
+                say("#\(shot.index) guardada: \(softWarning)", warning: true)
             } else {
-                say("#\(index) \(ringAtShutter.displayName)\(shot.depthFile != nil ? " + LiDAR" : "")")
+                say("#\(shot.index) \(ringAtShutter.displayName)\(shot.depthFile != nil ? " + LiDAR" : "")")
             }
-
-            if generateMasks { scheduleMask(sessionID: sessionID, folder: folder, shot: shot, frameURL: frameURL) }
-            pushState(force: true)
-            requestSync()
         } catch {
             say(error.localizedDescription, warning: true)
         }
+    }
+
+    enum SharpnessVerdict: Equatable {
+        case ok
+        /// Movida: repetirla (la primera vez).
+        case retry(String)
+        /// Dos seguidas poco nítidas: quizá esa vista tiene poca textura de verdad. Se guarda y el Mac decide.
+        case soft(String)
+    }
+
+    func sharpnessVerdict(_ photo: CapturedPhoto) -> SharpnessVerdict {
+        guard let variance = sharpness(of: photo) else { return .ok }
+        let sorted = sharpnessHistory.sorted()
+        if sorted.count >= 5, variance < 0.5 * sorted[sorted.count / 2] {
+            let percent = variance / sorted[sorted.count / 2] * 100
+            if blurryInARow == 0 {
+                blurryInARow = 1
+                return .retry(String(format: "Foto movida o desenfocada (%.0f %% de lo normal): repítela", percent))
+            }
+            blurryInARow = 0
+            return .soft(String(format: "parece poco nítida (%.0f %%); el Mac la revisará", percent))
+        }
+        sharpnessHistory.append(variance)
+        if sharpnessHistory.count > 40 { sharpnessHistory.removeFirst() }
+        blurryInARow = 0
+        return .ok
+    }
+
+    /// Guarda una foto en la sesión abierta (escritura y SHA-256 fuera del hilo principal), la añade al manifest,
+    /// encarga su máscara y la sube al Mac. `nil` si la sesión se cerró mientras tanto.
+    private func storeShot(_ photo: CapturedPhoto, ring: CaptureRing, sessionID: UUID, folder: SessionFolder,
+                           configure: (inout ShotRecord) -> Void,
+                           update: ((inout SessionManifest) -> Void)? = nil) async throws -> ShotRecord? {
+        // Índice que no se reutiliza aunque se deshaga una toma: ninguna máscara tardía puede acabar en otra foto.
+        let index = max(lastIssuedIndex + 1, manifest?.nextShotIndex ?? 1)
+        lastIssuedIndex = index
+        let framePath = "frames/\(SessionFolder.padded(index)).\(photo.fileExtension)"
+        let frameURL = try folder.resolve(framePath)
+        let depthPath = photo.depth == nil ? nil : SessionFolder.depthFileName(index: index)
+        let depthURL = try depthPath.map { try folder.resolve($0) }
+
+        let stored = try await Task.detached(priority: .userInitiated) { () throws -> (sha: String, depthSHA: String?) in
+            try photo.fileData.write(to: frameURL, options: .atomic)
+            var depthSHA: String?
+            if let depth = photo.depth, let depthURL {
+                try depth.write(to: depthURL)
+                depthSHA = try FileHasher.sha256Hex(of: depthURL)
+            }
+            return (FileHasher.sha256Hex(of: photo.fileData), depthSHA)
+        }.value
+
+        // Se relee el manifest actual: una máscara puede haberse añadido mientras tanto.
+        guard var manifest, manifest.sessionID == sessionID else {
+            for url in [frameURL, depthURL].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) }
+            return nil
+        }
+        var shot = ShotRecord(index: index, frameFile: framePath, sha256: stored.sha, byteCount: Int64(photo.fileData.count),
+                              imageSize: photo.uprightSize, ring: ring)
+        shot.intrinsics = photo.depth?.intrinsics ?? photo.intrinsics
+        if let depthPath {
+            shot.depthFile = depthPath
+            shot.depthSHA256 = stored.depthSHA
+        }
+        configure(&shot)
+        manifest.shots.append(shot)
+        update?(&manifest)
+        try folder.writeManifest(manifest)
+        store(manifest)
+
+        if generateMasks { scheduleMask(sessionID: sessionID, folder: folder, shot: shot, frameURL: frameURL) }
+        pushState(force: true)
+        requestSync()
+        return shot
+    }
+
+    // MARK: - Captura guiada
+
+    func setCameraParameters(_ params: LockedCameraParameters) {
+        guard let folder, var manifest else { return }
+        manifest.camera = params
+        try? folder.writeManifest(manifest)
+        store(manifest)
+        isLocked = true
+    }
+
+    func beginGuidedPass(_ pass: GuidedCaptureInfo.Pass) {
+        guard let folder, var manifest else { return }
+        var info = manifest.guided ?? GuidedCaptureInfo()
+        info.passes.removeAll { $0.id == pass.id }
+        info.passes.append(pass)
+        manifest.guided = info
+        try? folder.writeManifest(manifest)
+        store(manifest)
+        pushState(force: true)
+        requestSync()
+    }
+
+    func updateGuidedCenter(pass: Int, center: SIMD3<Double>) {
+        guard let folder, var manifest, let i = manifest.guided?.passes.firstIndex(where: { $0.id == pass }) else { return }
+        manifest.guided?.passes[i].center = center.vector3
+        try? folder.writeManifest(manifest)
+        store(manifest)
+    }
+
+    func storeGuidedShot(_ shot: GuidedShot, target: Int, view: ViewDirection, ring: CaptureRing, pass: Int, photoSize: PixelSize?) async throws {
+        guard let folder, let sessionID = manifest?.sessionID else { throw CameraError.captureFailed("no hay ningún escaneo abierto") }
+        if let free = Self.freeBytes(), free < Self.minimumFreeBytes {
+            throw CameraError.captureFailed("queda poco espacio en el iPhone: envía o borra sesiones")
+        }
+        let stored = try await storeShot(shot.photo, ring: ring, sessionID: sessionID, folder: folder, configure: { s in
+            s.arkit = ARKitShotPose(pass: pass, position: shot.position.vector3, forward: shot.forward.vector3,
+                                    transform: shot.transform.array, tracking: shot.tracking)
+            s.domeTarget = target
+            // Rumbo alrededor de la pieza y picado de la cámara, como en la captura manual.
+            s.yawDegrees = view.azimuthDegrees
+            s.pitchDegrees = -view.elevationDegrees
+        }, update: { m in
+            if m.guided == nil { m.guided = GuidedCaptureInfo() }
+            if let photoSize { m.guided?.photoSize = photoSize }
+            if let i = m.guided?.passes.firstIndex(where: { $0.id == pass }), m.guided?.passes[i].capturedTargets.contains(target) == false {
+                m.guided?.passes[i].capturedTargets.append(target)
+            }
+        })
+        guard stored != nil else { throw CameraError.captureFailed("el escaneo se cerró") }
+    }
+
+    /// Ejes ópticos de las fotos de una pasada (para afinar dónde está la pieza).
+    func guidedRays(pass: Int) -> [(origin: SIMD3<Double>, direction: SIMD3<Double>)] {
+        (manifest?.shots ?? []).compactMap { s in
+            guard let a = s.arkit, a.pass == pass else { return nil }
+            return (SIMD3(a.position.x, a.position.y, a.position.z), SIMD3(a.forward.x, a.forward.y, a.forward.z))
+        }
+    }
+
+    /// Fotogramas de la captura guiada hacia el Mac (la codificación JPEG va fuera del hilo principal).
+    func relayPreview(_ image: CGImage) {
+        guard link != nil else { return }
+        let relay = previewRelay
+        Task.detached(priority: .utility) { relay.submit(image) }
+    }
+
+    // MARK: - Terminar o descartar
+
+    /// «Terminar»: marca la captura como completa (el Mac la procesa solo) y la sube.
+    func finishScan() {
+        guard let folder, var manifest else { return }
+        manifest.captureFinishedAt = Date()
+        try? folder.writeManifest(manifest)
+        store(manifest)
+        autoShutterEnabled = false
+        scanFinished = true
+        lastFinished = (manifest.sessionID, manifest.name)
+        processingNote = nil
+        processingDone = false
+        if case .connected = linkStatus {
+            say("Escaneo terminado: el Mac lo procesará y te avisará con el STL")
+        } else {
+            say("Escaneo terminado. Envíalo al Mac desde Sesiones cuando lo tengas a mano")
+        }
+        pushState(force: true)
+        requestSync()
+    }
+
+    /// «Nuevo escaneo» tras terminar: libera la sesión.
+    func startNewScan() {
+        closeSession()
+        guided.reset()
+        say("Listo para otra pieza")
+    }
+
+    /// «Cancelar escaneo»: borra las fotos del iPhone y le pide al Mac que mande su copia a la Papelera.
+    func cancelScan() {
+        guard let folder, let manifest else { closeSession(); return }
+        let name = manifest.name
+        syncRetry?.cancel()
+        if let link, case .connected = linkStatus {
+            var state = captureState
+            state.cancelled = true
+            // Primero se corta la subida: un archivo tardío recrearía en el Mac la carpeta que va a la Papelera.
+            Task {
+                await link.dropFileLane()
+                try? await link.send(state: state)
+            }
+        }
+        if lastFinished?.id == manifest.sessionID { lastFinished = nil; processingNote = nil }
+        closeSession()
+        try? FileManager.default.removeItem(at: folder.root)
+        say("Escaneo «\(name)» descartado")
     }
 
     private func sharpness(of photo: CapturedPhoto) -> Double? {
@@ -584,6 +769,8 @@ final class CaptureModel {
 
     /// La cámara real solo entrega fotogramas mientras hay un Mac enlazado; la simulada, siempre (es la vista previa).
     private func updatePreviewHandler() {
+        // En la captura guiada los fotogramas los manda ARKit (`relayPreview`).
+        guard captureStyle == .manual else { camera.setPreviewHandler(nil); return }
         let simulated = cameraConfig?.isSimulated == true
         guard simulated || link != nil else {
             camera.setPreviewHandler(nil)
@@ -699,7 +886,13 @@ final class CaptureModel {
     }
 
     private func apply(_ feedback: LiveLink.Feedback) {
-        // Solo interesa lo que el Mac dice de la sesión abierta.
+        // Lo que el Mac dice del último escaneo terminado sigue llegando mientras lo procesa.
+        if let id = feedback.info.sessionID, let finished = lastFinished, id == finished.id, let status = feedback.info.status {
+            processingNote = "«\(finished.name)»: \(status)"
+            processingDone = status.hasPrefix("STL listo")
+            if id != manifest?.sessionID { return }
+        }
+        // Del resto, solo interesa lo que dice de la sesión abierta.
         if let id = feedback.info.sessionID, id != manifest?.sessionID { return }
         macFeedback = feedback.info
         if let data = feedback.image, let image = UIImage(data: data) { macImage = image }
@@ -713,8 +906,12 @@ final class CaptureModel {
             sectorsPerRing: Self.sectorsPerRing, currentSector: currentSector,
             elevationDegrees: live.map { $0.elevationDegrees.rounded() }, opticsLocked: isLocked, captureMode: captureMode,
             depthStrategy: depthStrategy, autoShutter: autoShutterEnabled, message: message, messageIsWarning: messageIsWarning,
-            pendingUploads: pendingUploads)
+            pendingUploads: pendingUploads,
+            domePass: guidedActive ? guided.pass : nil, domeFlipped: guidedActive ? guided.flipped : nil,
+            domeCaptured: guidedActive ? guided.captured.sorted() : nil)
     }
+
+    private var guidedActive: Bool { captureStyle == .guided && guided.shutter != nil }
 
     /// Manda el estado al Mac si ha cambiado (como mucho ~3 veces por segundo).
     private func pushState(force: Bool = false) {

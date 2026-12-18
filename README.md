@@ -2,12 +2,16 @@
 
 Dos apps nativas Swift que se comunican solo a través de una **carpeta de sesión con `session.json`**:
 
-- **CaptureApp** (iOS 18): captura determinista con la gran angular física (foco, exposición y balance de blancos bloqueados, flash apagado), HEIF 48 MP o Bayer RAW 12 MP, HUD de anillos con cobertura por rumbo, **disparo automático** (dispara sola cuando el teléfono está quieto en una dirección sin foto), QA de nitidez en vivo con MPS, máscaras de Vision y envío por Wi‑Fi (Bonjour + SHA‑256).
+- **CaptureApp** (iPhone, iOS 26): **grabación guiada con ARKit** — apuntas a la pieza (Vision la contornea en vivo), tocas *Empezar* y, mientras la rodeas, la app dispara sola en cada punto de una cúpula dibujada en realidad aumentada alrededor de la pieza, guardando la pose de ARKit de cada foto (escala en cualquier iPhone y volumen de la pieza). *Cancelar* y *Terminar* explícitos. Modo manual (Ajustes) para piezas difíciles: captura determinista con la gran angular física (foco, exposición y balance de blancos bloqueados, flash apagado), HEIF 48 MP o Bayer RAW 12 MP, HUD de anillos, disparo automático, QA de nitidez en vivo con MPS, máscaras de Vision y envío por Wi‑Fi (Bonjour + SHA‑256).
   **Modo combinado con LiDAR** en iPhone/iPad Pro: cada toma (o una de cada N, si la salida no admite profundidad a 48 MP) guarda también su profundidad LiDAR y los intrínsecos de la cámara.
-- **ReconStudio** (macOS 15): recepción Wi‑Fi, QA y poda en GPU (MPS), reconstrucción con `PhotogrammetrySession` con todos sus parámetros, monitor de `.automaticDownsampling`, **escala métrica automática con la hoja de calibración o con LiDAR**, verificación con calibre (2 puntos) y STL en milímetros apoyado como estaba la pieza.
+- **ReconStudio** (macOS 26): **proceso automático hasta el STL**, rediseño Liquid Glass con capas en el visor, recepción Wi‑Fi, QA y poda en GPU (MPS), reconstrucción con `PhotogrammetrySession` con todos sus parámetros, monitor de `.automaticDownsampling`, **escala métrica automática con la hoja de calibración o con LiDAR**, verificación con calibre (2 puntos) y STL en milímetros apoyado como estaba la pieza.
 - **Enlace en vivo** entre los dos: mientras capturas, el Mac ve la cámara del iPhone, recibe cada foto al momento y reconstruye
   una vista previa 3D cada pocas tomas; el iPhone recibe de vuelta la cobertura y qué zonas faltan.
 - **`scanit`** (CLI): lo mismo sin interfaz, para benchmarks y para trabajar sin Xcode.
+
+**Cómo se usa:** [docs/GUIA.md](docs/GUIA.md), paso a paso para el iPhone y el Mac. Es la misma guía que muestran las
+apps (se abre sola la primera vez; después, botón «?» en el iPhone y Ayuda › Guía de ReconStudio, ⌘?, en el Mac).
+Los textos viven en `ScanCore/Guide/Guide.swift`; tras cambiarlos, `scanit guide --out docs/GUIA.md` regenera la copia.
 
 ## Estructura
 
@@ -35,6 +39,25 @@ hoja de calibración → LiDAR → calibre de 2 puntos; las demás fuentes queda
 4. Tras reconstruir, ReconStudio/`scanit` detecta los 8 códigos QR con Vision, los triangula con las poses de RealityKit,
    estima la focal con un ajuste conjunto (Levenberg–Marquardt) que trata la hoja como cuerpo rígido y obtiene escala,
    residuo de la hoja en mm, deformación H/V y el plano de la hoja: el STL sale apoyado en la cama como en la captura.
+
+## Grabación guiada (iPhone)
+
+1. **Apunta** a la pieza: Vision la detecta y la contornea en azul (si hay varios objetos, toca el que quieres).
+2. **Empezar**: ARKit fija la pieza en el espacio con los puntos que caen dentro del contorno y el plano de la mesa
+   (centro, radio, altura); se bloquean foco, exposición y balance de blancos.
+3. **Rodéala**: alrededor aparece una cúpula de 60 puntos (24 a 10°, 24 a 35°, 12 a 62°). La foto se hace sola cuando la
+   cámara está sobre un punto pendiente, la pieza en el centro, a la distancia de la primera foto y el teléfono quieto
+   0,25 s (vibra y el punto se pone verde). Arriba, una indicación («Rodea hacia la derecha», «Sube…», «Más despacio»);
+   abajo, el mapa de la cúpula visto desde arriba y el progreso por anillo. El centro se afina con el cruce de los ejes
+   ópticos de las fotos ya hechas. Capas (contorno, cúpula, mapa) activables.
+4. **Voltear** (opcional): segunda pasada con la pieza boca abajo (28 puntos), en un mundo de ARKit nuevo.
+5. **Terminar** marca la captura como completa (`captureFinishedAt`) y el Mac la procesa sola; **✕** la descarta: borra las
+   fotos del iPhone y el Mac manda su copia a la Papelera (antes se corta la subida para que nada la recree).
+
+Las fotos son las de alta resolución de ARKit (`captureHighResolutionFrame`, ~12 MP según el iPhone) con su pose
+(`ShotRecord.arkit`) e intrínsecos; la lógica (cúpula, disparo, localización) está en `ScanCore/Capture/CaptureDome.swift`
+con tests. En el simulador, la escena sintética hace de cámara y un «usuario virtual» sigue las indicaciones (o te mueves
+arrastrando): completa la cúpula en ~1 minuto. Allí las poses llevan un 1,2 % de error de escala a propósito, como una IMU real.
 
 ## Enlace en vivo iPhone ↔ Mac
 
@@ -74,6 +97,31 @@ entrar en el Mac de verdad. Protege frente a curiosos en la misma red, no frente
 no controlas, regenera el código al terminar. (Un intercambio de claves con contraseña, tipo SPAKE2, cerraría ese hueco;
 no está hecho.)
 
+## Proceso automático en el Mac (de las fotos al STL)
+
+Cuando el iPhone pulsa **Terminar**, ReconStudio procesa la captura sola y avisa con «STL listo» (aviso del sistema y en el
+iPhone, si sigue enlazado); el botón **Procesar** lo repite para cualquier escaneo (también importado) y `scanit auto` hace
+lo mismo en la terminal. Pasos, con su informe en `exports/auto.json`:
+
+1. **Fotos**: nitidez y exposición en GPU y poda prudente (si quisiera descartar más de un 30 %, se usan todas y avisa).
+2. **Reconstrucción**: `full` a resolución completa con fotos de hasta ~25 MP (las de la captura guiada); con 48 MP, los
+   ajustes por memoria del Mac. Siempre con las **máscaras de Vision** del iPhone si las hay: aíslan la pieza del fondo.
+3. **Escala**: hoja de calibración si aparece en las fotos, LiDAR si hay profundidad y **ARKit** si la captura fue guiada.
+   La de ARKit compara las posiciones del iPhone medidas por ARKit (metros reales) con las de la reconstrucción: mediana
+   de los cocientes de distancias entre cámaras, tomas que no encajan fuera, y alineación por pasada (Horn). Funciona en
+   cualquier iPhone, sin LiDAR ni hoja; precisión típica ±1–2 % (la de la IMU), así que la hoja sigue siendo la referencia
+   fina (±0,2 %). Todas las fuentes disponibles se comparan entre sí.
+4. **Aislar la pieza**: con el centro, radio, altura y mesa que midió el iPhone y la alineación ARKit ↔ modelo, se
+   construye el volumen de la pieza (`exports/crop.json`): fuera la mesa (corte exacto por su plano), el suelo, objetos
+   vecinos y restos sueltos, y la base se cierra con una tapa plana; con pasada volteada se conserva la cara que tocaba la
+   mesa. El STL sale además orientado con la vertical real (apoyado como estaba). Se puede desactivar en *Exportar*.
+5. **Diagnóstico** (sin LLM) y **STL** en milímetros.
+
+En el visor 3D, las **capas** se encienden desde el panel flotante: textura, forma (sombreado), cobertura por cámaras,
+pieza aislada (tal como sale en el STL), cámaras de la reconstrucción, trayectoria de ARKit (si coincide con las cámaras,
+la escala es fiable), volumen de recorte y cúpula de la captura guiada (puntos hechos y pendientes). En *Fotos*, el
+interruptor *Máscaras* resalta lo que Vision considera la pieza en cada foto.
+
 ## Diagnóstico y asistente con LLM
 
 - **Diagnóstico** (sin LLM, `scanit diagnose` o pestaña *Diagnóstico*): huecos y piezas sueltas de la malla, caras planas y
@@ -95,7 +143,9 @@ cd Packages/ReconKit && swift build -c release
 .build/release/scanit info                          # disponibilidad y límites de PhotogrammetrySession en este Mac
 .build/release/scanit import ~/Fotos/pieza ~/Sesiones/pieza    # fotos sueltas (AirDrop/app Cámara) → sesión
 .build/release/scanit qa ~/Sesiones/pieza --prune
+.build/release/scanit auto ~/Sesiones/pieza         # todo: poda, reconstrucción, escala, recorte, diagnóstico y STL
 .build/release/scanit recon ~/Sesiones/pieza        # ajustes por defecto según la memoria del Mac
+.build/release/scanit scale ~/Sesiones/pieza        # escala por LiDAR y/o la trayectoria de ARKit
 .build/release/scanit markers ~/Sesiones/pieza --sheet-h 139.6 --sheet-v 140.2   # escala por la hoja
 .build/release/scanit calibrate ~/Sesiones/pieza --a x,y,z --b x,y,z --mm 50.0
 .build/release/scanit stl ~/Sesiones/pieza
@@ -110,10 +160,13 @@ swift run -c release reconstudio                    # la app de Mac, sin empaque
 Usa siempre `-c release` para trabajar de verdad: en depuración el análisis de mallas grandes es unas 20 veces más lento
 (un diagnóstico de 1 M de triángulos pasa de ~5 s a más de un minuto).
 
-`scanit synth <carpeta> [--sheet --print-scale 0.985,0.992] [--no-depth]` genera una sesión sintética (render SceneKit,
-profundidad exacta, hoja mal impresa a propósito) con verdad de terreno en `truth/`.
+`scanit synth <carpeta> [--sheet --print-scale 0.985,0.992] [--no-depth] [--arkit [--arkit-scale-error 0.015]]` genera una
+sesión sintética (render SceneKit, profundidad exacta, hoja mal impresa a propósito y, con `--arkit`, poses tipo ARKit con
+rumbo y origen arbitrarios, el error de escala de la IMU que se indique y 1,5 mm de ruido) con verdad de terreno en `truth/`.
 
 ## Con Xcode 26+
+
+Requisitos: iOS 26 / macOS 26 (Liquid Glass y la foto de alta resolución de ARKit con ajustes propios).
 
 ```bash
 open scanIT.xcodeproj
@@ -161,16 +214,27 @@ iOS por Bonjour: código erróneo rechazado sin reintentos, el bueno reconecta s
 Coste: el handshake añade ~1 ms; una conexión cifrada mueve ~400 MB/s en loopback (sin cifrar, 4–7 GB/s), muy por encima
 de lo que da una Wi‑Fi, y el envío usa 3 conexiones en paralelo.
 
+Proceso automático con captura guiada simulada (dic. 2026, `scanit synth --arkit --arkit-scale-error 0.015` + `scanit auto`,
+build de depuración): 60 fotos → STL en 42 s (reconstrucción `full` 27 s, diagnóstico 14 s). La escala ARKit recupera la de la
+trayectoria con ~0,1 % de error (difiere un 1,41 % del LiDAR exacto, justo el 1,5 % de error de IMU simulado). Pieza sobre la
+hoja reconstruida *sin* recorte de RealityKit (la hoja A4 entra en la malla): el volumen guiado la quita y cierra la base, STL
+107,6 × 95,3 × 81,6 mm frente a 107,6 × 93,1 × 82,5 mm de verdad.
+
 ## Pendiente de verificar
 
-- **CaptureApp compila y funciona en el simulador con la cámara simulada, pero no se ha probado en un iPhone real.** Queda
+- **Grabación guiada en un iPhone real**: probada en el simulador (escena sintética, usuario virtual); en dispositivo queda
+  por ver la resolución real de las fotos de ARKit, el contorno de Vision en vivo con piezas reales, el ritmo del disparo
+  con el teléfono en mano, la precisión real de la escala ARKit (±1–2 % esperado) y el consumo. La app es solo para iPhone:
+  en iPad, iOS 26 ya no permite forzar pantalla completa en vertical y la vista guiada asume el teléfono en vertical.
+- **Modo manual en un iPhone real**: compila y funciona en el simulador con la cámara simulada. Queda
   por ver en dispositivo: si la salida admite profundidad a 48 MP (`perPhoto`) o hay que alternar; el Bayer RAW; el rumbo
   de la guía con el teléfono en mano; el ritmo del disparo automático; la vista previa en vivo con la cámara real
   (añade una salida de vídeo solo mientras hay un Mac enlazado); el reparto por AirDrop de la carpeta; y la convención de
   la gravedad que espera `PhotogrammetrySample` (interruptor *Usar gravedad*). Del enlace cifrado, en dispositivo: el
   enlace sin Wi‑Fi común (AWDL, punto a punto), donde la dirección que encuentra `TransferClient.locate` es IPv6 local.
-- Los paneles nuevos de ReconStudio (*En vivo*, avisos con acción, transferencias incompletas) están probados por su
-  comportamiento (la app real recibió, reconstruyó y respondió), pero su aspecto no se ha revisado en pantalla.
+- ReconStudio rediseñado (barra lateral con estados, inspector, capas del visor, Liquid Glass): revisado en pantalla con
+  escaneos sintéticos; el flujo completo iPhone guiado → «Terminar» → proceso automático → aviso, solo con datos
+  sintéticos (`scanit synth --arkit` + `scanit auto`), no con una captura guiada real.
 - El asistente con proveedores reales: los adaptadores de Claude, OpenAI y Gemini están probados con respuestas grabadas,
   no con las APIs (no había claves). La primera revisión real conviene hacerla con `scanit assist` y mirar el informe.
 - Con fotos reales: los umbrales de memoria (`ReconSettings.defaults`) y la matriz de benchmarks (`scanit bench`).

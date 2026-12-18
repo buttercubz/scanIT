@@ -1,0 +1,384 @@
+import Foundation
+import simd
+
+// MARK: - Cúpula de puntos
+
+/// Altura de un anillo de la cúpula.
+public enum DomeBand: Int, Codable, Sendable, CaseIterable, Comparable {
+    case low = 0, mid, high
+
+    public static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .low: "Bajo"
+        case .mid: "Medio"
+        case .high: "Alto"
+        }
+    }
+
+    /// Anillo equivalente en el manifest (lo usan la cobertura y la curación del Mac).
+    public func ring(flipped: Bool) -> CaptureRing {
+        if flipped { return .flipped }
+        switch self {
+        case .low: return .low
+        case .mid: return .mid
+        case .high: return .high
+        }
+    }
+}
+
+/// Un punto de vista de la cúpula: desde dónde hay que fotografiar la pieza.
+public struct DomeTarget: Codable, Sendable, Equatable, Identifiable, Hashable {
+    public var id: Int
+    public var band: DomeBand
+    /// Rumbo alrededor de la pieza, [0, 360). Crece hacia la derecha de quien mira la pieza.
+    public var azimuthDegrees: Double
+    /// Altura del punto de vista sobre el horizonte del centro de la pieza.
+    public var elevationDegrees: Double
+}
+
+/// Dirección desde el centro de la pieza hasta la cámara.
+public struct ViewDirection: Sendable, Equatable {
+    public var azimuthDegrees: Double
+    public var elevationDegrees: Double
+    /// Distancia cámara–centro (m).
+    public var distance: Double
+}
+
+/// Cúpula de puntos de vista alrededor de la pieza, como los puntos de una foto esférica pero mirando hacia dentro.
+///
+/// Normal: 24 puntos a 10°, 24 a 35° y 12 a 62° (60 fotos). Pieza volteada: 16 a 12° y 12 a 40° (28 fotos), para la
+/// base. Con 15° entre vecinos en el mismo anillo, cada foto se solapa de sobra con las de al lado.
+public struct CaptureDome: Sendable, Equatable {
+    public let flipped: Bool
+    public let targets: [DomeTarget]
+
+    public static func standard(flipped: Bool = false) -> CaptureDome {
+        let layout: [(DomeBand, Double, Int)] = flipped
+            ? [(.low, 12, 16), (.mid, 40, 12)]
+            : [(.low, 10, 24), (.mid, 35, 24), (.high, 62, 12)]
+        var targets: [DomeTarget] = []
+        for (band, elevation, count) in layout {
+            // Los anillos alternos se desplazan medio paso: los huecos de uno quedan cubiertos por el siguiente.
+            let offset = band == .mid ? 180.0 / Double(count) : 0
+            for k in 0..<count {
+                targets.append(DomeTarget(id: targets.count, band: band,
+                                          azimuthDegrees: (Double(k) * 360 / Double(count) + offset).truncatingRemainder(dividingBy: 360),
+                                          elevationDegrees: elevation))
+            }
+        }
+        return CaptureDome(flipped: flipped, targets: targets)
+    }
+
+    public func target(_ id: Int) -> DomeTarget? { targets.indices.contains(id) ? targets[id] : nil }
+
+    public func targets(in band: DomeBand) -> [DomeTarget] { targets.filter { $0.band == band } }
+
+    public var bands: [DomeBand] { DomeBand.allCases.filter { b in targets.contains { $0.band == b } } }
+
+    /// Banda cuyo anillo está más cerca de una elevación.
+    public func band(nearestTo elevation: Double) -> DomeBand {
+        bands.min { a, b in
+            abs((targets(in: a).first?.elevationDegrees ?? 0) - elevation) < abs((targets(in: b).first?.elevationDegrees ?? 0) - elevation)
+        } ?? .low
+    }
+
+    // MARK: Geometría
+
+    public static func direction(camera: SIMD3<Double>, center: SIMD3<Double>) -> ViewDirection {
+        let d = camera - center
+        let horizontal = (d.x * d.x + d.z * d.z).squareRoot()
+        var azimuth = atan2(d.x, d.z) * 180 / .pi
+        if azimuth < 0 { azimuth += 360 }
+        return ViewDirection(azimuthDegrees: azimuth, elevationDegrees: atan2(d.y, horizontal) * 180 / .pi, distance: simd_length(d))
+    }
+
+    /// Ángulo entre dos direcciones (círculo máximo), en grados.
+    public static func angularDistance(_ az1: Double, _ el1: Double, _ az2: Double, _ el2: Double) -> Double {
+        let r = Double.pi / 180
+        let dLat = (el2 - el1) * r, dLon = (az2 - az1) * r
+        let a = sin(dLat / 2) * sin(dLat / 2) + cos(el1 * r) * cos(el2 * r) * sin(dLon / 2) * sin(dLon / 2)
+        return 2 * atan2(a.squareRoot(), (1 - a).squareRoot()) / r
+    }
+
+    /// Diferencia de rumbo con signo, en (−180, 180]: positiva = el destino está a la derecha.
+    public static func signedAzimuthDelta(from a: Double, to b: Double) -> Double {
+        var d = (b - a).truncatingRemainder(dividingBy: 360)
+        if d > 180 { d -= 360 }
+        if d <= -180 { d += 360 }
+        return d
+    }
+
+    /// Punto pendiente más cercano a una dirección.
+    public func nearest(to view: ViewDirection, excluding captured: Set<Int>) -> (target: DomeTarget, degrees: Double)? {
+        targets.lazy.filter { !captured.contains($0.id) }
+            .map { ($0, Self.angularDistance(view.azimuthDegrees, view.elevationDegrees, $0.azimuthDegrees, $0.elevationDegrees)) }
+            .min { $0.1 < $1.1 }
+    }
+
+    /// Siguiente punto sugerido: el más cercano en rumbo dentro del anillo en el que ya se está; si ese anillo está
+    /// completo, el anillo pendiente más bajo (de abajo arriba, como se rodea una pieza).
+    public func next(from view: ViewDirection, excluding captured: Set<Int>) -> DomeTarget? {
+        let pending = targets.filter { !captured.contains($0.id) }
+        guard !pending.isEmpty else { return nil }
+        let currentBand = band(nearestTo: view.elevationDegrees)
+        let inBand = pending.filter { $0.band == currentBand }
+        let pool = inBand.isEmpty ? pending.filter { $0.band == pending.map(\.band).min()! } : inBand
+        return pool.min {
+            abs(Self.signedAzimuthDelta(from: view.azimuthDegrees, to: $0.azimuthDegrees))
+                < abs(Self.signedAzimuthDelta(from: view.azimuthDegrees, to: $1.azimuthDegrees))
+        }
+    }
+
+    public func progress(captured: Set<Int>) -> Double {
+        targets.isEmpty ? 1 : Double(targets.filter { captured.contains($0.id) }.count) / Double(targets.count)
+    }
+
+    public func progress(of band: DomeBand, captured: Set<Int>) -> (done: Int, total: Int) {
+        let t = targets(in: band)
+        return (t.filter { captured.contains($0.id) }.count, t.count)
+    }
+}
+
+// MARK: - Disparo guiado
+
+/// Decide cuándo disparar solo en la captura guiada y qué decirle al usuario mientras tanto.
+///
+/// Dispara cuando la cámara está sobre un punto pendiente de la cúpula, la pieza está en el centro de la imagen,
+/// la distancia es la de siempre y el teléfono lleva un instante quieto. No toca la cámara: recibe poses y
+/// devuelve decisiones (se prueba sin dispositivo).
+public struct GuidedShutter: Sendable {
+    public struct Configuration: Sendable, Equatable {
+        /// Radio angular de cada punto de la cúpula.
+        public var captureRadiusDegrees = 8.5
+        /// Cuánto puede apartarse la pieza del centro de la imagen.
+        public var maxAimErrorDegrees = 14.0
+        /// Quietud exigida: giro (°/s) y desplazamiento (m/s).
+        public var maxAngularSpeed = 22.0
+        public var maxLinearSpeed = 0.15
+        public var steadySeconds = 0.25
+        public var minimumInterval = 0.6
+        /// Distancia aceptada respecto a la de la primera foto (relativa).
+        public var distanceRange = 0.6...1.7
+
+        public init() {}
+    }
+
+    public struct Frame: Sendable, Equatable {
+        public var time: TimeInterval
+        public var cameraPosition: SIMD3<Double>
+        /// Eje óptico unitario.
+        public var cameraForward: SIMD3<Double>
+        public var trackingNormal: Bool
+        /// Hay una foto en curso o la cámara no está lista.
+        public var busy: Bool
+
+        public init(time: TimeInterval, cameraPosition: SIMD3<Double>, cameraForward: SIMD3<Double>, trackingNormal: Bool = true,
+                    busy: Bool = false) {
+            self.time = time
+            self.cameraPosition = cameraPosition
+            self.cameraForward = cameraForward
+            self.trackingNormal = trackingNormal
+            self.busy = busy
+        }
+    }
+
+    public enum Hint: Sendable, Equatable {
+        case trackingLimited
+        case aimAtObject
+        case moveCloser
+        case moveFarther
+        case slowDown
+        /// Sobre un punto: falta quedarse quieto (progreso 0…1).
+        case holdSteady(Double)
+        /// Hacia el siguiente punto: rumbo (+ = rodear hacia la derecha) y altura (+ = subir), en grados.
+        case move(horizontal: Double, vertical: Double)
+        case complete
+    }
+
+    public struct Decision: Sendable, Equatable {
+        /// Punto a fotografiar ahora mismo (dispara).
+        public var fire: DomeTarget?
+        public var hint: Hint
+        public var next: DomeTarget?
+        public var view: ViewDirection
+        /// Ángulo entre el eje óptico y la dirección a la pieza.
+        public var aimErrorDegrees: Double
+    }
+
+    public var configuration: Configuration
+    public let dome: CaptureDome
+    public var center: SIMD3<Double>
+    public private(set) var captured: Set<Int> = []
+    /// Distancia de la primera foto: el resto se pide parecido para que la pieza salga del mismo tamaño.
+    public private(set) var referenceDistance: Double?
+
+    private var previous: Frame?
+    private var steadySince: TimeInterval?
+    private var lastFire: TimeInterval = -.infinity
+
+    public init(dome: CaptureDome, center: SIMD3<Double>, captured: Set<Int> = [], configuration: Configuration = .init()) {
+        self.dome = dome
+        self.center = center
+        self.captured = captured
+        self.configuration = configuration
+    }
+
+    public var isComplete: Bool { captured.count >= dome.targets.count }
+
+    /// La foto de `target` se guardó bien.
+    public mutating func markCaptured(_ target: Int, distance: Double) {
+        captured.insert(target)
+        if referenceDistance == nil { referenceDistance = distance }
+    }
+
+    /// Un disparo no sirvió (movido): el punto sigue pendiente y se exige otra vez quietud.
+    public mutating func shotRejected() { steadySince = nil }
+
+    public mutating func update(_ frame: Frame) -> Decision {
+        let view = CaptureDome.direction(camera: frame.cameraPosition, center: center)
+        let toCenter = simd_normalize(center - frame.cameraPosition)
+        let aimError = acos(max(-1, min(1, simd_dot(simd_normalize(frame.cameraForward), toCenter)))) * 180 / .pi
+        let next = dome.next(from: view, excluding: captured)
+
+        // Velocidades respecto al fotograma anterior.
+        var angularSpeed = 0.0, linearSpeed = 0.0
+        if let p = previous, frame.time > p.time {
+            let dt = frame.time - p.time
+            linearSpeed = simd_length(frame.cameraPosition - p.cameraPosition) / dt
+            let c = max(-1, min(1, simd_dot(simd_normalize(frame.cameraForward), simd_normalize(p.cameraForward))))
+            angularSpeed = acos(c) * 180 / .pi / dt
+        }
+        previous = frame
+
+        func decision(_ hint: Hint, fire: DomeTarget? = nil) -> Decision {
+            Decision(fire: fire, hint: hint, next: next, view: view, aimErrorDegrees: aimError)
+        }
+        func moveHint() -> Hint {
+            guard let next else { return .complete }
+            return .move(horizontal: CaptureDome.signedAzimuthDelta(from: view.azimuthDegrees, to: next.azimuthDegrees),
+                         vertical: next.elevationDegrees - view.elevationDegrees)
+        }
+
+        if isComplete { steadySince = nil; return decision(.complete) }
+        guard frame.trackingNormal else { steadySince = nil; return decision(.trackingLimited) }
+        guard aimError <= configuration.maxAimErrorDegrees else { steadySince = nil; return decision(.aimAtObject) }
+        if let ref = referenceDistance {
+            let ratio = view.distance / ref
+            if ratio < configuration.distanceRange.lowerBound { steadySince = nil; return decision(.moveFarther) }
+            if ratio > configuration.distanceRange.upperBound { steadySince = nil; return decision(.moveCloser) }
+        }
+        guard let near = dome.nearest(to: view, excluding: captured), near.degrees <= configuration.captureRadiusDegrees else {
+            steadySince = nil
+            return decision(moveHint())
+        }
+        guard angularSpeed <= configuration.maxAngularSpeed, linearSpeed <= configuration.maxLinearSpeed else {
+            steadySince = nil
+            return decision(.slowDown)
+        }
+        let since = steadySince ?? frame.time
+        steadySince = since
+        let held = frame.time - since
+        guard held >= configuration.steadySeconds, !frame.busy, frame.time - lastFire >= configuration.minimumInterval else {
+            return decision(.holdSteady(min(1, held / configuration.steadySeconds)))
+        }
+        lastFire = frame.time
+        steadySince = nil
+        return decision(.holdSteady(1), fire: near.target)
+    }
+}
+
+// MARK: - Dónde está la pieza
+
+/// Centro y tamaño de la pieza a partir de lo que ve ARKit.
+public enum ObjectLocator {
+    public struct Estimate: Sendable, Equatable {
+        public var center: SIMD3<Double>
+        /// Radio horizontal (m).
+        public var radius: Double
+        /// Altura sobre la mesa (m).
+        public var height: Double
+        public var tableHeight: Double?
+
+        public init(center: SIMD3<Double>, radius: Double, height: Double, tableHeight: Double?) {
+            self.center = center
+            self.radius = radius
+            self.height = height
+            self.tableHeight = tableHeight
+        }
+    }
+
+    /// A partir de puntos 3D de la pieza (los puntos característicos de ARKit que caen dentro de la máscara de Vision).
+    /// Robusto a puntos sueltos: medianas y percentiles, no extremos.
+    public static func estimate(points: [SIMD3<Double>], tableHeight: Double?) -> Estimate? {
+        guard points.count >= 6 else { return nil }
+        let cx = percentile(points.map(\.x).sorted(), 0.5), cz = percentile(points.map(\.z).sorted(), 0.5)
+        func radial(_ p: SIMD3<Double>) -> Double { ((p.x - cx) * (p.x - cx) + (p.z - cz) * (p.z - cz)).squareRoot() }
+        // Fuera los puntos lejos del grupo central en planta (fondo que se coló en la máscara): sesgarían la altura.
+        let typical = percentile(points.map(radial).sorted(), 0.5)
+        let kept = points.filter { radial($0) <= max(3 * typical, 0.02) }
+        guard kept.count >= 6 else { return nil }
+        let ys = kept.map(\.y).sorted()
+        let bottom = tableHeight ?? percentile(ys, 0.05)
+        let top = max(percentile(ys, 0.95), bottom + 0.01)
+        let radius = max(0.01, percentile(kept.map(radial).sorted(), 0.85))
+        return Estimate(center: SIMD3(cx, (bottom + top) / 2, cz), radius: radius, height: top - bottom, tableHeight: tableHeight)
+    }
+
+    /// Sin puntos suficientes: el rayo del centro de la máscara contra el plano de la mesa da la base, y el tamaño de la
+    /// máscara en la imagen (fracción del campo de visión) da el tamaño.
+    public static func estimate(rayOrigin: SIMD3<Double>, rayDirection: SIMD3<Double>, tableHeight: Double,
+                                maskWidthRadians: Double, maskHeightRadians: Double) -> Estimate? {
+        guard let hit = intersect(origin: rayOrigin, direction: rayDirection, planeHeight: tableHeight) else { return nil }
+        let distance = simd_length(hit - rayOrigin)
+        let width = 2 * distance * tan(maskWidthRadians / 2)
+        let height = max(0.01, 2 * distance * tan(maskHeightRadians / 2))
+        // El rayo del centro de la silueta toca la mesa detrás de la base: se adelanta medio ancho hacia la cámara.
+        var horizontal = rayOrigin - hit
+        horizontal.y = 0
+        let base = simd_length(horizontal) > 1e-6 ? hit + simd_normalize(horizontal) * (width / 2) : hit
+        return Estimate(center: SIMD3(base.x, tableHeight + height / 2, base.z), radius: max(0.01, width / 2), height: height,
+                        tableHeight: tableHeight)
+    }
+
+    /// Intersección de un rayo con el plano horizontal `y = planeHeight` (solo hacia delante).
+    public static func intersect(origin: SIMD3<Double>, direction: SIMD3<Double>, planeHeight: Double) -> SIMD3<Double>? {
+        guard abs(direction.y) > 1e-6 else { return nil }
+        let t = (planeHeight - origin.y) / direction.y
+        return t > 0 ? origin + direction * t : nil
+    }
+
+    /// Punto más cercano (mínimos cuadrados) a un haz de rayos: dónde se cruzan los ejes ópticos de las fotos, que es
+    /// el centro de la pieza si se la ha ido apuntando. `nil` si los rayos son casi paralelos.
+    public static func closestPoint(toRays rays: [(origin: SIMD3<Double>, direction: SIMD3<Double>)]) -> SIMD3<Double>? {
+        guard rays.count >= 2 else { return nil }
+        var a = simd_double3x3(0), b = SIMD3<Double>(repeating: 0)
+        for ray in rays {
+            let d = simd_normalize(ray.direction)
+            let m = matrix_identity_double3x3 - simd_double3x3(columns: (d * d.x, d * d.y, d * d.z))
+            a += m
+            b += m * ray.origin
+        }
+        guard abs(a.determinant) > 1e-9 else { return nil }
+        return a.inverse * b
+    }
+
+    /// Centro afinado con los ejes ópticos de las fotos ya hechas, si están bien repartidas (≥ 45° de rumbo) y el
+    /// resultado no se va lejos del estimado inicial (la pieza no se mueve).
+    public static func refinedCenter(initial: SIMD3<Double>, rays: [(origin: SIMD3<Double>, direction: SIMD3<Double>)]) -> SIMD3<Double>? {
+        guard rays.count >= 6 else { return nil }
+        let azimuths = rays.map { CaptureDome.direction(camera: $0.origin, center: initial).azimuthDegrees }
+        var spread = 0.0
+        for a in azimuths { for b in azimuths { spread = max(spread, abs(CaptureDome.signedAzimuthDelta(from: a, to: b))) } }
+        guard spread >= 45, let p = closestPoint(toRays: rays) else { return nil }
+        let typical = rays.map { simd_length($0.origin - initial) }.sorted()[rays.count / 2]
+        return simd_length(p - initial) <= 0.35 * typical ? p : nil
+    }
+
+    static func percentile(_ sorted: [Double], _ q: Double) -> Double {
+        guard !sorted.isEmpty else { return 0 }
+        let i = min(sorted.count - 1, max(0, Int((Double(sorted.count - 1) * q).rounded())))
+        return sorted[i]
+    }
+}

@@ -1,0 +1,71 @@
+import ARKit
+import CoreGraphics
+import Foundation
+import ScanCore
+import simd
+
+/// Lo que la captura guiada necesita saber de cada fotograma (~30 por segundo).
+struct GuidedFrame {
+    var time: TimeInterval
+    /// Centro óptico y eje óptico en el mundo de ARKit de la pasada (m).
+    var position: SIMD3<Double>
+    var forward: SIMD3<Double>
+    /// Cámara → mundo.
+    var transform: simd_float4x4
+    var trackingNormal: Bool
+    /// Por qué el seguimiento es limitado, en castellano.
+    var trackingProblem: String?
+    /// Proyecta un punto del mundo a la vista (vertical, imagen a pantalla completa recortada como la cámara).
+    /// `nil` si queda detrás de la cámara.
+    var project: (SIMD3<Double>, CGSize) -> CGPoint?
+}
+
+/// Foto de la captura guiada con su pose.
+struct GuidedShot {
+    var photo: CapturedPhoto
+    var position: SIMD3<Double>
+    var forward: SIMD3<Double>
+    var transform: simd_float4x4
+    var tracking: String
+}
+
+/// Origen de la captura guiada: ARKit en el iPhone o la escena sintética en el simulador.
+@MainActor
+protocol GuidedSource: AnyObject {
+    /// Sesión de ARKit para la vista de cámara; `nil` si la vista previa llega como imágenes (simulador).
+    var arSession: ARSession? { get }
+    /// Último fotograma pequeño (simulador: es la vista previa; iPhone: va al enlace en vivo con el Mac).
+    var onPreview: ((CGImage) -> Void)? { get set }
+    var onFrame: ((GuidedFrame) -> Void)? { get set }
+    /// Resolución de las fotos (vertical), conocida tras la primera.
+    var photoSize: PixelSize? { get }
+
+    func start() throws
+    func stop()
+    /// Nueva pasada (pieza volteada): ARKit empieza un mundo nuevo.
+    func resetWorld()
+    /// Silueta de la pieza en el fotograma actual; `focus` normalizado en la imagen vertical.
+    func detectObject(focus: CGPoint) async -> LiveObjectMask?
+    /// Centro y tamaño de la pieza en el mundo de ARKit a partir de su silueta.
+    func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate?
+    func lockOptics() async -> LockedCameraParameters?
+    func unlockOptics()
+    func capture() async throws -> GuidedShot
+    /// Simulador: la pista actual, para que el «usuario virtual» la siga.
+    func follow(_ hint: GuidedShutter.Hint?)
+}
+
+extension GuidedSource {
+    func follow(_ hint: GuidedShutter.Hint?) {}
+}
+
+extension simd_float4x4 {
+    var position: SIMD3<Double> { SIMD3(Double(columns.3.x), Double(columns.3.y), Double(columns.3.z)) }
+    /// Eje óptico: −Z de la cámara (ARKit y OpenGL).
+    var forward: SIMD3<Double> { simd_normalize(-SIMD3(Double(columns.2.x), Double(columns.2.y), Double(columns.2.z))) }
+    var array: [Double] { (0..<4).flatMap { c in (0..<4).map { r in Double(self[c][r]) } } }
+}
+
+extension SIMD3 where Scalar == Double {
+    var vector3: Vector3 { Vector3(x: x, y: y, z: z) }
+}

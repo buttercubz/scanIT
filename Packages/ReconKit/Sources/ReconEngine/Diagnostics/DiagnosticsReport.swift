@@ -129,11 +129,12 @@ public enum Diagnostics {
     public static func run(folder: SessionFolder, renderImages: Bool = true,
                            progress: (@Sendable (String) -> Void)? = nil) throws -> Context {
         let manifest = try folder.readManifest()
-        guard let objURL = ReconOutputs.objURL(for: folder) else { throw ReconError.missingModel }
         progress?("Leyendo la malla")
-        let obj = try OBJReader.read(url: objURL, includeTexturing: true)
-        let frame = PartFrame.make(manifest: manifest, mesh: obj.mesh)
-        let part = frame.transform(obj.mesh)
+        // La misma malla que el STL: recortada con el volumen de la captura guiada y orientada con la mesa real.
+        let loaded = try PartGeometry.load(folder: folder, includeTexturing: true)
+        let obj = loaded.textured!
+        let frame = PartFrame.make(manifest: manifest, mesh: loaded.mesh, tableUp: loaded.tableUp)
+        let part = frame.transform(loaded.mesh)
 
         progress?("Analizando la topología")
         let analysis = MeshAnalyzer.analyze(part)
@@ -159,11 +160,15 @@ public enum Diagnostics {
         let capture = captureSummary(folder: folder, manifest: manifest)
         let reconstruction = reconstructionSummary(folder: folder)
         let scale = scaleSummary(manifest: manifest, frame: frame)
+        if let c = loaded.cropReport {
+            notes.append("Recortada con el volumen de la captura guiada: \(c.trianglesBefore - c.trianglesAfter + c.capTriangles) triángulos de entorno fuera, \(c.componentsRemoved) trozos sueltos eliminados\(c.capTriangles > 0 ? ", base cerrada con una tapa plana" : "").")
+        }
         if frame.source == .none { notes.append("Sin escala métrica: las medidas están en unidades de RealityKit × 1000, no en mm reales.") }
 
         var report = DiagnosticsReport(
             generatedAt: Date(), sessionName: manifest.name,
             frame: frame.alignedToSheet ? "pieza apoyada como estaba sobre la hoja; Z arriba, en mm"
+                : frame.alignedToTable ? "pieza apoyada como estaba sobre la mesa (vertical de ARKit); Z arriba, en mm"
                 : "Z arriba (girada desde Y arriba de RealityKit), en mm, centrada y apoyada en Z = 0",
             capture: capture, reconstruction: reconstruction, scale: scale, mesh: analysis, features: features,
             coverage: coverage?.report, knownDimensions: dims, issues: [], images: [], notes: notes)

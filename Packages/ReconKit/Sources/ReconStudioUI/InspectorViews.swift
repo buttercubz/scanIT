@@ -1,0 +1,474 @@
+import AppKit
+import ReconEngine
+import ScanCore
+import SwiftUI
+
+/// Inspector de la sesión: proceso (automático o a mano), escala y exportación.
+struct SessionInspector: View {
+    let item: StudioModel.SessionItem
+    @AppStorage("inspectorPane") private var pane = Pane.process.rawValue
+
+    enum Pane: String, CaseIterable, Identifiable {
+        case process, scale, export
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .process: "Proceso"
+            case .scale: "Escala"
+            case .export: "Exportar"
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("Panel", selection: $pane) {
+                ForEach(Pane.allCases) { Text($0.title).tag($0.rawValue) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            Divider()
+            switch Pane(rawValue: pane) ?? .process {
+            case .process: ProcessPane(item: item)
+            case .scale: ScalePane(item: item)
+            case .export: ExportPane(item: item)
+            }
+        }
+    }
+}
+
+// MARK: - Proceso
+
+struct ProcessPane: View {
+    @Environment(StudioModel.self) private var model
+    let item: StudioModel.SessionItem
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                AutoStatusView(item: item)
+                Toggle("Procesar solo al terminar la captura", isOn: $model.autoProcess)
+                    .help("Cuando el iPhone pulsa «Terminar», el Mac hace todo el proceso y avisa con el STL listo")
+            } header: {
+                Text("Proceso automático")
+            } footer: {
+                Text("Poda, reconstrucción, escala (hoja, LiDAR o ARKit), recorte de la pieza, diagnóstico y STL.")
+            }
+
+            if model.downsamplingAlert, model.runningSessionID == item.id {
+                Section {
+                    Label("RealityKit redujo las fotos por falta de memoria: activa la reducción controlada a 6048 o 4032 px.",
+                          systemImage: "exclamationmark.octagon.fill")
+                        .foregroundStyle(.red)
+                }
+            }
+
+            ReconSettingsSections(item: item)
+
+            Section("Reconstrucción manual") {
+                HStack {
+                    Button { model.enqueueRecon() } label: { Label("Reconstruir con estos ajustes", systemImage: "play.fill") }
+                        .disabled(item.manifest.activeShots.count < 3)
+                    if model.isReconstructing, model.autoRunningID == nil {
+                        Button("Cancelar", role: .destructive) { model.cancelRecon() }
+                    }
+                }
+                if !model.queue.isEmpty {
+                    LabeledContent("En cola", value: "\(model.queue.count)")
+                    if model.queue.contains(item.id) { Button("Quitar de la cola") { model.removeFromQueue(item.id) } }
+                }
+                if let b = model.lastBench {
+                    LabeledContent("Última ejecución", value: String(format: "%.0f s · %.1f GB pico", b.wallSeconds,
+                                                                     Double(b.peakMemoryBytes) / 1_073_741_824))
+                }
+                let limits = PhotogrammetrySessionInfo.limits
+                LabeledContent("Límites de RealityKit", value: "\(limits.0) px · \(limits.1) fotos")
+            }
+
+            if !model.log.isEmpty {
+                Section("Registro") {
+                    ForEach(model.log.suffix(40).reversed()) { line in
+                        Label { Text(line.text).font(.caption).textSelection(.enabled) } icon: {
+                            Image(systemName: icon(line.kind)).foregroundStyle(color(line.kind))
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    func icon(_ k: StudioModel.LogLine.Kind) -> String {
+        switch k {
+        case .info: "info.circle"
+        case .warning: "exclamationmark.triangle"
+        case .error: "xmark.octagon"
+        case .output: "doc"
+        }
+    }
+
+    func color(_ k: StudioModel.LogLine.Kind) -> Color {
+        switch k {
+        case .info: .secondary
+        case .warning: .orange
+        case .error: .red
+        case .output: .accentColor
+        }
+    }
+}
+
+/// Los pasos del proceso automático: en marcha, el último resultado o qué falta.
+struct AutoStatusView: View {
+    @Environment(StudioModel.self) private var model
+    let item: StudioModel.SessionItem
+
+    var body: some View {
+        let running = model.autoRunningID == item.id
+        let report = item.autoReport
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(AutoPipeline.Stage.allCases, id: \.self) { stage in
+                HStack(spacing: 8) {
+                    stepIcon(stage, running: running, report: report).frame(width: 18)
+                    Text(stage.displayName)
+                    Spacer()
+                    if let step = report?.steps.first(where: { $0.stage == stage }), !running {
+                        Text(step.seconds >= 1 ? String(format: "%.0f s", step.seconds) : "").foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                .font(.callout)
+                if running, model.autoProgress?.stage == stage, let detail = model.autoProgress?.detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary).padding(.leading, 26).lineLimit(2)
+                } else if !running, let step = report?.steps.first(where: { $0.stage == stage }), let detail = step.detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary).padding(.leading, 26).lineLimit(2)
+                }
+            }
+            if running, let p = model.autoProgress {
+                ProgressView(value: p.fraction)
+            } else if let report, !report.warnings.isEmpty, item.autoUpToDate {
+                ForEach(report.warnings, id: \.self) { w in
+                    Label(w, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+                }
+            } else if let report, !report.succeeded, let error = report.error {
+                Label(error, systemImage: "xmark.octagon.fill").font(.caption).foregroundStyle(error == "Cancelado" ? Color.secondary : Color.red)
+            }
+            HStack {
+                if model.isQueuedOrProcessing(item.id) {
+                    Button(running ? "Detener" : "Quitar de la cola", role: .destructive) { model.cancelProcessing(item.id) }
+                } else {
+                    Button(item.autoReport == nil ? "Procesar ahora" : "Volver a procesar") { model.process(item.id) }
+                        .buttonStyle(.glassProminent)
+                        .disabled(item.manifest.activeShots.count < 3)
+                }
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    @ViewBuilder
+    func stepIcon(_ stage: AutoPipeline.Stage, running: Bool, report: AutoReport?) -> some View {
+        if running, let current = model.autoProgress?.stage {
+            if stage == current {
+                ProgressView().controlSize(.small)
+            } else if AutoPipeline.Stage.allCases.firstIndex(of: stage)! < AutoPipeline.Stage.allCases.firstIndex(of: current)! {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                Image(systemName: "circle").foregroundStyle(.tertiary)
+            }
+        } else if let step = report?.steps.first(where: { $0.stage == stage }) {
+            switch step.status {
+            case "ok": Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            case "skipped": Image(systemName: "minus.circle").foregroundStyle(.secondary)
+            case "cancelled": Image(systemName: "stop.circle").foregroundStyle(.secondary)
+            default: Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+            }
+        } else {
+            Image(systemName: "circle").foregroundStyle(.tertiary)
+        }
+    }
+}
+
+/// Ajustes de reconstrucción (para reconstruir a mano o como base de la siguiente).
+struct ReconSettingsSections: View {
+    @Environment(StudioModel.self) private var model
+    let item: StudioModel.SessionItem
+
+    var body: some View {
+        @Bindable var model = model
+        Section {
+            Picker("Detalle", selection: $model.settings.detail) {
+                ForEach(ReconSettings.Detail.allCases, id: \.self) { Text($0.displayName).tag($0) }
+            }
+            if model.settings.detail == .custom {
+                Stepper("Polígonos: \(model.settings.customMaxPolygons.formatted())",
+                        value: $model.settings.customMaxPolygons, in: 10_000...30_000_000, step: 50_000)
+                Picker("Textura", selection: $model.settings.customTextureDimension) {
+                    ForEach(ReconSettings.TextureDimension.allCases, id: \.self) { Text("\($0.rawValue) px").tag($0) }
+                }
+                Picker("Formato", selection: $model.settings.customTextureFormat) {
+                    Text("PNG (sin pérdida)").tag(ReconSettings.TextureFormat.png)
+                    Text("JPEG").tag(ReconSettings.TextureFormat.jpeg)
+                }
+                ForEach(ReconSettings.TextureMap.allCases, id: \.self) { map in
+                    Toggle(map.rawValue, isOn: Binding(
+                        get: { model.settings.customTextureMaps.contains(map) },
+                        set: { on in
+                            model.settings.customTextureMaps.removeAll { $0 == map }
+                            if on { model.settings.customTextureMaps.append(map) }
+                        }))
+                }
+            }
+            Picker("Primitiva", selection: $model.settings.meshPrimitive) {
+                Text("Triángulos").tag(ReconSettings.Primitive.triangle)
+                Text("Quads").tag(ReconSettings.Primitive.quad)
+            }
+        } header: {
+            Text("Ajustes de reconstrucción")
+        }
+        Section {
+            Toggle("Reducir antes de reconstruir", isOn: Binding(
+                get: { model.settings.maxInputLongSide != nil },
+                set: { model.settings.maxInputLongSide = $0 ? 6048 : nil }))
+            if let side = model.settings.maxInputLongSide {
+                Picker("Lado largo", selection: Binding(get: { side }, set: { model.settings.maxInputLongSide = $0 })) {
+                    ForEach([3024, 4032, 6048, 8064], id: \.self) { Text("\($0) px").tag($0) }
+                }
+            }
+            Picker("Sensibilidad", selection: $model.settings.featureSensitivity) {
+                Text("Normal").tag(ReconSettings.Sensitivity.normal)
+                Text("Alta (poco contraste)").tag(ReconSettings.Sensitivity.high)
+            }
+            Picker("Orden de fotos", selection: $model.settings.sampleOrdering) {
+                Text("Libre").tag(ReconSettings.Ordering.unordered)
+                Text("Secuencial").tag(ReconSettings.Ordering.sequential)
+            }
+            Toggle("Recorte automático de RealityKit", isOn: $model.settings.objectMasking)
+            Toggle("Máscaras de Vision del iPhone", isOn: $model.settings.useCaptureMasks)
+                .disabled(!item.manifest.shots.contains { $0.maskFile != nil })
+                .help("Aísla la pieza del fondo en cada foto (las genera el iPhone)")
+            Toggle("Gravedad", isOn: $model.settings.useGravity)
+            Toggle("Profundidad LiDAR", isOn: $model.settings.useLiDARDepth).disabled(!item.manifest.hasDepth)
+            Toggle("Ignorar caja delimitadora", isOn: $model.settings.ignoreBoundingBox)
+        } header: {
+            Text("Entrada")
+        }
+        Section {
+            Toggle("USDZ", isOn: $model.settings.outputs.usdz)
+            Toggle("OBJ + texturas", isOn: $model.settings.outputs.obj).help("Necesario para la escala, el STL y el diagnóstico")
+            Toggle("Nube de puntos (PLY)", isOn: $model.settings.outputs.pointCloud)
+            Toggle("Poses de cámara", isOn: $model.settings.outputs.poses)
+        } header: {
+            Text("Salidas")
+        } footer: {
+            HStack {
+                Text("\(String(format: "%.0f GB", model.memoryTier.physicalMemoryGB)) · \(model.memoryTier.label)")
+                Spacer()
+                Button("Valores por defecto") { model.settings = .defaults() }.controlSize(.small)
+            }
+        }
+    }
+}
+
+// MARK: - Escala
+
+struct ScalePane: View {
+    @Environment(StudioModel.self) private var model
+    let item: StudioModel.SessionItem
+    @ViewState private var millimeters = ""
+
+    var manifest: SessionManifest { item.manifest }
+
+    var body: some View {
+        Form {
+            Section("Escala vigente") {
+                let s = manifest.effectiveScale
+                HStack(alignment: .firstTextBaseline) {
+                    Text(String(format: "×%.5f", s.factor)).font(.title2.monospacedDigit().weight(.semibold))
+                    Spacer()
+                    Text(StudioModel.scaleName(s.source)).foregroundStyle(s.source == .none ? .red : .secondary)
+                }
+                if s.source == .none {
+                    Text("Sin escala métrica el STL no tendrá medidas reales. Usa la hoja, el LiDAR, la captura guiada o el calibre.")
+                        .font(.caption).foregroundStyle(.red)
+                }
+                let available = manifest.availableScales
+                if available.count > 1 {
+                    Picker("Preferir", selection: Binding(get: { s.source }, set: { model.setPreferredScale($0) })) {
+                        ForEach(available.map(\.source), id: \.self) { Text(StudioModel.scaleName($0)).tag($0) }
+                    }
+                    ForEach(available.filter { $0.source != s.source }, id: \.source) { other in
+                        let d = manifest.scaleDifference(other.source, s.source) ?? 0
+                        LabeledContent(StudioModel.scaleName(other.source), value: String(format: "×%.5f · %.2f %%", other.factor, d * 100))
+                            .foregroundStyle(d < 0.005 ? .green : d < 0.02 ? .orange : .red)
+                    }
+                }
+            }
+
+            if let a = manifest.arkitScale {
+                Section("ARKit (captura guiada)") {
+                    LabeledContent("Factor", value: String(format: "×%.5f ± %.2f %%", a.factor, a.relativeMAD * 100))
+                    LabeledContent("Trayectoria", value: String(format: "%d tomas · residuo %.1f mm", a.shotsUsed, a.residualRMSMillimeters))
+                    Text("Compara las posiciones del iPhone que mide ARKit (metros reales) con las de la reconstrucción. Precisión típica ±1–2 %: la hoja afina hasta ±0,2 %.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+
+            SheetSection(item: item)
+
+            Section("LiDAR") {
+                if let d = manifest.depthScale {
+                    LabeledContent("Factor", value: String(format: "×%.5f ± %.2f %%", d.factor, d.relativeMAD * 100))
+                    LabeledContent("Residuo", value: String(format: "RMS %.2f mm · P90 %.2f mm", d.residualRMSMillimeters, d.residualP90Millimeters))
+                } else if !manifest.hasDepth {
+                    Text("Esta sesión no tiene profundidad LiDAR.").font(.caption).foregroundStyle(.secondary)
+                }
+                if manifest.hasDepth {
+                    HStack {
+                        Button("Calcular escala LiDAR") { Task { await model.estimateLiDARScale() } }
+                            .disabled(!item.hasModel || model.lidarBusy)
+                        if model.lidarBusy { ProgressView().controlSize(.small) }
+                    }
+                }
+            }
+
+            Section {
+                let points = model.pickedPoints
+                LabeledContent("Punto A", value: points.first.map(format) ?? "—")
+                LabeledContent("Punto B", value: points.count > 1 ? format(points[1]) : "—")
+                if points.count == 2 {
+                    LabeledContent("Distancia actual", value: String(format: "%.2f mm", Calibration.millimeters(
+                        between: points[0], and: points[1], factor: manifest.effectiveScale.factor)))
+                }
+                TextField("Medida real (mm)", text: $millimeters)
+                HStack {
+                    Button("Calibrar") {
+                        if points.count == 2, let mm = Double(millimeters.replacingOccurrences(of: ",", with: ".")) {
+                            model.calibrate(a: points[0], b: points[1], millimeters: mm)
+                        }
+                    }
+                    .disabled(points.count != 2 || Double(millimeters.replacingOccurrences(of: ",", with: ".")) == nil)
+                    Button("Borrar puntos") { model.pickedPoints = [] }.disabled(points.isEmpty)
+                }
+                if let c = manifest.calibration {
+                    LabeledContent("Guardado", value: String(format: "×%.5f (%.2f mm)", c.factor, c.measuredMillimeters))
+                }
+            } header: {
+                Text("Calibre (2 puntos)")
+            } footer: {
+                Text("Haz clic en dos puntos claros del modelo (en la vista Modelo) y escribe la medida real entre ellos.")
+            }
+
+            KnownDimensionsSection(item: item, points: model.pickedPoints)
+        }
+        .formStyle(.grouped)
+        .disabled(model.selectedIsReconstructing)
+    }
+
+    func format(_ p: SIMD3<Float>) -> String { String(format: "%.4f, %.4f, %.4f", p.x, p.y, p.z) }
+}
+
+/// Hoja de calibración con marcadores: medidas de la hoja impresa, detección y resultado.
+struct SheetSection: View {
+    @Environment(StudioModel.self) private var model
+    let item: StudioModel.SessionItem
+    @ViewState private var paper: CalibrationSheet.Paper = .a4
+
+    var body: some View {
+        @Bindable var model = model
+        Section {
+            HStack {
+                Picker("Papel", selection: $paper) {
+                    ForEach(CalibrationSheet.Paper.allCases, id: \.self) { Text($0.displayName).tag($0) }
+                }
+                .labelsHidden()
+                Button("Guardar PDF…") { model.saveSheetPDF(paper: paper) }
+            }
+            TextField("A–B medido (mm)", text: $model.sheetMeasuredHorizontal)
+            TextField("C–D medido (mm)", text: $model.sheetMeasuredVertical)
+            if let warning = model.sheetWarning {
+                Text(warning).font(.caption).foregroundStyle(.red)
+            } else if model.sheetInfo.isMeasured == false {
+                Text("Sin medir se asume impresión al 100 % (las impresoras suelen desviarse 0,5–1,5 %).")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+            HStack {
+                Button("Detectar hoja y calcular escala") { Task { await model.estimateMarkerScale() } }
+                    .disabled(model.markerProgress != nil || !item.hasModel)
+                if let p = model.markerProgress { ProgressView(value: p).frame(width: 90) }
+            }
+            if let e = item.manifest.markerScale {
+                LabeledContent("Factor", value: String(format: "×%.5f ± %.2f %%", e.factor, e.relativeMAD * 100))
+                LabeledContent("Residuo", value: String(format: "RMS %.2f mm · máx %.2f mm", e.residualRMSMillimeters, e.residualMaxMillimeters))
+                    .foregroundStyle(e.residualRMSMillimeters < 0.5 ? .green : e.residualRMSMillimeters < 1.5 ? .orange : .red)
+                LabeledContent("Datos", value: "\(e.markersUsed) marcadores · \(e.shotsUsed) fotos")
+                if let a = e.anisotropy {
+                    LabeledContent("Deformación H/V", value: String(format: "%+.2f %%", a * 100))
+                        .foregroundStyle(abs(a) < 0.003 ? .green : .orange)
+                }
+            }
+        } header: {
+            Text("Hoja de calibración")
+        } footer: {
+            Text("Imprime al 100 %, mide A–B y C–D con el calibre (nominal 140 mm) y pon la pieza en el recuadro. Vale para cualquier iPhone.")
+        }
+    }
+}
+
+// MARK: - Exportar
+
+struct ExportPane: View {
+    @Environment(StudioModel.self) private var model
+    let item: StudioModel.SessionItem
+
+    var manifest: SessionManifest { item.manifest }
+
+    var body: some View {
+        Form {
+            Section {
+                if let crop = model.cropVolume(for: item) {
+                    Toggle("Aislar la pieza", isOn: Binding(get: { crop.enabled }, set: { model.setCropEnabled($0) }))
+                    Text(crop.planes.contains { $0.capsBase }
+                         ? "Quita la mesa, el suelo y lo que queda fuera del volumen que midió el iPhone, y cierra la base con una tapa plana."
+                         : "Quita lo que queda fuera del volumen que midió el iPhone (mesa, suelo, restos sueltos).")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text(manifest.guided == nil ? "El recorte automático necesita una captura guiada."
+                         : "Reconstruye (o procesa) para calcular el volumen de la pieza.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if manifest.markerScale != nil {
+                    Toggle("Apoyar como estaba sobre la hoja", isOn: Binding(get: { manifest.alignToSheet ?? true },
+                                                                           set: { model.setAlignToSheet($0) }))
+                }
+            } header: {
+                Text("Pieza")
+            }
+
+            Section {
+                LabeledContent("Escala", value: StudioModel.scaleName(manifest.effectiveScale.source))
+                LabeledContent("Factor", value: String(format: "×%.5f", manifest.effectiveScale.factor))
+                if let stl = item.autoReport?.stl, item.autoUpToDate {
+                    LabeledContent("Tamaño", value: String(format: "%.1f × %.1f × %.1f mm", stl.sizeMillimeters[0], stl.sizeMillimeters[1], stl.sizeMillimeters[2]))
+                    LabeledContent("Triángulos", value: stl.triangles.formatted())
+                }
+                Button { model.exportSTL() } label: { Label("Exportar STL en milímetros", systemImage: "square.and.arrow.up") }
+                    .buttonStyle(.glassProminent)
+                    .disabled(!item.hasModel || model.exportBusy || model.selectedIsReconstructing)
+                if item.hasSTL {
+                    Button("Mostrar en el Finder") { model.reveal(item.folder.scaledSTLURL) }
+                }
+            } header: {
+                Text("STL")
+            } footer: {
+                Text("Z arriba, apoyado en la cama y centrado → part_scaled_mm.stl")
+            }
+
+            Section("Carpeta") {
+                Button("Abrir exports en el Finder") { model.reveal(item.folder.exportsDirectory) }
+                Button("Mostrar la sesión en el Finder") { model.reveal(item.folder.root) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

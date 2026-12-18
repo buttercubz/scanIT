@@ -2,14 +2,15 @@ import AVFoundation
 import Network
 import ScanCore
 import SwiftUI
+import simd
 
 @main
 struct CaptureApp: App {
     @State private var model = CaptureModel()
 
-    var body: some Scene {
+    var body: some SwiftUI.Scene {
         WindowGroup {
-            CaptureView()
+            RootView()
                 .environment(model)
                 .task { await model.start() }
                 .preferredColorScheme(.dark)
@@ -17,7 +18,588 @@ struct CaptureApp: App {
     }
 }
 
-// MARK: - Vista previa
+// MARK: - Raíz
+
+enum AppSheet: String, Identifiable {
+    case settings, sessions, mac, guide, macPreview
+    var id: String { rawValue }
+}
+
+struct RootView: View {
+    @Environment(CaptureModel.self) private var model
+    @State private var sheet: AppSheet?
+    /// Última versión de la guía que se mostró: la primera vez (o si cambia mucho) se abre sola.
+    @AppStorage("guideVersionSeen") private var guideVersionSeen = 0
+
+    var body: some View {
+        Group {
+            switch model.captureStyle {
+            case .guided: GuidedScreen(sheet: $sheet)
+            case .manual: ManualScreen(sheet: $sheet)
+            }
+        }
+        .sheet(item: $sheet, onDismiss: { if guideVersionSeen < Guide.version { guideVersionSeen = Guide.version } }) { sheet in
+            switch sheet {
+            case .settings: SettingsView(sheet: $sheet).environment(model)
+            case .sessions: SessionsView().environment(model)
+            case .mac: NavigationStack { MacLinkForm().toolbar { CloseButton() } }.environment(model)
+            case .guide: GuideView(steps: Guide.iPhone(hasLiDAR: model.hasLiDAR))
+            case .macPreview: MacPreviewView().environment(model)
+            }
+        }
+        .alert("Cámara", isPresented: Binding(get: { model.cameraError != nil }, set: { if !$0 { model.cameraError = nil } })) {
+            Button("OK") {}
+        } message: { Text(model.cameraError ?? "") }
+        .onAppear { if guideVersionSeen < Guide.version { sheet = .guide } }
+    }
+}
+
+// MARK: - Piezas comunes
+
+struct CloseButton: View {
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        Button(role: .close) { dismiss() }
+    }
+}
+
+/// Estado del enlace con el Mac en una cápsula de cristal (toca para gestionarlo).
+struct MacPill: View {
+    @Environment(CaptureModel.self) private var model
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Circle().fill(tint).frame(width: 8, height: 8)
+                Image(systemName: "desktopcomputer")
+                Text(title).lineLimit(1)
+            }
+            .font(.subheadline.weight(.medium))
+        }
+        .buttonStyle(.glass)
+        .accessibilityLabel("Enlace con el Mac: \(title)")
+    }
+
+    private var title: String {
+        switch model.linkStatus {
+        case .off: "Sin Mac"
+        case .searching: "Buscando…"
+        case .connecting: "Conectando…"
+        case .connected(let name): name.replacingOccurrences(of: "ReconStudio · ", with: "")
+        case .failed: "Sin conexión"
+        }
+    }
+
+    private var tint: Color {
+        switch model.linkStatus {
+        case .connected: .green
+        case .connecting, .searching: .yellow
+        case .failed: .red
+        case .off: .gray
+        }
+    }
+}
+
+/// Barra superior: Mac a la izquierda; capas, sesiones, ajustes y ayuda a la derecha.
+struct TopBar<Extra: View>: View {
+    @Binding var sheet: AppSheet?
+    @ViewBuilder var extra: Extra
+
+    var body: some View {
+        HStack(spacing: 10) {
+            MacPill { sheet = .mac }
+            Spacer(minLength: 8)
+            GlassEffectContainer(spacing: 8) {
+                HStack(spacing: 8) {
+                    extra
+                    Button { sheet = .sessions } label: { Image(systemName: "tray.full") }
+                        .accessibilityLabel("Sesiones")
+                    Button { sheet = .settings } label: { Image(systemName: "gearshape") }
+                        .accessibilityLabel("Ajustes")
+                    Button { sheet = .guide } label: { Image(systemName: "questionmark") }
+                        .accessibilityLabel("Guía de uso")
+                }
+                .buttonStyle(.glass)
+                .buttonBorderShape(.circle)
+            }
+        }
+        .font(.body.weight(.medium))
+    }
+}
+
+/// Lo que el Mac va diciendo (cobertura, avisos): toca para ver su vista previa 3D.
+struct MacFeedbackCard: View {
+    @Environment(CaptureModel.self) private var model
+    var action: () -> Void
+
+    var body: some View {
+        if case .connected = model.linkStatus, model.folder != nil {
+            Button(action: action) {
+                HStack(spacing: 10) {
+                    if let image = model.macImage {
+                        Image(uiImage: image).resizable().scaledToFill()
+                            .frame(width: 44, height: 44).clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(headline).font(.footnote.weight(.semibold)).lineLimit(1)
+                        if let progress = model.macFeedback?.previewProgress {
+                            ProgressView(value: progress).tint(.green).frame(maxWidth: 140)
+                        } else if let detail {
+                            Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                }
+                .frame(maxWidth: 220, alignment: .leading)
+                .padding(10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 18))
+            .accessibilityLabel("Vista previa del Mac")
+        }
+    }
+
+    private var headline: String {
+        guard let f = model.macFeedback else { return model.pendingUploads > 0 ? "Subiendo al Mac…" : "Mac en vivo" }
+        var parts = ["\(f.receivedShots) en el Mac"]
+        if let c = f.coverageWellSeen { parts.append(String(format: "%.0f %% visto", c * 100)) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var detail: String? {
+        if let hint = model.macFeedback?.hints.first { return hint }
+        if let s = model.macFeedback?.sizeMillimeters, s.count == 3 { return String(format: "%.0f × %.0f × %.0f mm", s[0], s[1], s[2]) }
+        return model.macFeedback?.status
+    }
+}
+
+// MARK: - Captura guiada
+
+struct GuidedScreen: View {
+    @Environment(CaptureModel.self) private var model
+    @Binding var sheet: AppSheet?
+    @State private var confirmCancel = false
+
+    private var g: GuidedController { model.guided }
+
+    var body: some View {
+        ZStack {
+            // Cámara, contorno y cúpula comparten el mismo marco (pantalla completa): las proyecciones coinciden con la imagen.
+            GeometryReader { geo in
+                ZStack {
+                    CameraBackground(controller: g)
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                    if g.layers.outline, let image = g.maskImage, g.phase != .finished {
+                        Image(decorative: image, scale: 1)
+                            .resizable()
+                            .interpolation(.medium)
+                            .scaledToFill()
+                            .frame(width: geo.size.width, height: geo.size.height)
+                            .clipped()
+                            .allowsHitTesting(false)
+                    }
+                    if g.layers.dome, g.shutter != nil, g.phase == .scanning || g.phase == .paused || g.phase == .passComplete {
+                        DomeOverlay(controller: g).allowsHitTesting(false)
+                    }
+                    if g.phase == .aiming || g.phase == .scanning {
+                        Reticle(progress: g.overlay.holdProgress, active: g.phase == .scanning)
+                            .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+                .contentShape(Rectangle())
+                .onTapGesture { location in
+                    guard g.phase == .aiming else { return }
+                    g.focus = Self.normalized(location, in: geo.size)
+                }
+                #if targetEnvironment(simulator)
+                .gesture(DragGesture(minimumDistance: 12).onChanged { v in
+                    (g.source as? SimulatedGuidedSource)?.drag(dx: v.velocity.width / 60, dy: v.velocity.height / 60)
+                })
+                #endif
+            }
+            .ignoresSafeArea()
+
+            VStack(spacing: 12) {
+                TopBar(sheet: $sheet) { LayersMenu(controller: g) }
+                HintCapsule(symbol: g.hintSymbol, text: g.hintText, progress: g.overlay.holdProgress,
+                            warning: g.trackingProblem != nil)
+                if let message = model.message, g.phase == .scanning || g.phase == .aiming {
+                    Text(message)
+                        .font(.footnote)
+                        .foregroundStyle(model.messageIsWarning ? AnyShapeStyle(.yellow) : AnyShapeStyle(.secondary))
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .padding(.horizontal, 24)
+                }
+                if let error = g.errorText {
+                    Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.yellow)
+                }
+                Spacer()
+                if g.phase == .aiming, let note = model.processingNote { ProcessingBanner(text: note, done: model.processingDone) }
+                HStack(alignment: .bottom) {
+                    if g.layers.radar, g.shutter != nil, g.phase != .finished { DomeRadar(controller: g) }
+                    Spacer()
+                    MacFeedbackCard { sheet = .macPreview }
+                }
+                if g.shutter != nil, g.phase == .scanning || g.phase == .paused { BandProgress(controller: g) }
+                controls
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 4)
+            .padding(.bottom, 8)
+        }
+        .background(.black)
+        .confirmationDialog("¿Descartar este escaneo?", isPresented: $confirmCancel, titleVisibility: .visible) {
+            Button("Descartar \(model.shotCount) fotos", role: .destructive) { g.cancel() }
+        } message: {
+            Text("Se borran del iPhone y, si el Mac ya las tiene, van a su Papelera.")
+        }
+    }
+
+    /// Punto de la vista → punto normalizado de la imagen vertical 3:4 que la cámara muestra recortada.
+    static func normalized(_ p: CGPoint, in size: CGSize) -> CGPoint {
+        let scale = max(size.width / 3, size.height / 4)
+        let w = 3 * scale, h = 4 * scale
+        return CGPoint(x: min(1, max(0, (p.x - (size.width - w) / 2) / w)), y: min(1, max(0, (p.y - (size.height - h) / 2) / h)))
+    }
+
+    @ViewBuilder private var controls: some View {
+        switch g.phase {
+        case .aiming:
+            GlassEffectContainer(spacing: 16) {
+                HStack(spacing: 16) {
+                    if model.shotCount > 0 {
+                        Button { confirmCancel = true } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+                            .accessibilityLabel("Cancelar escaneo")
+                    }
+                    Button {
+                        Task { await g.begin() }
+                    } label: {
+                        Label(g.flipped ? "Seguir" : "Empezar", systemImage: "viewfinder")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                    .controlSize(.extraLarge)
+                    .disabled(g.errorText != nil)
+                    if model.shotCount > 0 {
+                        Button { g.finish() } label: { Image(systemName: "checkmark") }
+                            .buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+                            .accessibilityLabel("Terminar")
+                    }
+                }
+            }
+        case .locating:
+            ProgressView("Midiendo la pieza…")
+                .padding()
+                .glassEffect(in: .capsule)
+        case .scanning, .paused:
+            GlassEffectContainer(spacing: 16) {
+                HStack(spacing: 16) {
+                    Button { g.pause(); confirmCancel = true } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
+                        .accessibilityLabel("Cancelar escaneo")
+                    Spacer()
+                    Button { g.phase == .paused ? g.resume() : g.pause() } label: {
+                        Image(systemName: g.phase == .paused ? "play.fill" : "pause.fill").font(.title2)
+                    }
+                    .buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.extraLarge)
+                    .accessibilityLabel(g.phase == .paused ? "Seguir" : "Pausa")
+                    Spacer()
+                    Button { g.finish() } label: { Label("Terminar", systemImage: "checkmark").lineLimit(1).fixedSize() }
+                        .buttonStyle(.glassProminent).controlSize(.large)
+                        .disabled(model.shotCount == 0)
+                }
+            }
+        case .passComplete:
+            CompletionCard(
+                title: g.flipped ? "Base completa" : "Cúpula completa",
+                detail: g.flipped ? "\(model.shotCount) fotos en total." : "\(model.shotCount) fotos. Si la base importa, voltea la pieza y haz una pasada más.",
+                symbol: "checkmark.seal.fill"
+            ) {
+                if !g.flipped {
+                    Button { g.flipPart() } label: { Label("Voltear", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") }
+                        .buttonStyle(.glass)
+                }
+                Button { g.finish() } label: { Label("Terminar", systemImage: "checkmark").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glassProminent)
+            }
+        case .finished:
+            CompletionCard(title: "Escaneo terminado", detail: finishedDetail, symbol: "shippingbox.fill") {
+                Button { model.startNewScan() } label: { Label("Nuevo escaneo", systemImage: "plus").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glassProminent)
+            }
+        }
+    }
+
+    private var finishedDetail: String {
+        guard case .connected = model.linkStatus else {
+            return "\(model.shotCount) fotos guardadas en el iPhone. Envíalas al Mac desde Sesiones cuando lo tengas a mano."
+        }
+        if model.pendingUploads > 0 { return "Subiendo al Mac: faltan \(model.pendingUploads) archivos…" }
+        return model.macFeedback?.status ?? "Todo en el Mac ✓. El Mac reconstruye la pieza y te deja el STL listo."
+    }
+}
+
+/// Lo que el Mac va haciendo con el último escaneo terminado (procesando, STL listo).
+struct ProcessingBanner: View {
+    var text: String
+    var done: Bool
+
+    var body: some View {
+        Label(text, systemImage: done ? "checkmark.circle.fill" : "gearshape.2")
+            .font(.footnote.weight(.medium))
+            .symbolEffect(.rotate, isActive: !done)
+            .foregroundStyle(done ? AnyShapeStyle(.green) : AnyShapeStyle(.primary))
+            .lineLimit(2)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
+            .glassEffect(in: .capsule)
+    }
+}
+
+/// Cámara a pantalla completa: ARKit en el iPhone, la escena sintética en el simulador.
+struct CameraBackground: View {
+    let controller: GuidedController
+
+    var body: some View {
+        #if targetEnvironment(simulator)
+        if let image = controller.simulatedPreview {
+            Image(decorative: image, scale: 1).resizable().scaledToFill()
+        } else {
+            Color.black.ignoresSafeArea()
+        }
+        #else
+        if let session = controller.source?.arSession {
+            ARCameraView(session: session)
+        } else {
+            Color.black.ignoresSafeArea()
+        }
+        #endif
+    }
+}
+
+/// Mirilla central: se llena mientras el teléfono se queda quieto sobre un punto.
+struct Reticle: View {
+    var progress: Double
+    var active: Bool
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(.white.opacity(0.85), lineWidth: 1.5).frame(width: 34, height: 34)
+            Circle().fill(.white).frame(width: 4, height: 4)
+            if active, progress > 0 {
+                Circle().trim(from: 0, to: progress)
+                    .stroke(.yellow, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .frame(width: 44, height: 44)
+            }
+        }
+        .shadow(color: .black.opacity(0.4), radius: 2)
+        .animation(.easeOut(duration: 0.15), value: progress)
+    }
+}
+
+struct HintCapsule: View {
+    var symbol: String
+    var text: String
+    var progress: Double
+    var warning: Bool
+
+    var body: some View {
+        Label(text, systemImage: symbol)
+            .font(.headline)
+            .contentTransition(.symbolEffect(.replace))
+            .foregroundStyle(warning ? AnyShapeStyle(.yellow) : AnyShapeStyle(.primary))
+            .lineLimit(2)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 11)
+            .glassEffect(in: .capsule)
+    }
+}
+
+struct LayersMenu: View {
+    let controller: GuidedController
+
+    var body: some View {
+        @Bindable var c = controller
+        Menu {
+            Toggle(isOn: $c.layers.outline) { Label("Contorno de la pieza", systemImage: "lasso") }
+            Toggle(isOn: $c.layers.dome) { Label("Cúpula de puntos", systemImage: "circle.dotted") }
+            Toggle(isOn: $c.layers.radar) { Label("Mapa de la cúpula", systemImage: "scope") }
+        } label: {
+            Image(systemName: "square.3.layers.3d")
+        }
+        .accessibilityLabel("Capas")
+    }
+}
+
+/// Progreso por anillo: bajo, medio y alto (o los de la pasada volteada).
+struct BandProgress: View {
+    let controller: GuidedController
+
+    var body: some View {
+        let dome = controller.dome, captured = controller.captured
+        HStack(spacing: 8) {
+            ForEach(dome.bands, id: \.self) { band in
+                let p = dome.progress(of: band, captured: captured)
+                let current = controller.nextTarget?.band == band
+                HStack(spacing: 6) {
+                    Image(systemName: p.done == p.total ? "checkmark.circle.fill" : "circle.dotted")
+                        .foregroundStyle(p.done == p.total ? .green : current ? .yellow : .secondary)
+                    Text(band.displayName).font(.caption.weight(.semibold))
+                    Text("\(p.done)/\(p.total)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .glassEffect(current ? .regular.tint(.yellow.opacity(0.25)) : .regular, in: .capsule)
+            }
+        }
+    }
+}
+
+struct CompletionCard<Actions: View>: View {
+    var title: String
+    var detail: String
+    var symbol: String
+    @ViewBuilder var actions: Actions
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: symbol).font(.system(size: 34)).foregroundStyle(.green)
+            Text(title).font(.title3.bold())
+            Text(detail).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            GlassEffectContainer(spacing: 12) {
+                HStack(spacing: 12) { actions }.controlSize(.large)
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .glassEffect(in: RoundedRectangle(cornerRadius: 28))
+    }
+}
+
+// MARK: - Cúpula en realidad aumentada y mapa
+
+/// Puntos de la cúpula alrededor de la pieza, anclados en el espacio: verdes los hechos, blancos los pendientes,
+/// amarillo el siguiente. Los del otro lado de la pieza se ven más pequeños y tenues.
+struct DomeOverlay: View {
+    let controller: GuidedController
+
+    var body: some View {
+        Canvas { context, size in
+            guard let frame = controller.overlay.frame, let shutter = controller.shutter else { return }
+            let center = shutter.center
+            let radius = max(controller.objectRadius * 1.7, controller.objectRadius + 0.035)
+            let toCamera = simd_normalize(frame.position - center)
+            let captured = shutter.captured, next = controller.nextTarget?.id
+            // Anillos: una línea tenue por banda.
+            for band in shutter.dome.bands {
+                let ring = shutter.dome.targets(in: band)
+                var path = Path(), started = false
+                for t in ring + [ring[0]] {
+                    guard let p = frame.project(center + Self.direction(t) * radius, size) else { started = false; continue }
+                    if started { path.addLine(to: p) } else { path.move(to: p); started = true }
+                }
+                context.stroke(path, with: .color(.white.opacity(0.18)), lineWidth: 1)
+            }
+            for t in shutter.dome.targets {
+                let d = Self.direction(t)
+                guard let p = frame.project(center + d * radius, size) else { continue }
+                let front = simd_dot(d, toCamera) > -0.1
+                let isNext = t.id == next
+                let r: CGFloat = isNext ? 9 : front ? 6 : 3.5
+                let rect = CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)
+                if captured.contains(t.id) {
+                    context.fill(Path(ellipseIn: rect), with: .color(.green.opacity(front ? 0.95 : 0.35)))
+                } else if isNext {
+                    context.fill(Path(ellipseIn: rect), with: .color(.yellow.opacity(0.35)))
+                    context.stroke(Path(ellipseIn: rect), with: .color(.yellow), lineWidth: 2.5)
+                } else {
+                    context.stroke(Path(ellipseIn: rect), with: .color(.white.opacity(front ? 0.9 : 0.3)), lineWidth: front ? 1.5 : 1)
+                }
+            }
+        }
+    }
+
+    static func direction(_ t: DomeTarget) -> SIMD3<Double> {
+        let a = t.azimuthDegrees * .pi / 180, e = t.elevationDegrees * .pi / 180
+        return SIMD3(sin(a) * cos(e), sin(e), cos(a) * cos(e))
+    }
+}
+
+/// Mapa de la cúpula visto desde arriba, girado para que tú estés siempre abajo: el centro es la vista cenital y el
+/// borde la altura de la mesa.
+struct DomeRadar: View {
+    let controller: GuidedController
+
+    var body: some View {
+        Canvas { context, size in
+            guard let shutter = controller.shutter else { return }
+            let c = CGPoint(x: size.width / 2, y: size.height / 2), R = min(size.width, size.height) / 2 - 8
+            var camAz = 0.0, camEl = 20.0
+            if let frame = controller.overlay.frame {
+                let v = CaptureDome.direction(camera: frame.position, center: shutter.center)
+                camAz = v.azimuthDegrees
+                camEl = v.elevationDegrees
+            }
+            func point(az: Double, el: Double) -> CGPoint {
+                let r = R * CGFloat(max(0, 90 - el) / 90)
+                let angle = (90 - CaptureDome.signedAzimuthDelta(from: camAz, to: az)) * .pi / 180
+                return CGPoint(x: c.x + r * CGFloat(cos(angle)), y: c.y + r * CGFloat(sin(angle)))
+            }
+            for band in shutter.dome.bands {
+                let el = shutter.dome.targets(in: band)[0].elevationDegrees
+                let r = R * CGFloat((90 - el) / 90)
+                context.stroke(Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)),
+                               with: .color(.white.opacity(0.12)), lineWidth: 1)
+            }
+            for t in shutter.dome.targets {
+                let p = point(az: t.azimuthDegrees, el: t.elevationDegrees)
+                let done = shutter.captured.contains(t.id), isNext = t.id == controller.nextTarget?.id
+                let r: CGFloat = isNext ? 4.5 : 3
+                context.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)),
+                             with: .color(done ? .green : isNext ? .yellow : .white.opacity(0.35)))
+            }
+            let me = point(az: camAz, el: camEl)
+            let dot = CGRect(x: me.x - 6, y: me.y - 6, width: 12, height: 12)
+            context.fill(Path(ellipseIn: dot), with: .color(.blue))
+            context.stroke(Path(ellipseIn: dot), with: .color(.white), lineWidth: 2)
+        }
+        .frame(width: 118, height: 118)
+        .padding(6)
+        .glassEffect(in: .circle)
+        .accessibilityLabel("Mapa de la cúpula: \(controller.captured.count) de \(controller.dome.targets.count)")
+    }
+}
+
+#if !targetEnvironment(simulator)
+import ARKit
+import RealityKit
+
+/// Vista de cámara de ARKit (RealityKit) con la sesión de la captura guiada.
+struct ARCameraView: UIViewRepresentable {
+    let session: ARSession
+
+    func makeUIView(context: Context) -> ARView {
+        let view = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
+        view.session = session
+        view.renderOptions = [.disableMotionBlur, .disableDepthOfField, .disablePersonOcclusion, .disableGroundingShadows]
+        return view
+    }
+
+    func updateUIView(_ view: ARView, context: Context) {
+        if view.session !== session { view.session = session }
+    }
+}
+#endif
+
+// MARK: - Modo manual (avanzado)
 
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
@@ -44,16 +626,13 @@ struct CameraPreview: UIViewRepresentable {
     func updateUIView(_ view: PreviewView, context: Context) { view.onTap = onTap }
 }
 
-// MARK: - Captura
-
-struct CaptureView: View {
+/// Foto a foto, a 48 MP o RAW, eligiendo el anillo a mano: para piezas difíciles.
+struct ManualScreen: View {
     @Environment(CaptureModel.self) private var model
-    @State private var showSessions = false
-    @State private var showMac = false
-    @State private var showMacPreview = false
+    @Binding var sheet: AppSheet?
+    @State private var confirmCancel = false
 
     var body: some View {
-        @Bindable var model = model
         ZStack {
             Color.black.ignoresSafeArea()
             if let session = model.camera.captureSession {
@@ -62,77 +641,46 @@ struct CaptureView: View {
                 }
                 .ignoresSafeArea()
             } else if let image = model.simulatedPreview {
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .scaledToFit()
-                    .ignoresSafeArea()
+                Image(decorative: image, scale: 1).resizable().scaledToFit().ignoresSafeArea()
             }
 
             VStack(spacing: 10) {
-                topBar
-                Spacer()
+                TopBar(sheet: $sheet) { EmptyView() }
+                cameraOptions
                 if let message = model.message {
                     Text(message)
-                        .font(.callout.weight(.semibold))
+                        .font(.footnote.weight(.medium))
                         .multilineTextAlignment(.center)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(model.messageIsWarning ? Color.red.opacity(0.85) : Color.black.opacity(0.6), in: Capsule())
-                        .foregroundStyle(.white)
+                        .foregroundStyle(model.messageIsWarning ? AnyShapeStyle(.yellow) : AnyShapeStyle(.primary))
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .glassEffect(in: .capsule)
                 }
-                MacFeedbackStrip(showPreview: $showMacPreview)
+                Spacer()
+                if model.folder == nil, let note = model.processingNote { ProcessingBanner(text: note, done: model.processingDone) }
+                HStack { Spacer(); MacFeedbackCard { sheet = .macPreview } }
                 CoverageHUD()
                 controls
             }
-            .padding()
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
         }
-        .sheet(isPresented: $showSessions) { SessionsView().environment(model) }
-        .sheet(isPresented: $showMac) { MacLinkView().environment(model) }
-        .sheet(isPresented: $showMacPreview) { MacPreviewView().environment(model) }
-        .alert("Cámara", isPresented: Binding(get: { model.cameraError != nil }, set: { if !$0 { model.cameraError = nil } })) {
-            Button("OK") {}
-        } message: { Text(model.cameraError ?? "") }
-    }
-
-    private var linkTint: Color {
-        switch model.linkStatus {
-        case .connected: .green
-        case .connecting, .searching: .yellow
-        case .failed: .red
-        case .off: .gray
+        .confirmationDialog("¿Descartar este escaneo?", isPresented: $confirmCancel, titleVisibility: .visible) {
+            Button("Descartar \(model.shotCount) fotos", role: .destructive) { model.cancelScan() }
+        } message: {
+            Text("Se borran del iPhone y, si el Mac ya las tiene, van a su Papelera.")
         }
     }
 
-    private var topBar: some View {
-        @Bindable var model = model
-        return VStack(spacing: 8) {
-            HStack {
-                Picker("Perfil", selection: $model.captureMode) {
-                    Text("HEIF 48 MP").tag(CaptureMode.heif48)
-                    if model.cameraConfig?.bayerRAWAvailable == true { Text("RAW 12 MP").tag(CaptureMode.bayerRaw12) }
-                }
-                .pickerStyle(.segmented)
-                .disabled(model.shotCount > 0)
-                Button { showMac = true } label: {
-                    Image(systemName: model.linkStatus == .off ? "desktopcomputer" : "desktopcomputer.and.arrow.down")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(linkTint)
-                .accessibilityLabel("Enlace con el Mac")
-                Button { showSessions = true } label: { Image(systemName: "tray.and.arrow.up.fill") }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityLabel("Sesiones")
-            }
+    private var cameraOptions: some View {
+        GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
                 Button {
                     if model.isLocked { model.unlockOptics() } else { Task { await model.lockOptics() } }
                 } label: {
-                    Label(model.isLocked ? "Óptica bloqueada" : "Toca la pieza y bloquea",
-                          systemImage: model.isLocked ? "lock.fill" : "lock.open")
+                    Label(model.isLocked ? "Óptica bloqueada" : "Toca la pieza y bloquea", systemImage: model.isLocked ? "lock.fill" : "lock.open")
                 }
-                .buttonStyle(.bordered)
                 .tint(model.isLocked ? .green : .yellow)
                 .disabled(model.shotCount > 0 && model.isLocked)
-
                 if model.hasLiDAR {
                     Toggle(isOn: Binding(get: { model.useLiDAR }, set: { v in
                         model.useLiDAR = v
@@ -141,197 +689,166 @@ struct CaptureView: View {
                         .toggleStyle(.button)
                         .disabled(model.shotCount > 0 || model.isCapturing)
                 }
-                Toggle(isOn: $model.generateMasks) { Label("Máscaras", systemImage: "person.crop.rectangle") }
-                    .toggleStyle(.button)
             }
-            .font(.caption)
-            if let s = model.depthStrategy {
-                Text(s == .perPhoto ? "Modo combinado: cada foto lleva profundidad LiDAR"
-                     : "Modo combinado alterno: 1 de cada \(model.alternatingEvery) tomas lleva LiDAR (a menor resolución)")
-                    .font(.caption2).foregroundStyle(.white.opacity(0.85))
-            }
+            .buttonStyle(.glass)
+            .font(.footnote.weight(.medium))
         }
     }
 
     private var controls: some View {
         @Bindable var model = model
-        return VStack(spacing: 10) {
+        return VStack(spacing: 12) {
             Picker("Anillo", selection: $model.ring) {
                 ForEach(CaptureRing.allCases, id: \.self) { Text($0.displayName).tag($0) }
             }
             .pickerStyle(.segmented)
-            HStack {
-                Button { model.undoLast() } label: { Image(systemName: "arrow.uturn.backward.circle.fill").font(.title) }
-                    .disabled(model.shotCount == 0 || model.isCapturing)
-                    .accessibilityLabel("Deshacer la última toma")
-                Toggle(isOn: $model.autoShutterEnabled) { Text("AUTO").font(.caption.bold()) }
-                    .toggleStyle(.button)
-                    .tint(.green)
-                    .accessibilityLabel("Disparo automático")
-                Spacer()
-                Button {
-                    Task { await model.capture() }
-                } label: {
-                    ZStack {
-                        Circle().fill(.white).frame(width: 74, height: 74)
-                        Circle().stroke(.black.opacity(0.4), lineWidth: 2).frame(width: 64, height: 64)
-                        if model.autoShutterEnabled {
-                            Circle().trim(from: 0, to: model.autoShutterProgress)
-                                .stroke(.green, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                                .rotationEffect(.degrees(-90))
-                                .frame(width: 84, height: 84)
-                        }
-                        if model.isCapturing { ProgressView().tint(.black) }
-                        if model.nextShotNeedsDepth {
-                            Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.blue)
+            GlassEffectContainer(spacing: 14) {
+                HStack(spacing: 14) {
+                    VStack(spacing: 10) {
+                        Button { model.undoLast() } label: { Image(systemName: "arrow.uturn.backward") }
+                            .buttonStyle(.glass).buttonBorderShape(.circle)
+                            .disabled(model.shotCount == 0 || model.isCapturing)
+                            .accessibilityLabel("Deshacer la última toma")
+                        Toggle(isOn: $model.autoShutterEnabled) { Text("AUTO").font(.caption.bold()) }
+                            .toggleStyle(.button).buttonStyle(.glass)
+                            .tint(.green)
+                            .accessibilityLabel("Disparo automático")
+                    }
+                    Spacer()
+                    Button { Task { await model.capture() } } label: {
+                        ZStack {
+                            Circle().fill(.white).frame(width: 72, height: 72)
+                            Circle().stroke(.black.opacity(0.35), lineWidth: 2).frame(width: 62, height: 62)
+                            if model.autoShutterEnabled {
+                                Circle().trim(from: 0, to: model.autoShutterProgress)
+                                    .stroke(.green, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                                    .rotationEffect(.degrees(-90))
+                                    .frame(width: 84, height: 84)
+                            }
+                            if model.isCapturing { ProgressView().tint(.black) }
+                            if model.nextShotNeedsDepth { Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.blue) }
                         }
                     }
+                    .buttonStyle(.plain)
+                    .disabled(model.isCapturing || model.cameraConfig == nil)
+                    .accessibilityLabel("Disparar")
+                    Spacer()
+                    VStack(spacing: 10) {
+                        if model.shotCount > 0 {
+                            Button { confirmCancel = true } label: { Image(systemName: "xmark") }
+                                .buttonStyle(.glass).buttonBorderShape(.circle)
+                                .accessibilityLabel("Cancelar escaneo")
+                            Button { model.finishScan() } label: { Image(systemName: "checkmark") }
+                                .buttonStyle(.glassProminent).buttonBorderShape(.circle)
+                                .disabled(model.scanFinished)
+                                .accessibilityLabel("Terminar")
+                        } else {
+                            VStack(spacing: 0) {
+                                Text("0").font(.title2.monospacedDigit().bold())
+                                Text("de \(CaptureModel.sessionTarget.lowerBound)–\(CaptureModel.sessionTarget.upperBound)").font(.caption2)
+                            }
+                        }
+                    }
+                    .frame(minWidth: 64)
                 }
-                .disabled(model.isCapturing || model.cameraConfig == nil)
-                .accessibilityLabel("Disparar")
-                Spacer()
-                VStack {
-                    Text("\(model.shotCount)").font(.title2.monospacedDigit().bold())
-                    Text("de \(CaptureModel.sessionTarget.lowerBound)–\(CaptureModel.sessionTarget.upperBound)").font(.caption2)
-                }
-                .foregroundStyle(.white)
-                .frame(minWidth: 84)
+                .controlSize(.large)
             }
             if model.autoShutterEnabled, model.shotCount == 0 {
                 Text("Haz la primera foto a mano; después dispara sola cuando estés quieto en una dirección sin foto")
                     .font(.caption2).foregroundStyle(.yellow).multilineTextAlignment(.center)
             }
-        }
-    }
-}
-
-/// Lo que el Mac va diciendo durante la captura: fotos recibidas, vista previa 3D y qué falta.
-struct MacFeedbackStrip: View {
-    @Environment(CaptureModel.self) private var model
-    @Binding var showPreview: Bool
-
-    var body: some View {
-        if case .connected(let name) = model.linkStatus {
-            HStack(spacing: 10) {
-                if let image = model.macImage {
-                    Button { showPreview = true } label: {
-                        Image(uiImage: image).resizable().scaledToFill()
-                            .frame(width: 54, height: 54).clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                    .accessibilityLabel("Ver la vista previa 3D del Mac")
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "desktopcomputer")
-                        Text(summary(name)).lineLimit(1)
-                    }
-                    .font(.caption.weight(.semibold))
-                    if let progress = model.macFeedback?.previewProgress {
-                        ProgressView(value: progress).tint(.green)
-                    }
-                    if let hint = model.macFeedback?.hints.first {
-                        Text(hint).font(.caption2).foregroundStyle(.yellow).lineLimit(2)
-                    } else if let status = model.macFeedback?.status {
-                        Text(status).font(.caption2).foregroundStyle(.white.opacity(0.8)).lineLimit(2)
-                    }
-                }
-                Spacer(minLength: 0)
+            if model.scanFinished {
+                Button { model.startNewScan() } label: { Label("Nuevo escaneo", systemImage: "plus").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glassProminent).controlSize(.large)
             }
-            .foregroundStyle(.white)
-            .padding(8)
-            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
         }
-    }
-
-    private func summary(_ name: String) -> String {
-        guard let f = model.macFeedback else {
-            return model.shotCount == 0 ? "\(name): en vivo" : "\(name): enviando…"
-        }
-        var parts = ["\(f.receivedShots)/\(model.shotCount) fotos en el Mac"]
-        if let c = f.coverageWellSeen { parts.append(String(format: "cobertura %.0f %%", c * 100)) }
-        if let s = f.sizeMillimeters, s.count == 3 { parts.append(String(format: "%.0f×%.0f×%.0f mm", s[0], s[1], s[2])) }
-        if model.pendingUploads > 0 { parts.append("\(model.pendingUploads) por subir") }
-        return parts.joined(separator: " · ")
     }
 }
 
 /// Render de la reconstrucción previa hecha en el Mac, con las zonas poco vistas marcadas.
 struct MacPreviewView: View {
     @Environment(CaptureModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let image = model.macImage {
-                        Image(uiImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 12))
-                        Text("Verde: zona vista por 3 cámaras o más. Rojo: casi sin fotos.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    if let f = model.macFeedback {
-                        if let status = f.status { Text(status).font(.callout) }
-                        ForEach(f.hints, id: \.self) { hint in
-                            Label(hint, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-                        }
-                        if !f.flaggedShots.isEmpty {
-                            Text("Fotos que el Mac no pudo usar: \(f.flaggedShots.map { "#\($0)" }.joined(separator: ", "))")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
+            List {
+                if let image = model.macImage {
+                    Section {
+                        Image(uiImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 14))
+                            .listRowInsets(EdgeInsets())
+                    } footer: {
+                        Text("Verde: zona vista por 3 cámaras o más. Rojo: casi sin fotos.")
                     }
                 }
-                .padding()
+                if let f = model.macFeedback {
+                    Section("Estado") {
+                        if let status = f.status { Text(status) }
+                        if let c = f.coverageWellSeen { LabeledContent("Cobertura", value: String(format: "%.0f %%", c * 100)) }
+                        if let s = f.sizeMillimeters, s.count == 3 {
+                            LabeledContent("Tamaño", value: String(format: "%.1f × %.1f × %.1f mm", s[0], s[1], s[2]))
+                        }
+                    }
+                    if !f.hints.isEmpty {
+                        Section("Qué falta") {
+                            ForEach(f.hints, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.yellow) }
+                        }
+                    }
+                    if !f.flaggedShots.isEmpty {
+                        Section("Fotos que el Mac no pudo usar") { Text(f.flaggedShots.map { "#\($0)" }.joined(separator: ", ")) }
+                    }
+                } else {
+                    ContentUnavailableView("Sin vista previa", systemImage: "cube.transparent",
+                                           description: Text("El Mac la hace con 12 fotos y la repite cada pocas."))
+                }
             }
             .navigationTitle("Vista previa en el Mac")
-            .toolbar { Button("Cerrar") { dismiss() } }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { CloseButton() }
         }
     }
 }
 
-/// Cobertura del anillo actual: 24 sectores de guiñada; verde = ya hay foto, blanco = dirección actual.
+/// Cobertura del anillo actual (modo manual): 24 sectores de guiñada; verde = ya hay foto, blanco = dirección actual.
 struct CoverageHUD: View {
     @Environment(CaptureModel.self) private var model
 
     var body: some View {
         let covered = model.coveredSectors(model.ring)
         let current = model.currentSector
-        HStack(alignment: .center, spacing: 16) {
+        HStack(alignment: .center, spacing: 14) {
             ZStack {
                 ForEach(0..<CaptureModel.sectorsPerRing, id: \.self) { i in
                     SectorShape(index: i, count: CaptureModel.sectorsPerRing)
                         .fill(i == current ? Color.white : covered.contains(i) ? Color.green : Color.white.opacity(0.15))
                 }
-                Text("\(model.count(model.ring))").font(.caption.bold()).foregroundStyle(.white)
+                Text("\(model.count(model.ring))").font(.caption.bold())
             }
-            .frame(width: 86, height: 86)
+            .frame(width: 78, height: 78)
 
             VStack(alignment: .leading, spacing: 4) {
                 ForEach([CaptureRing.low, .mid, .high, .flipped], id: \.self) { r in
                     HStack {
-                        Text(r.displayName).frame(width: 70, alignment: .leading)
+                        Text(r.displayName).frame(width: 66, alignment: .leading)
                         ProgressView(value: Double(min(model.count(r), CaptureModel.ringTargets[r] ?? 40)),
                                      total: Double(CaptureModel.ringTargets[r] ?? 40))
                             .tint(r == model.ring ? .green : .gray)
-                        Text("\(model.count(r))").monospacedDigit().frame(width: 28, alignment: .trailing)
+                        Text("\(model.count(r))").monospacedDigit().frame(width: 26, alignment: .trailing)
                     }
                 }
                 if let e = model.live?.elevationDegrees {
                     let hint = model.suggestedRing.flatMap { $0 != model.ring ? " → parece \($0.displayName)" : nil } ?? ""
-                    Text(String(format: "Inclinación %.0f°%@", e, hint)).foregroundStyle(hint.isEmpty ? .white : .yellow)
+                    Text(String(format: "Inclinación %.0f°%@", e, hint)).foregroundStyle(hint.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.yellow))
                 }
-                Text("Solapamiento ≥ 70 % entre tomas · luz difusa · sin reflejos").foregroundStyle(.white.opacity(0.7))
                 if model.ring == .flipped {
-                    Text("Pasada volteada: retira la hoja de calibración (ya no está fija respecto a la pieza)")
-                        .foregroundStyle(.yellow)
+                    Text("Pasada volteada: retira la hoja de calibración").foregroundStyle(.yellow)
                 } else if !model.hasLiDAR || !model.useLiDAR {
-                    Text("Sin LiDAR: apoya la pieza en la hoja de calibración para tener escala en mm")
-                        .foregroundStyle(.white.opacity(0.7))
+                    Text("Sin LiDAR: apoya la pieza en la hoja para tener escala").foregroundStyle(.secondary)
                 }
             }
             .font(.caption2)
-            .foregroundStyle(.white)
         }
-        .padding(10)
-        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+        .padding(12)
+        .glassEffect(in: RoundedRectangle(cornerRadius: 22))
     }
 }
 
@@ -352,6 +869,99 @@ struct SectorShape: Shape {
     }
 }
 
+// MARK: - Ajustes
+
+struct SettingsView: View {
+    @Environment(CaptureModel.self) private var model
+    @Binding var sheet: AppSheet?
+
+    var body: some View {
+        @Bindable var model = model
+        @Bindable var guided = model.guided
+        NavigationStack {
+            Form {
+                Section {
+                    Picker("Modo", selection: $model.captureStyle) {
+                        Label("Guiado", systemImage: "circle.dotted.and.circle").tag(CaptureModel.CaptureStyle.guided)
+                        Label("Manual", systemImage: "camera.aperture").tag(CaptureModel.CaptureStyle.manual)
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                    .disabled(model.shotCount > 0)
+                } header: {
+                    Text("Modo de captura")
+                } footer: {
+                    Text(model.shotCount > 0
+                         ? "Termina o cancela el escaneo en curso para cambiar de modo."
+                         : "Guiado (recomendado): apuntas a la pieza, la rodeas y la app hace las fotos sola en cada punto de la cúpula; con ARKit también mide la escala. Manual: foto a foto a 48 MP o RAW, para piezas difíciles.")
+                }
+
+                if model.captureStyle == .guided {
+                    Section("Capas") {
+                        Toggle(isOn: $guided.layers.outline) { Label("Contorno de la pieza", systemImage: "lasso") }
+                        Toggle(isOn: $guided.layers.dome) { Label("Cúpula de puntos", systemImage: "circle.dotted") }
+                        Toggle(isOn: $guided.layers.radar) { Label("Mapa de la cúpula", systemImage: "scope") }
+                    }
+                    #if targetEnvironment(simulator)
+                    if let sim = guided.source as? SimulatedGuidedSource {
+                        Section {
+                            Toggle("Usuario virtual", isOn: Binding(get: { sim.autopilot }, set: { sim.autopilot = $0 }))
+                        } footer: {
+                            Text("En el simulador, un usuario virtual sigue las indicaciones. Desactívalo para moverte arrastrando el dedo.")
+                        }
+                    }
+                    #endif
+                } else {
+                    Section("Cámara") {
+                        Picker("Perfil", selection: $model.captureMode) {
+                            Text("HEIF 48 MP").tag(CaptureMode.heif48)
+                            if model.cameraConfig?.bayerRAWAvailable == true { Text("RAW 12 MP").tag(CaptureMode.bayerRaw12) }
+                        }
+                        .disabled(model.shotCount > 0)
+                        if model.hasLiDAR {
+                            Toggle("Profundidad LiDAR", isOn: Binding(get: { model.useLiDAR }, set: { v in
+                                model.useLiDAR = v
+                                Task { await model.reconfigureCamera() }
+                            }))
+                            .disabled(model.shotCount > 0)
+                        }
+                    }
+                }
+
+                Section {
+                    Toggle(isOn: $model.generateMasks) { Label("Recortar la pieza del fondo", systemImage: "person.crop.rectangle") }
+                } footer: {
+                    Text("Vision separa la pieza del fondo en cada foto; el Mac usa esas máscaras para ignorar la mesa y lo que haya alrededor.")
+                }
+
+                Section("Mac") {
+                    NavigationLink { MacLinkForm() } label: {
+                        LabeledContent("Enlace") { Text(macStatus).foregroundStyle(.secondary) }
+                    }
+                }
+
+                Section {
+                    Button { sheet = .guide } label: { Label("Guía de uso", systemImage: "book") }
+                } footer: {
+                    Text(model.hasLiDAR ? "Tu iPhone tiene LiDAR: la escala sale sola." : "Tu iPhone no tiene LiDAR: la escala sale de ARKit (±1–2 %) y, más precisa, de la hoja de calibración.")
+                }
+            }
+            .navigationTitle("Ajustes")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { CloseButton() }
+        }
+    }
+
+    private var macStatus: String {
+        switch model.linkStatus {
+        case .off: "Sin enlazar"
+        case .searching: "Buscando…"
+        case .connecting(let n), .connected(let n): n
+        case .failed: "Sin conexión"
+        }
+    }
+}
+
 // MARK: - Mac
 
 /// Lista de Macs con ReconStudio abierto.
@@ -362,7 +972,7 @@ struct MacList: View {
 
     var body: some View {
         if model.browserResults.isEmpty {
-            HStack { ProgressView(); Text("Buscando ReconStudio en la Wi‑Fi…") }
+            HStack(spacing: 10) { ProgressView(); Text("Buscando ReconStudio en la Wi‑Fi…").foregroundStyle(.secondary) }
         }
         ForEach(model.browserResults, id: \.self) { result in
             Button { action(result) } label: {
@@ -383,7 +993,6 @@ struct PairingCodeField: View {
     @Environment(CaptureModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
         TextField("6 dígitos (se muestra en el Mac)", text: Binding(
             get: { model.pairingCode },
             set: { model.pairingCode = String($0.filter(\.isNumber).prefix(6)) }))
@@ -393,35 +1002,30 @@ struct PairingCodeField: View {
 }
 
 /// Enlace en vivo: el Mac ve la cámara, recibe cada foto al momento y devuelve una vista previa 3D.
-struct MacLinkView: View {
+struct MacLinkForm: View {
     @Environment(CaptureModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         @Bindable var model = model
-        NavigationStack {
-            Form {
-                Section {
-                    Toggle("Enlace en vivo con el Mac", isOn: $model.liveLinkEnabled)
-                    Text(statusText).font(.caption).foregroundStyle(.secondary)
-                } footer: {
-                    Text("El Mac ve la cámara en directo, recibe cada foto en cuanto la haces y, cada pocas fotos, reconstruye una vista previa 3D para decirte qué zonas faltan. Todo viaja cifrado con el código y solo por tu red local.")
-                }
-                Section("Código de ReconStudio") { PairingCodeField() }
-                Section("Macs en la red (Wi‑Fi)") {
-                    MacList(disabled: !model.liveLinkEnabled) { model.connectLink(to: $0) }
-                }
-                if model.linkedMacName != nil {
-                    Section {
-                        Button("Olvidar este Mac", role: .destructive) { model.forgetMac() }
-                    }
-                }
+        Form {
+            Section {
+                Toggle("Enlace en vivo con el Mac", isOn: $model.liveLinkEnabled)
+                Text(statusText).font(.footnote).foregroundStyle(.secondary)
+            } footer: {
+                Text("El Mac ve la cámara en directo, recibe cada foto en cuanto la haces y, al terminar, deja el STL listo. Todo viaja cifrado con el código y solo por tu red local.")
             }
-            .navigationTitle("Mac")
-            .toolbar { Button("Cerrar") { dismiss() } }
-            .onAppear { model.startBrowsing(forSheet: true) }
-            .onDisappear { model.stopBrowsing(forSheet: true) }
+            Section("Código de ReconStudio") { PairingCodeField() }
+            Section("Macs en la red") {
+                MacList(disabled: !model.liveLinkEnabled) { model.connectLink(to: $0) }
+            }
+            if model.linkedMacName != nil {
+                Section { Button("Olvidar este Mac", role: .destructive) { model.forgetMac() } }
+            }
         }
+        .navigationTitle("Mac")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { model.startBrowsing(forSheet: true) }
+        .onDisappear { model.stopBrowsing(forSheet: true) }
     }
 
     private var statusText: String {
@@ -439,40 +1043,67 @@ struct MacLinkView: View {
 
 struct SessionsView: View {
     @Environment(CaptureModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
     @State private var sessions: [(SessionFolder, SessionManifest)] = []
 
     var body: some View {
         NavigationStack {
             List {
-                if model.folder != nil {
-                    Section {
-                        Button("Terminar sesión actual", role: .destructive) {
-                            model.closeSession()
+                if sessions.isEmpty {
+                    ContentUnavailableView("Aún no hay escaneos", systemImage: "cube.transparent",
+                                           description: Text("Los escaneos aparecen aquí para enviarlos al Mac o compartirlos."))
+                }
+                ForEach(sessions, id: \.0.root) { folder, manifest in
+                    NavigationLink {
+                        SendView(folder: folder, manifest: manifest)
+                    } label: {
+                        SessionRow(manifest: manifest, isCurrent: folder == model.folder)
+                    }
+                    .swipeActions {
+                        Button("Borrar", systemImage: "trash", role: .destructive) {
+                            model.delete(folder)
                             sessions = model.savedSessions()
                         }
                     }
                 }
-                Section("Sesiones en el iPhone") {
-                    if sessions.isEmpty { Text("Aún no hay sesiones").foregroundStyle(.secondary) }
-                    ForEach(sessions, id: \.0.root) { folder, manifest in
-                        NavigationLink {
-                            SendView(folder: folder, manifest: manifest)
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(manifest.name).font(.headline)
-                                Text("\(manifest.shots.count) fotos · \(manifest.captureMode.displayName)\(manifest.hasDepth ? " + LiDAR" : "")")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .swipeActions { Button("Borrar", role: .destructive) { model.delete(folder); sessions = model.savedSessions() } }
-                    }
-                }
             }
-            .navigationTitle("Enviar al Mac")
-            .toolbar { Button("Cerrar") { dismiss() } }
+            .navigationTitle("Escaneos")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { CloseButton() }
             .onAppear { sessions = model.savedSessions() }
         }
+    }
+}
+
+struct SessionRow: View {
+    let manifest: SessionManifest
+    var isCurrent: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: manifest.guided != nil ? "circle.dotted.and.circle" : "camera.aperture")
+                .font(.title2)
+                .foregroundStyle(.tint)
+                .frame(width: 36)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(manifest.name).font(.headline)
+                    if isCurrent {
+                        Text("En curso").font(.caption2.bold())
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.tint.opacity(0.2), in: .capsule)
+                    }
+                }
+                Text(detail).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var detail: String {
+        var parts = ["\(manifest.shots.count) fotos"]
+        if manifest.guided != nil { parts.append("guiado") }
+        if manifest.hasDepth { parts.append("LiDAR") }
+        if manifest.captureFinishedAt != nil { parts.append("terminado") }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -484,7 +1115,7 @@ struct SendView: View {
     var body: some View {
         Form {
             Section("Código de ReconStudio") { PairingCodeField() }
-            Section("Macs en la red (Wi‑Fi)") {
+            Section("Enviar a") {
                 MacList(disabled: model.isSending) { model.send(folder, to: $0) }
             }
             if model.isSending || model.sendStatus != nil {
@@ -498,12 +1129,14 @@ struct SendView: View {
                     if model.isSending { Button("Cancelar envío", role: .destructive) { model.cancelSend() } }
                 }
             }
-            Section("Plan B") {
+            Section {
                 ShareLink(item: folder.root) { Label("Compartir carpeta (AirDrop)", systemImage: "square.and.arrow.up") }
-                Text("También está en Archivos › En mi iPhone › scanIT › Sessions.").font(.caption).foregroundStyle(.secondary)
+            } footer: {
+                Text("También está en Archivos › En mi iPhone › scanIT › Sessions.")
             }
         }
         .navigationTitle(manifest.name)
+        .navigationBarTitleDisplayMode(.inline)
         .onAppear { model.startBrowsing(forSheet: true) }
         .onDisappear { model.stopBrowsing(forSheet: true) }
     }

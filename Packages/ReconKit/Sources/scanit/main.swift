@@ -10,11 +10,12 @@ scanit — fotogrametría iPhone → Mac
 
 USO
   scanit info
+  scanit guide [--out GUIA.md]                 guía de uso del iPhone y del Mac en Markdown (los textos de las apps)
   scanit import <carpeta-fotos> <carpeta-sesión> [--name N]
   scanit verify <sesión>
   scanit qa <sesión> [--analysis 2048] [--force] [--prune]
   scanit recon <sesión> [opciones de reconstrucción] [--out DIR] [--label L]
-  scanit scale <sesión>                       escala métrica por LiDAR (necesita poses y depth/)
+  scanit scale <sesión>                       escala métrica por LiDAR y/o la trayectoria de ARKit (captura guiada)
   scanit sheet <hoja.pdf> [--paper a4|letter]  genera la hoja de calibración (imprimir al 100 %)
   scanit markers <sesión> [--sheet-h 140.0 --sheet-v 140.0] [--force]
                                               escala por la hoja (A–B y C–D medidos con calibre)
@@ -31,7 +32,9 @@ USO
               receptor sin interfaz: recibe sesiones del iPhone, vista previa 3D en vivo y avisos de vuelta
   scanit live-send <sesión> --code 123456 (--port N [--host H] | --mac "nombre Bonjour") [--interval 0.5]
               iPhone virtual: reenvía una sesión foto a foto por el enlace en vivo (para probar sin iPhone)
-  scanit synth <carpeta> [--views 72] [--no-depth] [--sheet [--print-scale 0.985,0.992]]
+  scanit auto <sesión> [--detail full|raw|…] [--sheet-h 140.0 --sheet-v 140.0] [--no-images]
+              de las fotos al STL sin intervención: poda, reconstrucción, escala, recorte, diagnóstico y STL
+  scanit synth <carpeta> [--views 72] [--no-depth] [--sheet [--print-scale 0.985,0.992]] [--arkit [--arkit-scale-error 0.015]]
                                               sesión sintética con verdad de terreno (pruebas)
 
 OPCIONES DE RECONSTRUCCIÓN
@@ -74,7 +77,7 @@ struct Args {
                                       "max-side", "sensitivity", "ordering", "a", "b", "mm", "factor", "presets", "masks", "views",
                                       "paper", "sheet-h", "sheet-v", "print-scale",
                                       "kind", "nominal", "tol", "at", "axis", "provider", "model", "ask",
-                                      "max-shots", "code", "port", "host", "mac", "interval"]
+                                      "max-shots", "code", "port", "host", "mac", "interval", "arkit-scale-error"]
 
     func url(_ n: Int) throws -> URL {
         guard positional.count > n else { throw CLIError.usage }
@@ -237,6 +240,16 @@ func main() async throws {
     let rest = Args(Array(CommandLine.arguments.dropFirst(2)))
 
     switch command {
+    case "guide":
+        let text = Guide.markdown()
+        if let out = rest.options["out"] {
+            let url = URL(fileURLWithPath: (out as NSString).expandingTildeInPath)
+            try Data(text.utf8).write(to: url, options: .atomic)
+            say("Guía escrita en \(url.path)")
+        } else {
+            FileHandle.standardOutput.write(Data(text.utf8))
+        }
+
     case "info":
         let tier = ReconSettings.memoryTier()
         let limits = PhotogrammetrySession.limits
@@ -308,13 +321,32 @@ func main() async throws {
         }
 
     case "scale":
-        let (folder, _) = try openSession(try rest.url(0))
-        let r = try DepthFusion.estimateAndStore(folder: folder)
-        let e = r.result.estimate
-        say(String(format: "Escala LiDAR ×%.5f (MAD %.2f %%) · %d rayos en %d/%d tomas · ejes %@",
-                   e.factor, e.relativeMAD * 100, e.samplesUsed, e.shotsUsed, r.shotsWithDepth, r.result.convention.rawValue))
-        say(String(format: "Error residual LiDAR↔malla: RMS %.2f mm · P90 %.2f mm", e.residualRMSMillimeters, e.residualP90Millimeters))
-        if let d = try folder.readManifest().scaleDiscrepancy { say(String(format: "Diferencia con el calibre: %.2f %%", d * 100)) }
+        let (folder, manifest) = try openSession(try rest.url(0))
+        let hasARKit = manifest.shots.contains { $0.arkit != nil }
+        guard manifest.hasDepth || hasARKit else {
+            throw CLIError.invalid("La sesión no tiene LiDAR ni poses de ARKit: usa la hoja (scanit markers) o el calibre")
+        }
+        if manifest.hasDepth {
+            let r = try DepthFusion.estimateAndStore(folder: folder)
+            let e = r.result.estimate
+            say(String(format: "Escala LiDAR ×%.5f (MAD %.2f %%) · %d rayos en %d/%d tomas · ejes %@",
+                       e.factor, e.relativeMAD * 100, e.samplesUsed, e.shotsUsed, r.shotsWithDepth, r.result.convention.rawValue))
+            say(String(format: "Error residual LiDAR↔malla: RMS %.2f mm · P90 %.2f mm", e.residualRMSMillimeters, e.residualP90Millimeters))
+        }
+        if hasARKit {
+            let r = try ARKitScale.estimateAndStore(folder: folder)
+            let e = r.estimate
+            say(String(format: "Escala ARKit ×%.5f (MAD %.2f %%) · %d parejas de %d tomas · residuo de trayectoria %.1f mm",
+                       e.factor, e.relativeMAD * 100, e.pairsUsed, e.shotsUsed, e.residualRMSMillimeters))
+            for a in r.alignments where !a.outlierShots.isEmpty {
+                say("  Pasada \(a.pass): tomas descartadas por no encajar: \(a.outlierShots.map(String.init).joined(separator: ", "))")
+            }
+        }
+        let m = try folder.readManifest()
+        if let lidar = m.scaleFactor(.lidar), let arkit = m.scaleFactor(.arkit) {
+            say(String(format: "ARKit vs LiDAR: %.2f %%", (arkit / lidar - 1) * 100))
+        }
+        if let d = m.scaleDiscrepancy { say(String(format: "Diferencia con el calibre: %.2f %%", d * 100)) }
 
     case "calibrate":
         let (folder, _) = try openSession(try rest.url(0))
@@ -395,6 +427,12 @@ func main() async throws {
         if let v = rest.options["views"].flatMap(Int.init) { o.views = v }
         if rest.flags.contains("no-depth") { o.withDepth = false }
         if rest.flags.contains("sheet") { o.withSheet = true }
+        if rest.flags.contains("arkit") { o.arkit = true }
+        if let e = rest.options["arkit-scale-error"] {
+            guard let v = Double(e), abs(v) < 0.5 else { throw CLIError.invalid("--arkit-scale-error no válido: \(e) (p. ej. 0.015)") }
+            o.arkit = true
+            o.arkitScaleError = v
+        }
         if let ps = rest.options["print-scale"] {
             let v = ps.split(separator: ",").compactMap { Double($0) }
             guard v.count == 2 else { throw CLIError.invalid("--print-scale sx,sy") }
@@ -404,6 +442,50 @@ func main() async throws {
         let t0 = Date()
         try Synth.run(into: root, options: o)
         say(String(format: "Sesión sintética en %@ (%.0f s). Verdad de terreno en truth/truth.json", root.path, Date().timeIntervalSince(t0)))
+
+    case "auto":
+        let (folder, _) = try openSession(try rest.url(0))
+        var options = AutoPipeline.Options()
+        if let d = rest.options["detail"] {
+            guard let v = ReconSettings.Detail(rawValue: d) else { throw CLIError.invalid("--detail no válido: \(d)") }
+            options.detail = v
+        }
+        if let h = rest.options["sheet-h"].flatMap(Double.init), let v = rest.options["sheet-v"].flatMap(Double.init) {
+            options.sheet = CalibrationSheetInfo(measuredHorizontalMillimeters: h, measuredVerticalMillimeters: v)
+        }
+        if rest.flags.contains("no-images") { options.renderDiagnosticImages = false }
+        let run = AutoPipeline.Run(folder: folder, options: options)
+        signal(SIGINT, SIG_IGN)
+        let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        sigint.setEventHandler { warn("\nCancelando…"); run.cancel() }
+        sigint.resume()
+        defer { sigint.cancel(); signal(SIGINT, SIG_DFL) }
+        let lastStage = Box<AutoPipeline.Stage?>(nil)
+        let report = try await run.run { p in
+            if lastStage.value != p.stage {
+                lastStage.value = p.stage
+                say("\n▸ \(p.stage.displayName)")
+            }
+            FileHandle.standardOutput.write(Data(String(format: "\r  %5.1f %% %@", p.fraction * 100,
+                                                        (p.detail ?? "").padding(toLength: 60, withPad: " ", startingAt: 0)).utf8))
+        }
+        say("")
+        for step in report.steps {
+            say(String(format: "  %@ %-22@ %6.1f s  %@", step.status == "ok" ? "✓" : step.status == "skipped" ? "–" : "✗",
+                       step.stage.displayName, step.seconds, step.detail ?? ""))
+        }
+        if let scale = report.scale {
+            say(String(format: "Escala: %@ ×%.5f", scale.source.rawValue, scale.factor)
+                + scale.crossChecks.map { String(format: " · vs %@ %.2f %%", $0.key, $0.value * 100) }.sorted().joined())
+        }
+        if let stl = report.stl {
+            say(String(format: "STL: %.2f × %.2f × %.2f mm · %d triángulos · orientación %@%@", stl.sizeMillimeters[0], stl.sizeMillimeters[1],
+                       stl.sizeMillimeters[2], stl.triangles, stl.orientation, stl.cropped ? " · recortada" : ""))
+            say("  → \(stl.path)")
+        }
+        for w in report.warnings { say("  ⚠︎ \(w)") }
+        let start = report.startedAt, end = report.finishedAt ?? Date()
+        say(String(format: "Proceso automático en %.0f s · informe en %@", end.timeIntervalSince(start), AutoPipeline.reportURL(folder).path))
 
     case "preview":
         let (folder, _) = try openSession(try rest.url(0))
@@ -563,4 +645,10 @@ do {
 } catch {
     warn("Error: \(error.localizedDescription)")
     exit(1)
+}
+
+/// Valor mutable compartido con cierres `@Sendable` (progreso en la terminal).
+final class Box<T>: @unchecked Sendable {
+    var value: T
+    init(_ value: T) { self.value = value }
 }

@@ -1,0 +1,411 @@
+import AppKit
+import RealityKit
+import ReconEngine
+import ScanCore
+import SwiftUI
+
+/// Cómo se pinta la superficie del modelo.
+enum SurfaceLayer: String, CaseIterable, Identifiable {
+    case texture, shaded, coverage
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .texture: "Textura"
+        case .shaded: "Forma"
+        case .coverage: "Cobertura"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .texture: "photo"
+        case .shaded: "cube"
+        case .coverage: "camera.metering.matrix"
+        }
+    }
+}
+
+/// Visor 3D de la sesión con capas: superficie (textura, forma, cobertura), pieza aislada, cámaras, trayectoria de
+/// ARKit, volumen de recorte y cúpula de la captura guiada.
+struct ModelStage: View {
+    @Environment(StudioModel.self) private var model
+    let item: StudioModel.SessionItem
+
+    @AppStorage("layerSurface") private var surfaceRaw = SurfaceLayer.texture.rawValue
+    @AppStorage("layerIsolated") private var isolated = true
+    @AppStorage("layerCameras") private var showCameras = false
+    @AppStorage("layerARKit") private var showARKit = false
+    @AppStorage("layerCrop") private var showCrop = false
+    @AppStorage("layerDome") private var showDome = false
+
+    @ViewState private var loaded: LoadedModel?
+    @ViewState private var render: MeshEntityBuilder.RenderMesh?
+    @ViewState private var textured: ModelEntityBox?
+    @ViewState private var shaded: ModelEntityBox?
+    @ViewState private var coverage: ModelEntityBox?
+    @ViewState private var coverageBusy = false
+    @ViewState private var isolatedEntity: ModelEntityBox?
+    /// Centro y radio de la pieza aislada: con esa capa, la cámara encuadra la pieza y no la malla entera (mesa incluida).
+    @ViewState private var isolatedFrame: SIMD4<Float>?
+    @ViewState private var layers: ViewerLayerData?
+    @ViewState private var overlay: EntityBox?
+    @ViewState private var loadError: String?
+    @ViewState private var reframe = 0
+
+    var surface: SurfaceLayer { SurfaceLayer(rawValue: surfaceRaw) ?? .texture }
+
+    struct MeshKey: Hashable {
+        var session: URL
+        var stamp: Date?
+    }
+
+    struct LayersKey: Hashable {
+        var mesh: MeshKey
+        var crop: Int
+        var report: Date?
+    }
+
+    struct OverlayKey: Hashable {
+        var layers: LayersKey
+        var cameras, arkit, crop, dome: Bool
+        var loaded: Bool
+    }
+
+    var meshKey: MeshKey { MeshKey(session: item.id, stamp: item.meshStamp) }
+    var layersKey: LayersKey { LayersKey(mesh: meshKey, crop: model.cropRevision, report: item.autoReport?.finishedAt) }
+
+    var showingIsolated: Bool { isolated && isolatedEntity != nil && surface != .coverage }
+
+    var shownEntity: ModelEntity? {
+        if isolated, let isolatedEntity, surface != .coverage { return isolatedEntity.entity }
+        switch surface {
+        case .texture: return textured?.entity
+        case .shaded: return (shaded ?? textured)?.entity
+        case .coverage: return (coverage ?? shaded ?? textured)?.entity
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            if model.selectedIsReconstructing {
+                ProcessingCard(item: item)
+            } else if let loaded {
+                ModelViewer(model: loaded, entity: shownEntity, markers: model.pickedPoints, overlay: overlay?.entity,
+                            reframeToken: reframe, frame: showingIsolated ? isolatedFrame : nil) { p in
+                    guard let p else { return }
+                    model.pickedPoints = model.pickedPoints.count >= 2 ? [p] : model.pickedPoints + [p]
+                }
+                .ignoresSafeArea()
+            } else if let loadError {
+                ContentUnavailableView("No se pudo cargar el modelo", systemImage: "exclamationmark.triangle", description: Text(loadError))
+            } else if !item.hasModel {
+                EmptyModelView(item: item)
+            } else {
+                ProgressView("Cargando malla…")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topLeading) {
+            if loaded != nil, !model.selectedIsReconstructing { layerControls.padding(14) }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if loaded != nil, !model.selectedIsReconstructing { InfoCapsule(item: item, points: model.pickedPoints).padding(14) }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if loaded != nil, surface == .coverage, !model.selectedIsReconstructing { CoverageLegend(busy: coverageBusy).padding(14) }
+        }
+        .task(id: meshKey) { await loadMesh() }
+        .task(id: layersKey) { await loadLayers() }
+        .task(id: OverlayKey(layers: layersKey, cameras: showCameras, arkit: showARKit, crop: showCrop, dome: showDome, loaded: layers != nil)) {
+            buildOverlay()
+        }
+        .task(id: surface == .coverage ? meshKey : nil) { await loadCoverage() }
+        .task(id: surface == .shaded ? meshKey : nil) { await loadShaded() }
+    }
+
+    // MARK: Controles
+
+    private var layerControls: some View {
+        GlassEffectContainer(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 4) {
+                    ForEach(SurfaceLayer.allCases) { layer in
+                        Button { surfaceRaw = layer.rawValue } label: {
+                            Label(layer.title, systemImage: layer.symbol)
+                                .labelStyle(.iconOnly)
+                                .frame(width: 22, height: 18)
+                        }
+                        .buttonStyle(.glass)
+                        .tint(surface == layer ? .accentColor : nil)
+                        .help(layer.title)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    layerToggle("Pieza aislada", "scissors", $isolated, enabled: layers?.crop?.enabled == true,
+                                help: "La pieza tal como sale en el STL: sin mesa ni restos, con la base cerrada")
+                    layerToggle("Cámaras", "camera.viewfinder", $showCameras, enabled: layers.map { !$0.cameras.isEmpty } == true,
+                                help: "Dónde estaba cada foto según la reconstrucción")
+                    layerToggle("Trayectoria ARKit", "point.3.connected.trianglepath.dotted", $showARKit,
+                                enabled: layers.map { !$0.arkitTrajectory.isEmpty } == true,
+                                help: "Dónde dijo ARKit que estaba el iPhone: si coincide con las cámaras, la escala es fiable")
+                    layerToggle("Volumen", "cylinder", $showCrop, enabled: layers?.crop != nil,
+                                help: "El volumen de la pieza que midió el iPhone: lo de fuera se recorta")
+                    layerToggle("Cúpula", "circle.hexagongrid", $showDome, enabled: layers.map { !$0.dome.isEmpty } == true,
+                                help: "Los puntos de la captura guiada: verdes hechos, rojos pendientes")
+                }
+                .padding(10)
+                .glassEffect(.regular, in: .rect(cornerRadius: 14))
+                Button { reframe += 1 } label: { Label("Encuadrar", systemImage: "scope").labelStyle(.iconOnly).frame(width: 22, height: 18) }
+                    .buttonStyle(.glass)
+                    .help("Volver a encuadrar la pieza")
+            }
+        }
+    }
+
+    private func layerToggle(_ title: String, _ symbol: String, _ value: Binding<Bool>, enabled: Bool, help: String) -> some View {
+        Toggle(isOn: value) { Label(title, systemImage: symbol).font(.callout) }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .disabled(!enabled)
+            .opacity(enabled ? 1 : 0.45)
+            .help(help)
+    }
+
+    // MARK: Carga
+
+    private func loadMesh() async {
+        // La malla anterior, y los puntos marcados sobre ella, no valen para la nueva.
+        loaded = nil; render = nil; textured = nil; shaded = nil; coverage = nil; isolatedEntity = nil; loadError = nil
+        model.pickedPoints = []
+        guard item.hasModel, let url = ReconOutputs.objURL(for: item.folder) else { return }
+        do {
+            let m = try await MeshEntityBuilder.load(url)
+            let built = try await MeshEntityBuilder.entities(for: m)
+            if Task.isCancelled { return }
+            loaded = m
+            render = built.render
+            textured = ModelEntityBox(entity: built.textured)
+        } catch {
+            if !Task.isCancelled { loadError = error.localizedDescription }
+        }
+    }
+
+    private func loadLayers() async {
+        let folder = item.folder
+        let data = await Task.detached(priority: .userInitiated) { ViewerLayers.load(folder: folder) }.value
+        if Task.isCancelled { return }
+        layers = data
+        isolatedEntity = nil
+        isolatedFrame = nil
+        if data.crop?.enabled == true,
+           let mesh = await Task.detached(priority: .userInitiated, operation: { ViewerLayers.croppedMesh(folder: folder) }).value,
+           let entity = try? await MeshEntityBuilder.isolated(mesh), !Task.isCancelled {
+            let b = mesh.bounds
+            isolatedFrame = SIMD4((b.min + b.max) / 2, max(1e-4, simd_length(b.max - b.min) / 2))
+            isolatedEntity = ModelEntityBox(entity: entity)
+        }
+    }
+
+    private func loadShaded() async {
+        guard surface == .shaded, shaded == nil, let render else { return }
+        if let e = try? await MeshEntityBuilder.shaded(render), !Task.isCancelled { shaded = ModelEntityBox(entity: e) }
+    }
+
+    private func loadCoverage() async {
+        guard surface == .coverage, coverage == nil, let render else { return }
+        coverageBusy = true
+        defer { coverageBusy = false }
+        let folder = item.folder
+        guard let views = try? await Task.detached(priority: .userInitiated, operation: { try ViewerLayers.coverage(folder: folder) }).value,
+              !Task.isCancelled, let entity = try? await MeshEntityBuilder.coverage(render, views: views) else { return }
+        coverage = ModelEntityBox(entity: entity)
+    }
+
+    private func buildOverlay() {
+        guard let layers, let loaded else { overlay = nil; return }
+        let root = Entity()
+        let size = max(loaded.radius, 1e-4)
+        if showCameras { LayerEntities.cameras(layers.cameras, size: size).forEach { root.addChild($0) } }
+        if showARKit { LayerEntities.points(layers.arkitTrajectory, radius: size * 0.022, color: .systemOrange).forEach { root.addChild($0) } }
+        if showCrop, let crop = layers.crop { root.addChild(LayerEntities.crop(crop)) }
+        if showDome {
+            LayerEntities.points(layers.dome.filter(\.captured).map(\.position), radius: size * 0.03, color: .systemGreen).forEach { root.addChild($0) }
+            LayerEntities.points(layers.dome.filter { !$0.captured }.map(\.position), radius: size * 0.03, color: .systemRed).forEach { root.addChild($0) }
+        }
+        overlay = root.children.isEmpty ? nil : EntityBox(entity: root)
+    }
+}
+
+/// Envoltorios para pasar entidades por `@State` sin exigir `Sendable`.
+struct EntityBox { let entity: Entity }
+struct ModelEntityBox { let entity: ModelEntity }
+
+// MARK: - Piezas del escenario
+
+/// Sin modelo todavía: qué hacer.
+struct EmptyModelView: View {
+    @Environment(StudioModel.self) private var model
+    let item: StudioModel.SessionItem
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Aún no hay modelo", systemImage: "cube.transparent")
+        } description: {
+            Text(item.manifest.captureFinishedAt == nil && item.manifest.guided != nil
+                 ? "La captura sigue en marcha en el iPhone. Al pulsar «Terminar», el Mac la procesa sola."
+                 : "«Procesar» hace todo: poda, reconstrucción, escala, recorte de la pieza y STL.")
+        } actions: {
+            Button { model.process(item.id) } label: { Label("Procesar", systemImage: "wand.and.sparkles") }
+                .buttonStyle(.glassProminent)
+                .disabled(item.manifest.activeShots.count < 3 || model.isQueuedOrProcessing(item.id))
+        }
+    }
+}
+
+/// Progreso mientras se procesa o reconstruye la sesión que se está viendo.
+struct ProcessingCard: View {
+    @Environment(StudioModel.self) private var model
+    let item: StudioModel.SessionItem
+
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "cube.transparent")
+                .font(.system(size: 44, weight: .light))
+                .foregroundStyle(.tint)
+                .symbolEffect(.pulse)
+            Text(model.autoRunningID == item.id ? "Procesando" : "Reconstruyendo").font(.title2.weight(.semibold))
+            ProgressView(value: model.progress).frame(width: 280)
+            Text(model.stage ?? "Preparando…").font(.callout).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
+            if let r = model.remaining, model.autoRunningID == nil {
+                Text("quedan ~\(Duration.seconds(r).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow)))")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Button(role: .destructive) {
+                if model.autoRunningID == item.id { model.cancelProcessing(item.id) } else { model.cancelRecon() }
+            } label: { Label("Detener", systemImage: "stop.fill") }
+            .buttonStyle(.glass)
+        }
+        .padding(28)
+        .frame(maxWidth: 380)
+        .glassEffect(.regular, in: .rect(cornerRadius: 24))
+    }
+}
+
+/// Medidas de la pieza y distancia entre los puntos marcados.
+struct InfoCapsule: View {
+    let item: StudioModel.SessionItem
+    let points: [SIMD3<Float>]
+
+    var body: some View {
+        let scale = item.manifest.effectiveScale
+        HStack(spacing: 14) {
+            if let stl = item.autoReport?.stl, item.autoUpToDate {
+                Label(String(format: "%.1f × %.1f × %.1f mm", stl.sizeMillimeters[0], stl.sizeMillimeters[1], stl.sizeMillimeters[2]),
+                      systemImage: "ruler")
+            }
+            Label(scale.source == .none ? "Sin escala" : StudioModel.scaleName(scale.source),
+                  systemImage: scale.source == .none ? "exclamationmark.triangle" : "checkmark.seal")
+                .foregroundStyle(scale.source == .none ? .orange : .secondary)
+            if points.count == 2 {
+                Label(String(format: "A–B %.2f mm", Calibration.millimeters(between: points[0], and: points[1], factor: scale.factor)),
+                      systemImage: "arrow.left.and.right")
+            } else if points.count == 1 {
+                Text("Marca el punto B").foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout.monospacedDigit())
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .glassEffect(.regular, in: .capsule)
+    }
+}
+
+struct CoverageLegend: View {
+    let busy: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if busy { ProgressView().controlSize(.small); Text("Calculando…") }
+            legend(.red, "Sin fotos")
+            legend(.orange, "1–2 cámaras")
+            legend(.green, "3 o más")
+        }
+        .font(.caption)
+        .padding(.horizontal, 12).padding(.vertical, 7)
+        .glassEffect(.regular, in: .capsule)
+    }
+
+    func legend(_ color: Color, _ text: String) -> some View {
+        HStack(spacing: 4) { Circle().fill(color).frame(width: 8, height: 8); Text(text) }
+    }
+}
+
+// MARK: - Entidades de las capas
+
+@MainActor
+enum LayerEntities {
+    /// Pirámides de visión de las cámaras (abiertas, por las dos caras).
+    static func cameras(_ cameras: [ViewerLayerData.Camera], size: Float) -> [Entity] {
+        var out: [Entity] = []
+        for (excluded, color) in [(false, NSColor.systemTeal), (true, NSColor.systemGray)] {
+            let set = cameras.filter { $0.excluded == excluded }
+            guard !set.isEmpty else { continue }
+            var positions: [SIMD3<Float>] = []
+            var indices: [UInt32] = []
+            let depth = size * 0.35
+            for c in set {
+                let f = simd_normalize(c.forward), u = simd_normalize(c.up), r = simd_normalize(simd_cross(f, u))
+                let h = tan(c.fovY / 2) * depth, w = h * c.aspect
+                let base = UInt32(positions.count)
+                positions.append(c.center)
+                for (sx, sy) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] as [(Float, Float)] {
+                    positions.append(c.center + f * depth + r * (w * sx) + u * (h * sy))
+                }
+                for k in 0..<4 {
+                    let a = base + 1 + UInt32(k), b = base + 1 + UInt32((k + 1) % 4)
+                    indices += [base, a, b, base, b, a]
+                }
+            }
+            var d = MeshDescriptor(name: "cameras")
+            d.positions = MeshBuffers.Positions(positions)
+            d.primitives = .triangles(indices)
+            guard let mesh = try? MeshResource.generate(from: [d]) else { continue }
+            var material = UnlitMaterial(color: color)
+            material.blending = .transparent(opacity: .init(floatLiteral: excluded ? 0.25 : 0.55))
+            out.append(ModelEntity(mesh: mesh, materials: [material]))
+        }
+        return out
+    }
+
+    static func points(_ points: [SIMD3<Float>], radius: Float, color: NSColor) -> [Entity] {
+        guard !points.isEmpty else { return [] }
+        let mesh = MeshResource.generateSphere(radius: radius)
+        let material = UnlitMaterial(color: color)
+        return points.map { p in
+            let e = ModelEntity(mesh: mesh, materials: [material])
+            e.position = p
+            return e
+        }
+    }
+
+    /// Cilindro translúcido del volumen de la pieza, con aros en la base y arriba.
+    static func crop(_ crop: CropVolume) -> Entity {
+        let root = Entity()
+        let axis = SIMD3<Float>(crop.axisD), base = SIMD3<Float>(crop.axisP)
+        let height = Float(crop.top - crop.bottom), radius = Float(crop.radius)
+        let center = base + axis * Float((crop.top + crop.bottom) / 2)
+        let orientation = simd_quatf(from: SIMD3(0, 1, 0), to: simd_normalize(axis))
+        var glass = UnlitMaterial(color: .controlAccentColor)
+        glass.blending = .transparent(opacity: .init(floatLiteral: 0.12))
+        let body = ModelEntity(mesh: .generateCylinder(height: height, radius: radius), materials: [glass])
+        body.position = center
+        body.orientation = orientation
+        root.addChild(body)
+        let ring = UnlitMaterial(color: .controlAccentColor)
+        for h in [Float(crop.bottom), Float(crop.top)] {
+            let r = ModelEntity(mesh: .generateCylinder(height: height * 0.006, radius: radius * 1.002), materials: [ring])
+            r.position = base + axis * h
+            r.orientation = orientation
+            root.addChild(r)
+        }
+        return root
+    }
+}

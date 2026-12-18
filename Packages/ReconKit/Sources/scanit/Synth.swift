@@ -3,6 +3,7 @@ import Foundation
 import ImageIO
 import ReconEngine
 import ScanCore
+import simd
 import UniformTypeIdentifiers
 
 /// `scanit synth`: genera una sesión sintética con verdad de terreno para probar el pipeline completo
@@ -22,6 +23,24 @@ enum Synth {
         var withSheet = false
         /// Escala real de la impresora (horizontal, vertical) para simular una hoja mal impresa.
         var printScale: SIMD2<Double> = [1, 1]
+        /// Captura guiada simulada: poses tipo ARKit (mundo con rumbo y origen arbitrarios, Y por la gravedad), con un
+        /// error de escala de la IMU y ruido, y los datos de la pieza que mediría el iPhone.
+        var arkit = false
+        var arkitScaleError = 0.0
+        var arkitNoiseMeters = 0.0015
+    }
+
+    /// Generador determinista (mismas poses en cada ejecución).
+    struct RNG {
+        var state: UInt64
+        mutating func next() -> Double {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return Double(state >> 11) / Double(1 << 53)
+        }
+        mutating func gaussian() -> Double {
+            let u = max(next(), 1e-12), v = next()
+            return (-2 * log(u)).squareRoot() * cos(2 * .pi * v)
+        }
     }
 
     struct Truth: Codable {
@@ -56,6 +75,17 @@ enum Synth {
         let perRing = max(1, o.views / elevations.count)
         let start = Date()
         var index = 0
+        // Mundo de ARKit de la pasada: girado en rumbo y desplazado respecto a la escena, con la escala de la IMU.
+        var rng = RNG(state: 2026)
+        let heading = rng.next() * 2 * .pi
+        let arkitRotation = simd_double3x3(simd_quatd(angle: heading, axis: [0, 1, 0]))
+        let arkitOffset = SIMD3<Double>(rng.next() - 0.5, rng.next() * 0.3 - 0.9, rng.next() - 0.5)
+        let imu = 1 + o.arkitScaleError
+        func toARKit(_ p: SIMD3<Double>) -> SIMD3<Double> { arkitRotation * (p * imu) + arkitOffset }
+        let bounds = mesh.bounds
+        let objectCenter = toARKit(SIMD3<Double>((bounds.min + bounds.max) / 2))
+        let dome = CaptureDome.standard()
+        var capturedTargets = Set<Int>()
         for (ringIndex, elevation) in elevations.enumerated() {
             for k in 0..<perRing {
                 index += 1
@@ -72,6 +102,26 @@ enum Synth {
                     ring: [.low, .mid, .mid, .high][ringIndex], yawDegrees: Double(azimuth * 180 / .pi),
                     pitchDegrees: Double(-elevation), capturedAt: start.addingTimeInterval(Double(index) * 2))
 
+                if o.arkit {
+                    let pose = scene.pose(azimuth: azimuth, elevationDegrees: elevation)
+                    let noise = SIMD3(rng.gaussian(), rng.gaussian(), rng.gaussian()) * o.arkitNoiseMeters
+                    let position = toARKit(SIMD3<Double>(pose.translation)) + noise
+                    let q = pose.quaternion
+                    let camera = arkitRotation * simd_double3x3(simd_quatd(ix: Double(q.imag.x), iy: Double(q.imag.y),
+                                                                          iz: Double(q.imag.z), r: Double(q.real)))
+                    let forward = camera * SIMD3(0, 0, -1)
+                    let transform = [camera.columns.0.x, camera.columns.0.y, camera.columns.0.z, 0,
+                                     camera.columns.1.x, camera.columns.1.y, camera.columns.1.z, 0,
+                                     camera.columns.2.x, camera.columns.2.y, camera.columns.2.z, 0,
+                                     position.x, position.y, position.z, 1]
+                    shot.arkit = ARKitShotPose(pass: 1, position: Vector3(x: position.x, y: position.y, z: position.z),
+                                               forward: Vector3(x: forward.x, y: forward.y, z: forward.z), transform: transform)
+                    let view = CaptureDome.direction(camera: position, center: objectCenter)
+                    if let hit = dome.nearest(to: view, excluding: []) {
+                        shot.domeTarget = hit.target.id
+                        if hit.degrees < 9 { capturedTargets.insert(hit.target.id) }
+                    }
+                }
                 if o.withDepth {
                     let pose = scene.pose(azimuth: azimuth, elevationDegrees: elevation)
                     let depth = scene.depth(pose: pose, width: o.depthWidth, height: o.depthHeight)
@@ -82,6 +132,17 @@ enum Synth {
                 }
                 manifest.shots.append(shot)
             }
+        }
+        if o.arkit {
+            // Lo que mediría el iPhone de la pieza (con el mismo error de escala que la IMU y un 10 % de margen).
+            let extent = bounds.max - bounds.min
+            manifest.guided = GuidedCaptureInfo(passes: [.init(
+                id: 1, flipped: false, center: Vector3(x: objectCenter.x, y: objectCenter.y, z: objectCenter.z),
+                radius: Double(max(extent.x, extent.z)) / 2 * imu * 1.1, height: Double(extent.y) * imu * 1.1,
+                tableHeight: o.withSheet ? toARKit(SIMD3(0, 0, 0)).y : nil, targetsTotal: dome.targets.count,
+                capturedTargets: capturedTargets.sorted())], photoSize: .init(width: o.width, height: o.height))
+            manifest.captureFinishedAt = start.addingTimeInterval(Double(index) * 2)
+            manifest.name += " + ARKit"
         }
         try folder.writeManifest(manifest)
 

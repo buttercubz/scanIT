@@ -1,0 +1,160 @@
+# Cómo se usa scanIT
+
+Guía generada con `scanit guide` a partir de los mismos textos que muestran las apps.
+
+## En el iPhone (scanIT)
+
+### 1. Qué vas a hacer
+
+Apuntas a la pieza, la rodeas despacio y la app hace las fotos sola. ReconStudio, en el Mac, la convierte en un modelo 3D en milímetros y te deja el STL listo para imprimir.
+
+- Ten el Mac con ReconStudio abierto y en la misma Wi‑Fi que el iPhone.
+- La escala sale sola: ARKit mide cuánto te mueves (aprox. ±1–2 %; mejor con LiDAR). Para medidas exactas, pon la pieza sobre la **hoja de calibración** (±0,2 %).
+- Unos 3–5 minutos por pieza.
+
+### 2. Prepara la pieza y la luz
+
+La fotogrametría necesita luz uniforme y una superficie con textura.
+
+- Luz difusa: junto a una ventana sin sol directo, o dos lámparas a los lados. Sin flash.
+- Piezas brillantes, negras lisas o transparentes: una capa fina de spray mate (o talco).
+- Pon la pieza sobre una mesa que puedas rodear, con espacio libre alrededor.
+- Para la máxima precisión, apóyala en la hoja de calibración impresa al 100 % (en el Mac: Archivo › Guardar hoja de calibración…) y mide A–B y C–D con el calibre.
+
+### 3. Enlaza con el Mac
+
+Con el enlace, el Mac recibe cada foto al momento, te dice qué falta y al terminar procesa la pieza solo.
+
+- Toca la cápsula del Mac (arriba a la izquierda).
+- Escribe el código de 6 dígitos que muestra ReconStudio en «Recepción Wi‑Fi».
+- Elige tu Mac en la lista. Queda recordado: la próxima vez se enlaza solo.
+- La primera vez iOS pide permiso para la cámara y la red local: acéptalos.
+
+> Todo viaja cifrado con el código y solo por tu red local. Sin Mac también puedes escanear y enviar la pieza más tarde.
+
+### 4. Apunta y empieza
+
+Centra la pieza en la mirilla: la app la reconoce y la contornea en azul, ignorando la mesa y lo que haya alrededor.
+
+- Si hay varios objetos, toca el que quieres escanear.
+- Toca **Empezar**: la app mide la pieza y fija el enfoque y la exposición para todas las fotos.
+
+### 5. Rodea la pieza
+
+Alrededor de la pieza aparece una cúpula de puntos. Camina despacio a su alrededor con el teléfono apuntando a ella: cuando la mirilla pasa por un punto y te quedas quieto un instante, la foto se hace sola (vibra y el punto se pone verde).
+
+- Sigue la indicación de arriba: «Rodea hacia la derecha», «Sube y mira hacia la pieza», «Más despacio»…
+- Primero el anillo bajo, luego el medio y por último el alto. El punto amarillo es el siguiente.
+- El mapa de abajo a la izquierda es la cúpula vista desde arriba: tú eres el punto azul; verde lo hecho.
+- **Capas** (arriba) muestra u oculta el contorno, la cúpula y el mapa. ❚❚ pausa el escaneo.
+
+### 6. La base (opcional)
+
+Al completar la cúpula puedes fotografiar también la parte de abajo.
+
+- Toca **Voltear**, dale la vuelta a la pieza (retira antes la hoja de calibración), apunta y toca **Seguir**.
+- Es una cúpula más pequeña, solo los anillos bajo y medio.
+
+### 7. Mira lo que dice el Mac
+
+Con el enlace activo, la tarjeta de abajo a la derecha muestra cuántas fotos tiene el Mac, cuánto de la pieza está bien visto y qué falta.
+
+- A partir de 12 fotos el Mac hace una vista previa 3D y la repite cada pocas fotos.
+- Tócala para ver el mapa de cobertura: verde es una zona bien vista; rojo, casi sin fotos.
+
+### 8. Termina (o descarta)
+
+**Terminar** cierra el escaneo: el Mac revisa las fotos, reconstruye la pieza, la pone a escala, recorta el entorno y te avisa con el STL listo.
+
+- **✕** descarta el escaneo: borra las fotos del iPhone (y las manda a la Papelera del Mac).
+- Sin enlace: bandeja (arriba) › elige el escaneo › elige tu Mac, o «Compartir carpeta (AirDrop)».
+- Piezas difíciles: en Ajustes está el **modo manual**, foto a foto a 48 MP o RAW.
+
+> Puedes volver a esta guía con el botón «?» de arriba.
+
+## En el Mac (ReconStudio)
+
+### 1. Cómo encaja todo
+
+El iPhone captura. Cuando pulsas «Terminar» en el iPhone, ReconStudio lo hace todo solo: revisa las fotos, reconstruye la pieza, la pone a escala, la aísla del entorno y deja el STL listo. Te avisa con una notificación.
+
+- Antes de la primera pieza imprime la hoja de calibración al 100 %: Archivo › Guardar hoja de calibración…
+- Cualquier escaneo (también uno importado con ⌘I) se procesa con el botón principal de la barra: **Procesar** (⇧⌘P).
+- La barra lateral lista los escaneos con su estado (procesando, STL listo…).
+
+> Vuelve a esta guía cuando quieras: botón «?» de la barra o Ayuda › Guía de ReconStudio (⌘?).
+
+### 2. Recibe las fotos del iPhone
+
+Abajo en la barra lateral, «Recepción Wi‑Fi» tiene que estar activada: muestra el código de 6 dígitos.
+
+- En el iPhone: cápsula del Mac › escribe el código › elige este Mac.
+- El botón ↻ junto al código genera uno nuevo; los iPhone ya enlazados tendrán que teclearlo.
+- La primera vez macOS pide permiso de red local para ReconStudio: acéptalo.
+- Sin Wi‑Fi común: manda la carpeta por AirDrop e impórtala (⌘I). También vale una carpeta de fotos sueltas.
+
+> El enlace va cifrado y el código nunca viaja por la red. Si en el iPhone se descarta un escaneo, aquí va a la Papelera.
+
+### 3. Sigue la captura en vivo
+
+Cuando un iPhone se enlaza aparece en «En vivo»: ves su cámara, la cúpula de puntos y cada foto que llega.
+
+- Con 12 fotos se hace una vista previa 3D rápida, y se repite cada pocas fotos nuevas.
+- Las zonas poco vistas se convierten en avisos que le llegan al iPhone.
+
+### 4. El proceso automático
+
+Inspector › **Proceso** muestra cada paso con su tiempo: revisar fotos, reconstruir, escala, aislar la pieza, diagnóstico y STL.
+
+- «Procesar solo al terminar la captura» lo activa o desactiva.
+- Debajo están los ajustes de reconstrucción (detalle, máscaras…); «Volver a procesar» lo rehace con ellos.
+- Las máscaras del iPhone y el volumen de la pieza dejan fuera la mesa, el suelo y lo que haya alrededor.
+
+### 5. Revisa las fotos
+
+Segmento **Fotos** de la barra.
+
+- «Analizar y podar» descarta fotos movidas, quemadas o repetidas.
+- «Máscaras» superpone a cada foto el recorte de la pieza.
+- Haz clic en una foto para excluirla o volver a incluirla: lo que decidas a mano se respeta.
+
+### 6. Mira las capas
+
+En **Modelo**, los controles flotantes cambian entre textura, forma y cobertura, y muestran u ocultan capas.
+
+- **Pieza aislada**: el modelo ya recortado, sin mesa ni restos.
+- **Cámaras** y **Trayectoria ARKit**: desde dónde se hizo cada foto.
+- **Volumen**: la zona que se conserva; **Cúpula**: los puntos que se fotografiaron.
+- **Cobertura**: verde lo bien visto; rojo, lo que necesita más fotos.
+
+### 7. La escala
+
+Inspector › **Escala**. Se usan todas las fuentes que haya y se comparan entre sí.
+
+- **ARKit**: sale sola con la captura guiada, en cualquier iPhone (aprox. ±1–2 %).
+- **Hoja de calibración**: escribe A–B y C–D medidos y pulsa «Detectar hoja y calcular escala» (±0,2 %).
+- **LiDAR** (iPhone Pro) y **Calibre**: dos puntos del modelo y su distancia real.
+- Si las fuentes difieren menos de un 0,5 % aparecen en verde: la escala es fiable.
+
+### 8. Exporta el STL
+
+Con la pieza procesada, **Exportar STL** es el botón principal de la barra (⌘E).
+
+- Inspector › Exportar: «Aislar la pieza» y «Apoyar como estaba sobre la hoja» (plana sobre la cama de la impresora).
+- El archivo queda en la carpeta exports de la sesión («Mostrar el STL»).
+
+### 9. Diagnóstico y cotas
+
+Segmento **Diagnóstico**: huecos, partes sueltas, zonas vistas por pocas cámaras y planos o cilindros detectados.
+
+- Si conoces medidas de la pieza, añádelas en «Cotas conocidas» para ver cuánto se desvía el escaneo.
+
+### 10. Asistente con IA (opcional)
+
+Segmento **Asistente**: elige proveedor (Claude, OpenAI o Gemini) y guarda tu clave.
+
+- La clave queda en el Llavero de macOS, nunca en la sesión ni en archivos.
+- «Revisar escaneo» interpreta el diagnóstico, prioriza los problemas y te dice qué repetir.
+
+> Se envían métricas, vistas renderizadas y fotos reducidas a 1280 px; la pestaña muestra lo enviado y el coste estimado.
+

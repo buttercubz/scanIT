@@ -1,0 +1,331 @@
+import Foundation
+import ScanCore
+
+/// `exports/auto.json`: lo que hizo el proceso automático y con qué resultado.
+public struct AutoReport: Codable, Sendable, Equatable {
+    public struct Step: Codable, Sendable, Equatable {
+        public var stage: AutoPipeline.Stage
+        /// `ok`, `skipped`, `failed`.
+        public var status: String
+        public var seconds: Double
+        public var detail: String?
+    }
+
+    public struct ScaleInfo: Codable, Sendable, Equatable {
+        public var source: ScaleSource
+        public var factor: Double
+        /// Diferencia relativa con cada otra fuente disponible (0.01 = 1 %).
+        public var crossChecks: [String: Double]
+    }
+
+    public struct STLInfo: Codable, Sendable, Equatable {
+        public var path: String
+        public var sizeMillimeters: [Double]
+        public var triangles: Int
+        public var cropped: Bool
+        /// `hoja`, `mesa` (vertical de ARKit) o `modelo` (Y de RealityKit).
+        public var orientation: String
+    }
+
+    public var version = 1
+    public var fingerprint: String
+    public var startedAt: Date
+    public var finishedAt: Date?
+    public var settings: String
+    public var steps: [Step]
+    public var scale: ScaleInfo?
+    public var stl: STLInfo?
+    public var warnings: [String]
+    public var succeeded: Bool
+    public var error: String?
+}
+
+/// De las fotos al STL sin intervención: calidad y poda → reconstrucción → escalas (hoja, LiDAR, ARKit) → recorte
+/// del entorno → diagnóstico → STL. Lo lanza ReconStudio al terminar una captura guiada y `scanit auto`.
+public enum AutoPipeline {
+    public enum Stage: String, Codable, Sendable, CaseIterable {
+        case quality, reconstruct, scale, crop, diagnose, export
+
+        public var displayName: String {
+            switch self {
+            case .quality: "Revisando fotos"
+            case .reconstruct: "Reconstruyendo"
+            case .scale: "Calculando la escala"
+            case .crop: "Aislando la pieza"
+            case .diagnose: "Diagnosticando"
+            case .export: "Exportando STL"
+            }
+        }
+
+        /// Tramo del progreso total que ocupa cada paso.
+        var span: ClosedRange<Double> {
+            switch self {
+            case .quality: 0...0.06
+            case .reconstruct: 0.06...0.82
+            case .scale: 0.82...0.9
+            case .crop: 0.9...0.91
+            case .diagnose: 0.91...0.98
+            case .export: 0.98...1
+            }
+        }
+    }
+
+    public struct Progress: Sendable, Equatable {
+        public var stage: Stage
+        /// Progreso total, 0…1.
+        public var fraction: Double
+        public var detail: String?
+    }
+
+    public struct Options: Sendable {
+        /// Nivel de detalle forzado (`scanit auto --detail`); `nil` = según las fotos y la memoria del Mac.
+        public var detail: ReconSettings.Detail?
+        /// Medidas de la hoja impresa (si se midió con calibre).
+        public var sheet: CalibrationSheetInfo?
+        public var renderDiagnosticImages = true
+
+        public init(detail: ReconSettings.Detail? = nil, sheet: CalibrationSheetInfo? = nil) {
+            self.detail = detail
+            self.sheet = sheet
+        }
+    }
+
+    public static func reportURL(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "auto.json") }
+
+    public static func loadReport(_ folder: SessionFolder) -> AutoReport? {
+        guard let data = try? Data(contentsOf: reportURL(folder)) else { return nil }
+        return try? ScanJSON.decoder().decode(AutoReport.self, from: data)
+    }
+
+    /// Huella de la captura: fotos (índice y contenido) y fin de captura. La poda no la cambia.
+    public static func fingerprint(_ manifest: SessionManifest) -> String {
+        var text = manifest.shots.map { "\($0.index):\($0.sha256)" }.joined(separator: ",")
+        if let done = manifest.captureFinishedAt { text += "|\(done.timeIntervalSince1970)" }
+        return FileHasher.sha256Hex(of: Data(text.utf8))
+    }
+
+    /// Ya se procesó esta misma captura y el STL sigue ahí.
+    public static func isUpToDate(_ folder: SessionFolder) -> Bool {
+        guard let report = loadReport(folder), report.succeeded, let manifest = try? folder.readManifest(),
+              report.fingerprint == fingerprint(manifest), FileManager.default.fileExists(atPath: folder.scaledSTLURL.path) else { return false }
+        return true
+    }
+
+    /// Ajustes de reconstrucción para el proceso automático.
+    public static func settings(for manifest: SessionManifest, base: ReconSettings? = nil, detail: ReconSettings.Detail? = nil,
+                                physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> ReconSettings {
+        var s = base ?? ReconSettings.defaults(physicalMemory: physicalMemory)
+        let pixels = manifest.activeShots.compactMap { $0.imageSize.map { $0.width * $0.height } }.max() ?? 0
+        if let detail {
+            s.detail = detail
+        } else if pixels > 0, pixels <= 25_000_000 {
+            // Fotos de ARKit (~12 MP) o de 24 MP: `full` a resolución completa cabe en cualquier Mac.
+            s.detail = .full
+            s.maxInputLongSide = nil
+        } else if base == nil, Double(physicalMemory) / 1_073_741_824 >= 30 {
+            s.detail = .full
+        }
+        s.useCaptureMasks = manifest.shots.contains { $0.maskFile != nil }
+        s.objectMasking = true
+        s.outputs.obj = true
+        s.outputs.poses = true
+        return s
+    }
+
+    /// Una ejecución cancelable.
+    public final class Run: @unchecked Sendable {
+        public let folder: SessionFolder
+        public let options: Options
+        private let lock = NSLock()
+        private var runner: ReconRunner?
+        private var cancelled = false
+
+        public init(folder: SessionFolder, options: Options = Options()) {
+            self.folder = folder
+            self.options = options
+        }
+
+        public func cancel() {
+            let r: ReconRunner? = lock.withLock {
+                cancelled = true
+                return runner
+            }
+            r?.cancel()
+        }
+
+        private var isCancelled: Bool { lock.withLock { cancelled } || Task.isCancelled }
+
+        private func checkCancelled() throws { if isCancelled { throw CancellationError() } }
+
+        /// Ejecuta todo y escribe `exports/auto.json` (también si falla o se cancela).
+        @discardableResult
+        public func run(progress: @escaping @Sendable (Progress) -> Void = { _ in },
+                        reconEvents: (@Sendable (ReconEvent) -> Void)? = nil) async throws -> AutoReport {
+            let manifest = try folder.readManifest()
+            try FileManager.default.createDirectory(at: folder.exportsDirectory, withIntermediateDirectories: true)
+            let settingsURL = folder.exportsDirectory.appending(path: "recon_settings.json")
+            let settings = AutoPipeline.settings(for: manifest, base: nil, detail: options.detail)
+            var report = AutoReport(fingerprint: AutoPipeline.fingerprint(manifest), startedAt: Date(), settings: settings.summary,
+                                    steps: [], warnings: [], succeeded: false)
+            func save() { try? ScanJSON.encoder().encode(report).write(to: AutoPipeline.reportURL(folder), options: .atomic) }
+            func step(_ stage: Stage, _ body: () async throws -> String?) async throws {
+                try checkCancelled()
+                progress(Progress(stage: stage, fraction: stage.span.lowerBound, detail: nil))
+                let start = Date()
+                do {
+                    let detail = try await body()
+                    report.steps.append(.init(stage: stage, status: "ok", seconds: Date().timeIntervalSince(start), detail: detail))
+                } catch let skip as Skip {
+                    report.steps.append(.init(stage: stage, status: "skipped", seconds: Date().timeIntervalSince(start), detail: skip.reason))
+                }
+                save()
+            }
+
+            do {
+                try await step(.quality) {
+                    let span = Stage.quality.span
+                    let q = try QualityAnalyzer.analyze(folder: folder) { p in
+                        progress(Progress(stage: .quality, fraction: span.lowerBound + (span.upperBound - span.lowerBound) * Double(p.done) / Double(max(1, p.total)),
+                                          detail: "\(p.done)/\(p.total) fotos"))
+                    }
+                    var kept = 0, total = 0, skipped = 0
+                    try folder.updateManifest { m in
+                        // Sin nadie mirando, la poda es prudente: un fondo o una hoja blancos no son fotos quemadas
+                        // (RealityKit los ignora) y, si quisiera tirar más de un 30 %, algo no cuadra: se usan todas.
+                        var o = Curation.Options()
+                        o.maxClippedHighFraction = 0.6
+                        o.maxClippedLowFraction = 0.75
+                        let decisions = Curation.prune(shots: m.shots, quality: q, options: o)
+                        let candidates = m.shots.filter { !($0.excluded && $0.exclusionReason == Curation.manualExclusionReason) }.count
+                        let dropping = decisions.filter { !$0.keep && $0.reason != Curation.manualExclusionReason }.count
+                        if Double(dropping) <= 0.3 * Double(candidates) {
+                            Curation.apply(decisions, to: &m)
+                        } else {
+                            skipped = dropping
+                        }
+                        total = m.shots.count
+                        kept = m.activeShots.count
+                    }
+                    if skipped > 0 {
+                        report.warnings.append("La poda automática quería descartar \(skipped) fotos; se usan todas (revísalas en Fotos)")
+                    }
+                    return "se quedan \(kept) de \(total) fotos"
+                }
+
+                try await step(.reconstruct) {
+                    try settings.save(to: settingsURL)
+                    let runner = ReconRunner(folder: folder, settings: settings, label: manifest.name)
+                    lock.withLock { self.runner = runner }
+                    try checkCancelled()
+                    let span = Stage.reconstruct.span
+                    var record: BenchRecord?
+                    for try await event in runner.run() {
+                        reconEvents?(event)
+                        switch event {
+                        case .progress(let f, let s, _):
+                            progress(Progress(stage: .reconstruct, fraction: span.lowerBound + (span.upperBound - span.lowerBound) * f, detail: s))
+                        case .automaticDownsampling:
+                            report.warnings.append("RealityKit redujo las fotos por presión de memoria")
+                        case .stitchingIncomplete:
+                            report.warnings.append("Unión incompleta: faltan fotos que conecten partes de la pieza")
+                        case .finished(let r): record = r
+                        default: break
+                        }
+                    }
+                    lock.withLock { self.runner = nil }
+                    if record?.cancelled == true { throw CancellationError() }
+                    guard ReconOutputs.objURL(for: folder) != nil else { throw ReconError.missingModel }
+                    if let errors = record?.errors, !errors.isEmpty { report.warnings += errors }
+                    return record.map { String(format: "%.0f s · %d fotos · %@", $0.wallSeconds, $0.inputSamples, settings.summary) }
+                }
+
+                try await step(.scale) {
+                    var done: [String] = []
+                    let current = try folder.readManifest()
+                    if current.hasDepth {
+                        do { _ = try DepthFusion.estimateAndStore(folder: folder); done.append("LiDAR") }
+                        catch { report.warnings.append("Escala LiDAR: \(error.localizedDescription)") }
+                    }
+                    try checkCancelled()
+                    if current.shots.contains(where: { $0.arkit != nil }) {
+                        do {
+                            let r = try ARKitScale.estimateAndStore(folder: folder)
+                            done.append(String(format: "ARKit ±%.1f %%", r.estimate.relativeMAD * 100))
+                        } catch {
+                            report.warnings.append("Escala ARKit: \(error.localizedDescription)")
+                        }
+                    }
+                    try checkCancelled()
+                    if await MarkerFusion.sessionHasSheet(folder: folder, manifest: current) {
+                        do { _ = try await MarkerFusion.estimateAndStore(folder: folder, sheet: options.sheet); done.append("hoja") }
+                        catch { report.warnings.append("Hoja de calibración: \(error.localizedDescription)") }
+                    }
+                    let m = try folder.readManifest()
+                    let effective = m.effectiveScale
+                    var checks: [String: Double] = [:]
+                    for other in m.availableScales where other.source != effective.source {
+                        checks[other.source.rawValue] = m.scaleDifference(other.source, effective.source)
+                    }
+                    report.scale = .init(source: effective.source, factor: effective.factor, crossChecks: checks)
+                    if effective.source == .none {
+                        report.warnings.append("Sin escala métrica: usa la hoja de calibración, el LiDAR o el calibre")
+                        throw Skip(reason: "ninguna fuente de escala disponible")
+                    }
+                    if let worst = checks.values.max(), worst > 0.02 {
+                        report.warnings.append(String(format: "Las fuentes de escala difieren un %.1f %%: revisa la hoja o mide con calibre", worst * 100))
+                    }
+                    return done.joined(separator: " · ")
+                }
+
+                try await step(.crop) {
+                    let m = try folder.readManifest()
+                    guard m.guided != nil else { throw Skip(reason: "captura sin datos guiados") }
+                    guard let crop = PartGeometry.currentCrop(folder: folder, manifest: m, alignment: ARKitAlignmentFile.load(folder)) else {
+                        throw Skip(reason: "sin alineación de ARKit")
+                    }
+                    return crop.enabled ? "volumen de la pieza listo" : "desactivado por el usuario"
+                }
+
+                try await step(.diagnose) {
+                    let render = options.renderDiagnosticImages
+                    let context = try Diagnostics.run(folder: folder, renderImages: render) { text in
+                        progress(Progress(stage: .diagnose, fraction: Stage.diagnose.span.lowerBound, detail: text))
+                    }
+                    let r = context.report
+                    let blockers = r.issues.filter { $0.severity == .critical }.count
+                    if blockers > 0 { report.warnings.append("\(blockers) problema(s) importantes en el diagnóstico") }
+                    return "\(r.issues.count) avisos" + (r.coverage.map { String(format: " · cobertura %.0f %%", $0.fractionWellSeen * 100) } ?? "")
+                }
+
+                try await step(.export) {
+                    let r = try STLExport.export(folder: folder)
+                    let size = r.summary.size
+                    report.stl = .init(path: r.url.path, sizeMillimeters: [Double(size.x), Double(size.y), Double(size.z)],
+                                       triangles: r.summary.triangleCount, cropped: r.crop != nil,
+                                       orientation: r.alignedToSheet ? "hoja" : r.alignedToTable ? "mesa" : "modelo")
+                    return String(format: "%.1f × %.1f × %.1f mm", size.x, size.y, size.z)
+                }
+                report.succeeded = true
+            } catch {
+                lock.withLock { self.runner = nil }
+                report.error = error is CancellationError ? "Cancelado" : error.localizedDescription
+                // El paso que falló no llegó a anotarse.
+                if let failed = Stage.allCases.first(where: { s in !report.steps.contains { $0.stage == s } }) {
+                    report.steps.append(.init(stage: failed, status: error is CancellationError ? "cancelled" : "failed", seconds: 0,
+                                              detail: report.error))
+                }
+                report.finishedAt = Date()
+                save()
+                throw error
+            }
+            report.finishedAt = Date()
+            save()
+            progress(Progress(stage: .export, fraction: 1, detail: report.stl.map {
+                String(format: "%.1f × %.1f × %.1f mm", $0.sizeMillimeters[0], $0.sizeMillimeters[1], $0.sizeMillimeters[2])
+            }))
+            return report
+        }
+    }
+
+    struct Skip: Error { var reason: String }
+}
