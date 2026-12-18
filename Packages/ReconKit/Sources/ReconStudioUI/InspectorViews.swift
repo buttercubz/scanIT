@@ -476,24 +476,7 @@ struct ExportPane: View {
                 Text("Pieza")
             }
 
-            Section {
-                LabeledContent("Escala", value: StudioModel.scaleName(manifest.effectiveScale.source))
-                LabeledContent("Factor", value: String(format: "×%.5f", manifest.effectiveScale.factor))
-                if let stl = item.autoReport?.stl, item.autoUpToDate {
-                    LabeledContent("Tamaño", value: String(format: "%.1f × %.1f × %.1f mm", stl.sizeMillimeters[0], stl.sizeMillimeters[1], stl.sizeMillimeters[2]))
-                    LabeledContent("Triángulos", value: stl.triangles.formatted())
-                }
-                Button { model.exportSTL() } label: { Label("Exportar STL en milímetros", systemImage: "square.and.arrow.up") }
-                    .buttonStyle(.glassProminent)
-                    .disabled(!item.hasModel || model.exportBusy || model.selectedIsReconstructing)
-                if item.hasSTL {
-                    Button("Mostrar en el Finder") { model.reveal(item.folder.scaledSTLURL) }
-                }
-            } header: {
-                Text("STL")
-            } footer: {
-                Text("Z arriba, apoyado en la cama y centrado → part_scaled_mm.stl")
-            }
+            PrintSection(item: item)
 
             Section("Carpeta") {
                 Button("Abrir exports en el Finder") { model.reveal(item.folder.exportsDirectory) }
@@ -503,3 +486,145 @@ struct ExportPane: View {
         .formStyle(.grouped)
     }
 }
+
+/// Del escaneo a la impresora: formato, material, ajustes, estimación, exportar y abrir en el laminador.
+struct PrintSection: View {
+    @Environment(StudioModel.self) private var model
+    let item: StudioModel.SessionItem
+    @ViewState private var estimate: PrintEstimate.Result?
+    @ViewState private var estimateNote: String?
+    @ViewState private var estimating = false
+
+    struct EstimateKey: Hashable {
+        var session: URL
+        var stamp: Date?
+        var material: PrintMaterial
+        var shrinkXY, shrinkZ, offset: Double
+    }
+
+    var body: some View {
+        @Bindable var model = model
+        Section {
+            Picker("Formato", selection: $model.exportFormat) {
+                ForEach(StudioModel.ExportFormat.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Picker("Material", selection: $model.printMaterial) {
+                ForEach(PrintMaterial.allCases) { Text($0.displayName).tag($0) }
+            }
+            LabeledContent("Contracción XY") {
+                TextField("0", value: $model.shrinkXYPercent, format: .number.precision(.fractionLength(0...2)))
+                    .multilineTextAlignment(.trailing).frame(width: 60)
+                Text("%").foregroundStyle(.secondary)
+            }
+            .help("Lo que encoge el material al enfriarse (p. ej. ABS ≈ 0,5 %). Se agranda la pieza para compensarlo.")
+            LabeledContent("Contracción Z") {
+                TextField("0", value: $model.shrinkZPercent, format: .number.precision(.fractionLength(0...2)))
+                    .multilineTextAlignment(.trailing).frame(width: 60)
+                Text("%").foregroundStyle(.secondary)
+            }
+            LabeledContent("Holgura XY") {
+                TextField("0", value: $model.xyOffsetMillimeters, format: .number.precision(.fractionLength(0...2)))
+                    .multilineTextAlignment(.trailing).frame(width: 60)
+                Text("mm").foregroundStyle(.secondary)
+            }
+            .help("Como la «compensación XY» del laminador: positivo engorda las paredes exteriores y estrecha los agujeros; negativo al revés (p. ej. −0,15 para que encaje en un hueco).")
+        } header: {
+            Text("Para imprimir")
+        } footer: {
+            Text("Se aplica al exportar y al abrir en el laminador; el modelo de la sesión no cambia.")
+        }
+
+        Section {
+            if estimating {
+                HStack { ProgressView().controlSize(.small); Text("Calculando…").foregroundStyle(.secondary) }
+            } else if let e = estimate {
+                LabeledContent("Peso", value: String(format: "≈ %.0f g", e.grams))
+                if let meters = e.filamentMeters {
+                    LabeledContent("Filamento", value: String(format: "≈ %.1f m", meters))
+                }
+                LabeledContent("Tiempo", value: Duration.seconds(e.seconds).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))
+                LabeledContent("Capas", value: "\(e.layerCount)")
+                Text(PrintEstimate.disclaimer).font(.caption).foregroundStyle(.secondary)
+            } else if let estimateNote {
+                Text(estimateNote).font(.caption).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Estimación · \(model.printMaterial.displayName)")
+        }
+        .task(id: EstimateKey(session: item.id, stamp: item.autoReport?.finishedAt ?? item.meshStamp, material: model.printMaterial,
+                              shrinkXY: model.shrinkXYPercent, shrinkZ: model.shrinkZPercent, offset: model.xyOffsetMillimeters)) {
+            await computeEstimate()
+        }
+
+        Section {
+            LabeledContent("Escala", value: StudioModel.scaleName(item.manifest.effectiveScale.source))
+            if let stl = item.autoReport?.stl, item.autoUpToDate {
+                LabeledContent("Tamaño", value: String(format: "%.1f × %.1f × %.1f mm", stl.sizeMillimeters[0], stl.sizeMillimeters[1], stl.sizeMillimeters[2]))
+                LabeledContent("Triángulos", value: stl.triangles.formatted())
+            }
+            Button { model.exportSTL() } label: {
+                Label("Exportar \(model.exportFormat == .stl ? "STL" : "3MF")…", systemImage: "square.and.arrow.up")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.glassProminent)
+            .controlSize(.large)
+            .disabled(!item.hasModel || model.exportBusy || model.selectedIsReconstructing)
+            let slicers = model.installedSlicers
+            if slicers.isEmpty {
+                Text("Con Bambu Studio, OrcaSlicer, PrusaSlicer o Cura instalados, aquí podrás abrir la pieza directamente.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(slicers) { slicer in
+                    Button { model.openInSlicer(slicer.app) } label: {
+                        Label("Abrir en \(slicer.app.name)", systemImage: "printer")
+                    }
+                    .disabled(!item.hasModel || model.exportBusy || model.selectedIsReconstructing)
+                }
+            }
+            if item.hasSTL {
+                let url = item.folder.scaledSTLURL
+                HStack(spacing: 10) {
+                    Image(systemName: "doc.badge.arrow.up").font(.title2).foregroundStyle(.tint)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(url.lastPathComponent).font(.callout.weight(.medium))
+                        Text("Arrástralo a tu laminador o al Finder").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+                .onDrag { NSItemProvider(contentsOf: url) ?? NSItemProvider() }
+                .help("El STL del proceso automático (sin los ajustes de impresión)")
+            }
+        } header: {
+            Text("Exportar")
+        } footer: {
+            Text("En milímetros, Z arriba, apoyada en la cama y centrada.")
+        }
+    }
+
+    private func computeEstimate() async {
+        guard item.hasModel else { estimate = nil; estimateNote = "Procesa la sesión para estimar el peso y el tiempo."; return }
+        estimating = true
+        defer { estimating = false }
+        let folder = item.folder, material = model.printMaterial, adjust = model.printAdjust
+        let result: Result<PrintEstimate.Result?, any Error> = await Task.detached(priority: .utility) {
+            Result {
+                let part = try PrintPart.load(folder: folder)
+                let mesh = adjust.isIdentity ? part.mesh : PrintAdjust.apply(part.mesh, options: adjust)
+                return PrintEstimate.estimate(mesh: mesh, analysis: MeshAnalyzer.analyze(mesh), material: material)
+            }
+        }.value
+        if Task.isCancelled { return }
+        switch result {
+        case .success(let e):
+            estimate = e
+            estimateNote = e == nil ? "La malla no está cerrada: sin volumen no se puede estimar. «Reparar para imprimir» la cierra." : nil
+        case .failure(let error):
+            estimate = nil
+            estimateNote = "No se pudo estimar: \(error.localizedDescription)"
+        }
+    }
+}
+

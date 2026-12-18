@@ -6,6 +6,7 @@ import Network
 import Observation
 import ReconEngine
 import ScanCore
+import simd
 import UserNotifications
 
 /// Estado de ReconStudio: biblioteca de sesiones, receptor Wi‑Fi, captura en vivo, QA, cola de reconstrucción y escala.
@@ -349,7 +350,7 @@ public final class StudioModel {
                                                   hints: [], sizeMillimeters: stl.sizeMillimeters))
             } catch {
                 failedSTLRefresh[id] = factor
-                log.append(LogLine(kind: .warning, text: "No se pudo rehacer el STL con \(reason): \(error.localizedDescription). Usa Exportar STL (⌘E)."))
+                log.append(LogLine(kind: .warning, text: "No se pudo rehacer el STL con \(reason): \(error.localizedDescription). Usa Exportar para imprimir (⌘E)."))
             }
         }
     }
@@ -1320,41 +1321,113 @@ public final class StudioModel {
         rebuildSTL(item, because: align ? "la pieza apoyada como sobre la hoja" : "la orientación del modelo")
     }
 
-    /// Guarda el STL donde elija el usuario, con el nombre del escaneo (antes se escribía en la carpeta interna de la
-    /// sesión, dentro de Application Support, y había que ir a buscarlo).
-    public func exportSTL() {
-        guard let s = selected, !exportBusy else { return }
-        guard !selectedIsReconstructing else { say("Espera a que termine la reconstrucción para exportar"); return }
-        let panel = NSSavePanel()
-        panel.title = "Exportar STL"
-        panel.prompt = "Exportar"
-        panel.allowedContentTypes = [UTType(filenameExtension: "stl") ?? .data]
-        panel.nameFieldStringValue = Self.fileName(for: s.manifest.name) + ".stl"
-        panel.canCreateDirectories = true
-        panel.isExtensionHidden = false
-        panel.message = s.manifest.effectiveScale.source == .none
-            ? "Sin escala métrica: las medidas del STL no serán milímetros reales. Usa la hoja, el LiDAR o el calibre."
-            : "En milímetros, Z arriba y apoyado en la cama (escala: \(Self.scaleName(s.manifest.effectiveScale.source).lowercased()))."
-        let folder = s.folder
-        panel.begin { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            Task { @MainActor in self?.writeSTL(folder: folder, to: url) }
+    // MARK: - Imprimir: formato, material y ajustes
+
+    public enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
+        case stl, threeMF = "3mf"
+        public var id: String { rawValue }
+        public var title: String { self == .stl ? "STL" : "3MF (en mm)" }
+        public var fileExtension: String { rawValue }
+    }
+
+    public var exportFormat = ExportFormat(rawValue: UserDefaults.standard.string(forKey: "exportFormat") ?? "") ?? .threeMF {
+        didSet { UserDefaults.standard.set(exportFormat.rawValue, forKey: "exportFormat") }
+    }
+    public var printMaterial = PrintMaterial(rawValue: UserDefaults.standard.string(forKey: "printMaterial") ?? "") ?? .pla {
+        didSet { UserDefaults.standard.set(printMaterial.rawValue, forKey: "printMaterial") }
+    }
+    /// Contracción del material a compensar (%) y holgura XY (mm, como la «compensación XY» del laminador).
+    public var shrinkXYPercent = UserDefaults.standard.double(forKey: "shrinkXYPercent") {
+        didSet { UserDefaults.standard.set(shrinkXYPercent, forKey: "shrinkXYPercent") }
+    }
+    public var shrinkZPercent = UserDefaults.standard.double(forKey: "shrinkZPercent") {
+        didSet { UserDefaults.standard.set(shrinkZPercent, forKey: "shrinkZPercent") }
+    }
+    public var xyOffsetMillimeters = UserDefaults.standard.double(forKey: "xyOffsetMillimeters") {
+        didSet { UserDefaults.standard.set(xyOffsetMillimeters, forKey: "xyOffsetMillimeters") }
+    }
+
+    public var printAdjust: PrintAdjust.Options {
+        .compensatingShrinkage(xyPercent: shrinkXYPercent, zPercent: shrinkZPercent, xyOffset: xyOffsetMillimeters)
+    }
+
+    /// Laminadores instalados (Bambu Studio, OrcaSlicer, PrusaSlicer, Cura); se consultan al abrir el panel.
+    public var installedSlicers: [SlicerApps.Installed] { SlicerApps.installed() }
+
+    /// Escribe la pieza para imprimir (mm, Z arriba, apoyada), con los ajustes de impresión.
+    nonisolated static func writePrintFile(folder: SessionFolder, format: ExportFormat, adjust: PrintAdjust.Options,
+                                           to url: URL) throws -> (size: SIMD3<Float>, triangles: Int, source: ScaleSource) {
+        let part = try PrintPart.load(folder: folder)
+        let mesh = adjust.isIdentity ? part.mesh : PrintAdjust.apply(part.mesh, options: adjust)
+        var lo = SIMD3<Float>(repeating: .infinity), hi = -lo
+        for v in mesh.positions { lo = simd_min(lo, v); hi = simd_max(hi, v) }
+        switch format {
+        case .threeMF:
+            let summary = try ThreeMFWriter.write(mesh: mesh, name: part.name, to: url)
+            return (hi - lo, summary.triangleCount, part.frame.source)
+        case .stl:
+            let options = STLWriter.Options(scale: 1, convertYUpToZUp: false, placeOnBed: false,
+                                            header: "scanIT \(part.name) mm" + (adjust.isIdentity ? "" : " ajustada"))
+            let summary = try STLWriter.writeBinary(mesh: mesh, to: url, options: options)
+            return (summary.size, summary.triangleCount, part.frame.source)
         }
     }
 
-    private func writeSTL(folder: SessionFolder, to url: URL) {
+    /// Guarda la pieza donde elija el usuario, con el nombre del escaneo, en el formato elegido (STL o 3MF).
+    public func exportSTL() {
+        guard let s = selected, !exportBusy else { return }
+        guard !selectedIsReconstructing else { say("Espera a que termine la reconstrucción para exportar"); return }
+        let format = exportFormat
+        let panel = NSSavePanel()
+        panel.title = "Exportar para imprimir"
+        panel.prompt = "Exportar"
+        panel.allowedContentTypes = [UTType(filenameExtension: format.fileExtension) ?? .data]
+        panel.nameFieldStringValue = Self.fileName(for: s.manifest.name) + "." + format.fileExtension
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.message = s.manifest.effectiveScale.source == .none
+            ? "Sin escala métrica: las medidas no serán milímetros reales. Usa la hoja, el LiDAR o el calibre."
+            : "\(format.title), en milímetros, Z arriba y apoyada en la cama" + (printAdjust.isIdentity ? "." : ", con tus ajustes de impresión.")
+        let folder = s.folder, adjust = printAdjust
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in self?.writeForPrint(folder: folder, format: format, adjust: adjust, to: url, reveal: true) }
+        }
+    }
+
+    private func writeForPrint(folder: SessionFolder, format: ExportFormat, adjust: PrintAdjust.Options, to url: URL, reveal: Bool,
+                               then: ((URL) async -> Void)? = nil) {
         exportBusy = true
         Task {
             defer { exportBusy = false }
             do {
-                let r = try await Task.detached { try STLExport.export(folder: folder, to: url) }.value
-                let size = String(format: "%.1f × %.1f × %.1f mm", r.summary.size.x, r.summary.size.y, r.summary.size.z)
-                say(r.source == .none
-                    ? "«\(url.lastPathComponent)» guardado (\(size)) — SIN escala métrica: las medidas no son milímetros reales."
-                    : "«\(url.lastPathComponent)» guardado: \(size)",
-                    actionTitle: "Mostrar", action: .reveal(url))
+                let r = try await Task.detached { try Self.writePrintFile(folder: folder, format: format, adjust: adjust, to: url) }.value
+                let size = String(format: "%.1f × %.1f × %.1f mm", r.size.x, r.size.y, r.size.z)
+                log.append(LogLine(kind: .output, text: "«\(url.lastPathComponent)»: \(size) · \(r.triangles) triángulos"))
+                if let then {
+                    await then(url)
+                } else {
+                    say(r.source == .none ? "«\(url.lastPathComponent)» guardado (\(size)) — SIN escala métrica"
+                                          : "«\(url.lastPathComponent)» guardado: \(size)",
+                        actionTitle: reveal ? "Mostrar" : nil, action: reveal ? .reveal(url) : nil)
+                }
             } catch {
-                say("No se pudo guardar el STL: \(error.localizedDescription)")
+                say("No se pudo exportar: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Exporta y abre en el laminador elegido (el archivo queda en la carpeta exports de la sesión).
+    public func openInSlicer(_ app: SlicerApp) {
+        guard let s = selected, !exportBusy else { return }
+        let format = exportFormat
+        let url = s.folder.exportsDirectory.appending(path: Self.fileName(for: s.manifest.name) + "." + format.fileExtension)
+        writeForPrint(folder: s.folder, format: format, adjust: printAdjust, to: url, reveal: false) { [weak self] url in
+            do {
+                try await SlicerApps.open(url, with: app)
+                self?.say("Abierto en \(app.name)")
+            } catch {
+                self?.say("No se pudo abrir \(app.name): \(error.localizedDescription)")
             }
         }
     }

@@ -41,7 +41,7 @@ public struct ReconStudioScene: SwiftUI.Scene {
                 Button("Procesar") { model.process() }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                     .disabled(model.selected == nil)
-                Button("Exportar STL") { model.exportSTL() }
+                Button("Exportar para imprimir…") { model.exportSTL() }
                     .keyboardShortcut("e")
                     .disabled(model.selected?.hasModel != true)
                 Divider()
@@ -197,7 +197,7 @@ struct PrimaryAction: View {
             }
             .help("Detiene el proceso; se conserva el modelo anterior")
         } else if item.autoUpToDate || (item.hasModel && item.manifest.effectiveScale.source != .none) {
-            Button { model.exportSTL() } label: { Label("Exportar STL", systemImage: "square.and.arrow.up") }
+            Button { model.exportSTL() } label: { Label("Exportar para imprimir", systemImage: "square.and.arrow.up") }
                 .buttonStyle(.glassProminent)
                 .disabled(model.exportBusy || model.selectedIsReconstructing)
                 .help("Escribe part_scaled_mm.stl en milímetros y lo muestra en el Finder (⌘E)")
