@@ -8,16 +8,39 @@ import SwiftUI
 /// pocas fotos, una vista previa 3D reconstruida en el Mac con las zonas que aún han visto pocas cámaras.
 struct LiveCaptureView: View {
     @Environment(StudioModel.self) private var model
+    @ViewState private var pane = Pane.camera
+
+    enum Pane: String, CaseIterable { case camera = "Cámara", preview = "Vista previa 3D" }
+
+    /// Por debajo de este ancho, cámara y vista previa no caben juntas: se muestra una con un selector arriba.
+    static let twoColumnWidth: CGFloat = 660
 
     var body: some View {
         if let live = model.live {
-            HStack(spacing: 16) {
-                camera(live)
-                    .frame(minWidth: 340, idealWidth: 440, maxWidth: 560)
-                preview(live)
-                    .frame(minWidth: 400, maxWidth: .infinity)
+            GeometryReader { geo in
+                if geo.size.width >= Self.twoColumnWidth {
+                    HStack(spacing: 16) {
+                        camera(live)
+                            .frame(minWidth: 270, idealWidth: 440, maxWidth: 560)
+                        preview(live)
+                            .frame(minWidth: 330, maxWidth: .infinity)
+                    }
+                    .padding(16)
+                } else {
+                    VStack(spacing: 12) {
+                        Picker("Vista", selection: $pane) {
+                            ForEach(Pane.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        switch pane {
+                        case .camera: camera(live)
+                        case .preview: preview(live)
+                        }
+                    }
+                    .padding(16)
+                }
             }
-            .padding(16)
             .navigationTitle(live.deviceName)
             .navigationSubtitle(live.state?.sessionName ?? (live.isConnected ? "Esperando la primera foto" : "Captura terminada"))
             .toolbar {

@@ -21,7 +21,8 @@ public struct ReconStudioScene: SwiftUI.Scene {
         WindowGroup("ReconStudio") {
             StudioRootView()
                 .environment(model)
-                .frame(minWidth: 1100, minHeight: 700)
+                // Las vistas se adaptan (Asistente, En vivo, Fotos, Diagnóstico): la ventana puede ser más pequeña.
+                .frame(minWidth: 980, minHeight: 640)
                 .onAppear { model.autostartReceiver() }
         }
         .commands {
@@ -82,6 +83,10 @@ struct StudioRootView: View {
     @Environment(\.openWindow) private var openWindow
     /// Última versión de la guía que se abrió sola: la primera vez (o si cambia mucho) aparece al arrancar.
     @AppStorage("guideVersionSeen") private var guideVersionSeen = 0
+    /// Ancho de la ventana: por debajo de `compactToolbarWidth` el selector de vistas muestra solo iconos, para que
+    /// la barra no esconda «Procesar» ni el botón del inspector tras «»».
+    @ViewState private var windowWidth: CGFloat = 1200
+    static let compactToolbarWidth: CGFloat = 1120
 
     var body: some View {
         @Bindable var model = model
@@ -106,7 +111,10 @@ struct StudioRootView: View {
                     }
                 }
             }
-            .inspector(isPresented: $model.showInspector) {
+            // En vivo el inspector no tiene nada que mostrar: se oculta y la captura gana el espacio.
+            // (al ocultarlo en vivo, el panel avisa de que se cerró: eso no debe borrar la preferencia del usuario)
+            .inspector(isPresented: Binding(get: { model.showInspector && !model.showLive },
+                                            set: { if !model.showLive { model.showInspector = $0 } })) {
                 Group {
                     if let item = model.selected, !model.showLive {
                         SessionInspector(item: item)
@@ -128,20 +136,28 @@ struct StudioRootView: View {
             }
         }
         .overlay(alignment: .bottom) { BannerView() }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
+    }
+
+    private var detailPicker: some View {
+        Picker("Vista", selection: Binding(get: { model.detailMode }, set: { model.detailMode = $0 })) {
+            ForEach(StudioModel.DetailMode.allCases) { mode in
+                Label(mode.title, systemImage: mode.symbol).tag(mode).help(mode.title)
+            }
+        }
+        .pickerStyle(.segmented)
     }
 
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         if let item = model.selected, !model.showLive {
             ToolbarItem(placement: .principal) {
-                Picker("Vista", selection: Binding(get: { model.detailMode }, set: { model.detailMode = $0 })) {
-                    ForEach(StudioModel.DetailMode.allCases) { mode in
-                        Label(mode.title, systemImage: mode.symbol).tag(mode)
-                    }
+                // Un segmento de macOS solo respeta los estilos de etiqueta del sistema: por eso dos ramas.
+                if windowWidth < Self.compactToolbarWidth {
+                    detailPicker.labelStyle(.iconOnly).frame(width: 180)
+                } else {
+                    detailPicker.labelStyle(.titleOnly).frame(width: 360)
                 }
-                .pickerStyle(.segmented)
-                .labelStyle(.titleOnly)
-                .frame(width: 360)
             }
             ToolbarItem(placement: .primaryAction) { PrimaryAction(item: item) }
         }
@@ -154,6 +170,7 @@ struct StudioRootView: View {
         }
         ToolbarItem(placement: .automatic) {
             Button { model.showInspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.trailing") }
+                .disabled(model.showLive) // en vivo no hay inspector
                 .help("Mostrar u ocultar el inspector (⌥⌘I)")
         }
     }
@@ -482,12 +499,31 @@ struct PhotosView: View {
         }
         .safeAreaInset(edge: .top) {
             GlassEffectContainer {
+                // Con títulos si caben; si no, solo iconos (con su ayuda al pasar el ratón), nunca cortados.
+                ViewThatFits(in: .horizontal) {
+                    photoActions(item, compact: false)
+                    photoActions(item, compact: true)
+                }
+                .buttonStyle(.glass)
+                .disabled(model.qaProgress != nil)
+                .padding(.horizontal, 14).padding(.vertical, 8)
+            }
+            .padding(.horizontal, 12).padding(.top, 8)
+        }
+    }
+
+    private func photoActions(_ item: StudioModel.SessionItem, compact: Bool) -> some View {
                 HStack(spacing: 10) {
-                    Button { model.runQA(prune: true) } label: { Label("Analizar y podar", systemImage: "wand.and.rays") }
-                        .help("Descarta fotos movidas, quemadas o repetidas. Lo que excluyas a mano se respeta.")
-                    Button { model.runQA(prune: false) } label: { Label("Solo analizar", systemImage: "chart.bar") }
-                    Button { model.includeAll() } label: { Label("Incluir todas", systemImage: "checkmark.circle") }
-                    if let p = model.qaProgress { ProgressView(value: p).frame(width: 120) }
+                    Group {
+                        Button { model.runQA(prune: true) } label: { Label("Analizar y podar", systemImage: "wand.and.rays") }
+                            .help("Analizar y podar: descarta fotos movidas, quemadas o repetidas. Lo que excluyas a mano se respeta.")
+                        Button { model.runQA(prune: false) } label: { Label("Solo analizar", systemImage: "chart.bar") }
+                            .help("Solo analizar: mide la nitidez y la exposición sin excluir nada")
+                        Button { model.includeAll() } label: { Label("Incluir todas", systemImage: "checkmark.circle") }
+                            .help("Incluir todas: vuelve a usar las fotos excluidas")
+                    }
+                    .labelStyle(AdaptiveLabelStyle(compact: compact))
+                    if let p = model.qaProgress { ProgressView(value: p).frame(width: compact ? 60 : 120) }
                     Spacer()
                     if hasMasks {
                         Toggle(isOn: $showMasks) { Label("Máscaras", systemImage: "person.crop.rectangle") }
@@ -495,14 +531,25 @@ struct PhotosView: View {
                             .help("Resalta lo que la máscara de Vision del iPhone considera la pieza")
                     }
                     Slider(value: $size, in: 100...260).frame(width: 100).help("Tamaño de las miniaturas")
-                    Text("\(item.manifest.activeShots.count) activas · \(item.manifest.shots.filter(\.excluded).count) excluidas")
+                    let active = item.manifest.activeShots.count, excluded = item.manifest.shots.filter(\.excluded).count
+                    Text(compact ? "\(active)/\(active + excluded)" : "\(active) activas · \(excluded) excluidas")
                         .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                        .lineLimit(1)
+                        .help("\(active) fotos activas · \(excluded) excluidas")
                 }
-                .buttonStyle(.glass)
-                .disabled(model.qaProgress != nil)
-                .padding(.horizontal, 14).padding(.vertical, 8)
-            }
-            .padding(.horizontal, 12).padding(.top, 8)
+    }
+}
+
+
+/// Título e icono, o solo el icono cuando no hay sitio (la ayuda del botón dice qué hace).
+struct AdaptiveLabelStyle: LabelStyle {
+    var compact: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        // Los estilos del sistema conservan el nombre para VoiceOver aunque solo se vea el icono.
+        if compact {
+            Label(configuration).labelStyle(.iconOnly)
+        } else {
+            Label(configuration).labelStyle(.titleAndIcon)
         }
     }
 }

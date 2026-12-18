@@ -36,30 +36,7 @@ struct DiagnosticsTab: View {
     }
 
     @ViewBuilder
-    func content(_ r: DiagnosticsReport) -> some View {
-        GroupBox("Problemas detectados (\(r.issues.count))") {
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(r.issues) { issue in IssueRow(issue: issue) }
-                if r.issues.isEmpty { Text("Sin problemas detectados por las reglas.").foregroundStyle(.secondary) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-
-        let images = r.images
-        if !images.isEmpty {
-            GroupBox("Vistas") {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
-                    ForEach(images, id: \.id) { ref in
-                        VStack(spacing: 4) {
-                            DiskImage(url: item.folder.root.appending(path: ref.file)).frame(height: 160)
-                            Text("\(ref.view.displayName) · \(ref.mode.rawValue)").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-        }
-
-        HStack(alignment: .top, spacing: 16) {
+    private func meshAndCoverage(_ r: DiagnosticsReport) -> some View {
             GroupBox("Malla") {
                 Grid(alignment: .leading, verticalSpacing: 4) {
                     GridRow { Text("Triángulos"); Text("\(r.mesh.triangleCount)") }
@@ -85,6 +62,36 @@ struct DiagnosticsTab: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+    }
+
+    @ViewBuilder
+    func content(_ r: DiagnosticsReport) -> some View {
+        GroupBox("Problemas detectados (\(r.issues.count))") {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(r.issues) { issue in IssueRow(issue: issue) }
+                if r.issues.isEmpty { Text("Sin problemas detectados por las reglas.").foregroundStyle(.secondary) }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+
+        let images = r.images
+        if !images.isEmpty {
+            GroupBox("Vistas") {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
+                    ForEach(images, id: \.id) { ref in
+                        VStack(spacing: 4) {
+                            DiskImage(url: item.folder.root.appending(path: ref.file)).frame(height: 160)
+                            Text("\(ref.view.displayName) · \(ref.mode.rawValue)").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lado a lado si caben; si no, una debajo de otra (ventana estrecha o inspector abierto).
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 16) { meshAndCoverage(r) }
+            VStack(alignment: .leading, spacing: 12) { meshAndCoverage(r) }
         }
 
         GroupBox("Rasgos detectados") {
@@ -150,13 +157,48 @@ struct AssistantTab: View {
     @ViewState private var keyInput = ""
     @ViewState private var question = ""
 
+    @ViewState private var pane = Pane.review
+
+    enum Pane: String, CaseIterable { case review = "Revisión", chat = "Conversación" }
+
     var assistant: AssistantModel { model.assistant }
 
+    /// Ancho a partir del cual caben las dos columnas (revisión y conversación) sin apretar la barra lateral ni el
+    /// inspector. Por debajo se muestra una y un selector arriba, como en una ventana estrecha de Mail o Notas.
+    static let twoColumnWidth: CGFloat = 720
+
     var body: some View {
+        GeometryReader { geo in
+            if geo.size.width >= Self.twoColumnWidth {
+                HSplitView {
+                    review.frame(minWidth: 320, idealWidth: 420)
+                    conversation.frame(minWidth: 320)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    Picker("Vista del asistente", selection: $pane) {
+                        ForEach(Pane.allCases, id: \.self) { p in
+                            Text(p == .chat && !assistant.chat.isEmpty ? "\(p.rawValue) (\(assistant.chat.count))" : p.rawValue).tag(p)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    Divider()
+                    switch pane {
+                    case .review: review
+                    case .chat: conversation
+                    }
+                }
+            }
+        }
+        .onAppear { assistant.load(folder: item.folder) }
+    }
+
+    /// Ajustes + resultados estructurados.
+    private var review: some View {
         @Bindable var assistant = model.assistant
-        HSplitView {
-            // Ajustes + resultados estructurados
-            ScrollView {
+        return ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     GroupBox("Proveedor") {
                         VStack(alignment: .leading, spacing: 8) {
@@ -262,10 +304,10 @@ struct AssistantTab: View {
                 }
                 .padding()
             }
-            .frame(minWidth: 380, idealWidth: 440)
+    }
 
-            // Conversación
-            VStack(spacing: 0) {
+    private var conversation: some View {
+        VStack(spacing: 0) {
                 ScrollViewReader { proxy in
                     List(assistant.chat) { item in ChatRow(item: item).id(item.id) }
                         .listStyle(.plain)
@@ -281,9 +323,6 @@ struct AssistantTab: View {
                 }
                 .padding(8)
             }
-            .frame(minWidth: 420)
-        }
-        .onAppear { assistant.load(folder: item.folder) }
     }
 
     func send() {

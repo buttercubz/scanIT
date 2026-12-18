@@ -296,15 +296,25 @@ struct InfoCapsule: View {
     let points: [SIMD3<Float>]
 
     var body: some View {
+        // En una ventana estrecha, primero sobra la fuente de la escala (está en el inspector): las medidas, nunca.
+        ViewThatFits(in: .horizontal) {
+            content(showSource: true)
+            content(showSource: false)
+        }
+    }
+
+    private func content(showSource: Bool) -> some View {
         let scale = item.manifest.effectiveScale
-        HStack(spacing: 14) {
+        return HStack(spacing: 14) {
             if let stl = item.autoReport?.stl, item.autoUpToDate {
                 Label(String(format: "%.1f × %.1f × %.1f mm", stl.sizeMillimeters[0], stl.sizeMillimeters[1], stl.sizeMillimeters[2]),
                       systemImage: "ruler")
             }
-            Label(scale.source == .none ? "Sin escala" : StudioModel.scaleName(scale.source),
-                  systemImage: scale.source == .none ? "exclamationmark.triangle" : "checkmark.seal")
-                .foregroundStyle(scale.source == .none ? .orange : .secondary)
+            if showSource || scale.source == .none {
+                Label(scale.source == .none ? "Sin escala" : StudioModel.scaleName(scale.source),
+                      systemImage: scale.source == .none ? "exclamationmark.triangle" : "checkmark.seal")
+                    .foregroundStyle(scale.source == .none ? .orange : .secondary)
+            }
             if points.count == 2 {
                 Label(String(format: "A–B %.2f mm", Calibration.millimeters(between: points[0], and: points[1], factor: scale.factor)),
                       systemImage: "arrow.left.and.right")

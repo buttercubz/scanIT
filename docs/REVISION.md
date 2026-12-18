@@ -212,3 +212,27 @@ escaneos de prueba.
 **Pendiente**: si se borra en el Mac un escaneo que el iPhone aún tiene en su cola de subida, al reconectar el iPhone
 lo vuelve a subir.
 
+## Ventana pequeña en el Mac (petición del usuario)
+
+«Se rompe al hacer la ventana pequeña, sobre todo en Asistente». Con la ventana al mínimo (1100 px) y barra lateral e
+inspector abiertos, al centro le quedaban ~470–550 px:
+
+- **Asistente**: dos columnas con mínimos de 380 + 420 px empujaban la barra lateral y el inspector fuera de la
+  ventana (cortados). Ahora, con sitio, dos columnas (mínimos 320 + 320); si no caben, un selector «Revisión ·
+  Conversación» arriba y una columna (como Mail o Notas en una ventana estrecha).
+- **En vivo**: cámara + vista previa (340 + 400 px) hacían lo mismo. Ahora caben juntas desde 660 px y, si no, selector
+  «Cámara · Vista previa 3D». El inspector, que en vivo solo decía «Sin selección», se oculta y la captura gana el
+  espacio (su botón se desactiva); al volver al escaneo reaparece si estaba abierto.
+- **Fotos**: «Analizar y podar», «Solo analizar» e «Incluir todas» salían cortados («Anali…»): con títulos si caben y
+  solo iconos (con ayuda y nombre para VoiceOver) si no; el contador pasa a «60/60».
+- **Diagnóstico**: «Malla» y «Cobertura» se apilan cuando no caben lado a lado.
+- **Barra de herramientas**: por debajo de 1120 px el selector de vistas muestra solo iconos; antes «Procesar» y el
+  botón del inspector se escondían tras «»». (Un segmento de macOS solo respeta los estilos de etiqueta del sistema.)
+- **Modelo**: la cápsula de medidas no parte en dos líneas: si no cabe, se quita la fuente de la escala (está en el
+  inspector).
+- Con todo esto la ventana puede ser más pequeña: mínimo 980 × 640 (antes 1100 × 700).
+
+**Verificado**: tests y ReconStudio sin avisos; en la copia de pruebas, a 980 px de ancho, Modelo, Fotos, Diagnóstico,
+Asistente (Revisión y Conversación) y En vivo sin cortes ni barra lateral/inspector empujados, y a 1512 px las dos
+columnas y el selector con títulos.
+
