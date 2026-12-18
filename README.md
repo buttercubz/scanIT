@@ -32,13 +32,23 @@ hoja de calibración → LiDAR → calibre de 2 puntos; las demás fuentes queda
 
 ## Hoja de calibración (cualquier iPhone, también sin LiDAR)
 
-1. Genera el PDF (`scanit sheet hoja.pdf --paper a4|letter` o el botón de ReconStudio) e imprímelo **al 100 %**.
+Hay un **asistente** en las dos apps: en el iPhone, *Ajustes › Hoja de calibración* (o tocando el aviso «Hoja detectada
+sin medir» al apuntar); en el Mac, *Archivo › Hoja de calibración…* (⇧⌘K). Imprimir, medir y guardar, una vez por hoja.
+
+1. Imprime el PDF **al 100 %** (desde el asistente, o `scanit sheet hoja.pdf --paper a4|letter`).
 2. Mide con el calibre la distancia entre las cruces A–B y C–D (nominal 140 mm). Las impresoras se desvían 0,5–1,5 %
-   y a veces distinto en cada eje; la app lo corrige con estas dos medidas.
-3. Apoya la pieza en el recuadro y captura como siempre (la hoja plana y quieta). Para la pasada volteada, retira la hoja.
+   y a veces distinto en cada eje; la app lo corrige con estas dos medidas. El asistente las comprueba al vuelo
+   (exacta < 0,5 %, normal ≤ 2 %, más de un 2 % suele ser «ajustar a la página», y avisa si parecen centímetros).
+3. Apoya la pieza en el recuadro y apunta: el iPhone reconoce la hoja (basta un código) y lo confirma antes de empezar;
+   las medidas del iPhone viajan con cada escaneo y el Mac las adopta si aún no tiene las suyas. Para la pasada
+   volteada, retira la hoja (el iPhone lo recuerda si la sigue viendo).
 4. Tras reconstruir, ReconStudio/`scanit` detecta los 8 códigos QR con Vision, los triangula con las poses de RealityKit,
    estima la focal con un ajuste conjunto (Levenberg–Marquardt) que trata la hoja como cuerpo rígido y obtiene escala,
    residuo de la hoja en mm, deformación H/V y el plano de la hoja: el STL sale apoyado en la cama como en la captura.
+5. **Precisión lograda**: Inspector › Escala muestra la precisión estimada sobre el lado mayor de la pieza
+   («±0,2 % · ±0,27 mm en 109 mm»; hoja medida ±0,2 %, sin medir ±1,2 %, LiDAR ±0,5 %, ARKit ±1,5 %, calibre ±0,5 mm
+   sobre lo medido) y avisa si otra fuente se aparta más de lo que explican las dos. También va en el aviso «STL listo»
+   y en el iPhone. Si mediste la hoja después de procesar, «Recalcular la escala con la hoja medida» la mejora.
 
 ## Grabación guiada (iPhone)
 

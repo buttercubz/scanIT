@@ -292,6 +292,30 @@ struct ScalePane: View {
                     Text("Sin escala métrica el STL no tendrá medidas reales. Usa la hoja, el LiDAR, la captura guiada o el calibre.")
                         .font(.caption).foregroundStyle(.red)
                 }
+                if let precision = ScalePrecision.estimate(manifest) {
+                    LabeledContent("Precisión estimada") {
+                        Text(StudioModel.precisionText(item) ?? "")
+                            .foregroundStyle(precision.relative <= 0.005 ? .green : precision.relative <= 0.012 ? .orange : .secondary)
+                    }
+                    Text(precision.basis).font(.caption).foregroundStyle(.secondary)
+                    if precision.sourcesDisagree {
+                        Label("Las fuentes difieren un \(ScalePrecision.percent(precision.disagreement ?? 0)), más de lo esperable: comprueba las medidas de la hoja o el calibre.",
+                              systemImage: "exclamationmark.triangle")
+                            .font(.caption).foregroundStyle(.orange)
+                    }
+                    let sheetKnown = model.sheetInfo.printCheck?.isUsable == true || manifest.calibrationSheet?.printCheck?.isUsable == true
+                    if precision.source == .markers, manifest.markerScale?.sheet.isMeasured == false, sheetKnown {
+                        // La escala se calculó antes de medir la hoja: basta recalcularla (±1,2 % → ±0,2 %).
+                        Button("Recalcular la escala con la hoja medida") {
+                            Task { await model.estimateMarkerScale(for: item.folder) }
+                        }
+                        .controlSize(.small)
+                        .disabled(model.markerProgress != nil)
+                    } else if precision.source == .arkit || (precision.source == .markers && !sheetKnown) {
+                        Button("Mejorar la precisión con la hoja medida…") { model.showSheetWizard = true }
+                            .controlSize(.small)
+                    }
+                }
                 let available = manifest.availableScales
                 if available.count > 1 {
                     Picker("Preferir", selection: Binding(get: { s.source }, set: { model.setPreferredScale($0) })) {
@@ -386,12 +410,14 @@ struct SheetSection: View {
             }
             TextField("A–B medido (mm)", text: $model.sheetMeasuredHorizontal)
             TextField("C–D medido (mm)", text: $model.sheetMeasuredVertical)
-            if let warning = model.sheetWarning {
-                Text(warning).font(.caption).foregroundStyle(.red)
+            if let check = model.sheetInfo.printCheck {
+                Text(check.message).font(.caption)
+                    .foregroundStyle(check.isUsable ? (model.sheetWarning == nil ? .green : .orange) : .red)
             } else if model.sheetInfo.isMeasured == false {
                 Text("Sin medir se asume impresión al 100 % (las impresoras suelen desviarse 0,5–1,5 %).")
                     .font(.caption).foregroundStyle(.orange)
             }
+            Button("Asistente de la hoja…") { model.showSheetWizard = true }
             HStack {
                 Button("Detectar hoja y calcular escala") { Task { await model.estimateMarkerScale() } }
                     .disabled(model.markerProgress != nil || !item.hasModel)

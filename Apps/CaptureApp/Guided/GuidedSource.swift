@@ -52,6 +52,8 @@ protocol GuidedSource: AnyObject {
     func resetWorld()
     /// Silueta de la pieza en el fotograma actual; `focus` normalizado en la imagen vertical.
     func detectObject(focus: CGPoint) async -> LiveObjectMask?
+    /// Marcadores de la hoja de calibración a la vista (ids), para confirmar la hoja antes de empezar.
+    func detectSheet() async -> Set<Int>
     /// Centro y tamaño de la pieza en el mundo de ARKit a partir de su silueta.
     func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate?
     func lockOptics() async -> LockedCameraParameters?

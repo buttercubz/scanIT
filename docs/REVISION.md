@@ -83,3 +83,45 @@ más exigente, interrupción y continuación en una pasada nueva.
   anillo automático con el teléfono en mano.
 - La foto de 48 MP con prioridad de calidad tarda ~1–2 s: se podría ofrecer un perfil «rápido» (calidad equilibrada) para
   tandas largas.
+
+## Flujo de calibración con la hoja (petición del usuario)
+
+Antes la hoja exigía saber que existía un PDF en un menú del Mac, imprimirlo bien y teclear A–B y C–D en el inspector;
+nada confirmaba que la hoja se viera ni qué precisión se lograba.
+
+- **Asistente en el iPhone** (`SheetWizardView`): imprimir (A4/Carta, `UIPrintInteractionController` o compartir el PDF),
+  medir (dibujo de la hoja con A, B, C y D marcados; campos con el separador decimal del dispositivo, barra «Siguiente
+  campo» / «OK» sobre el teclado y comprobación al vuelo) y guardar. Se abre desde Ajustes › Hoja de calibración o
+  tocando el aviso al apuntar. Las medidas se guardan una vez y van en `session.json` (`calibrationSheet`) de cada escaneo.
+- **Confirmación antes de empezar**: mientras se apunta, el iPhone busca los códigos de la hoja una vez por segundo
+  (`detectSheet`, Vision sobre el fotograma de ARKit). Aviso verde «Hoja de calibración detectada · escala ±0,2 %»,
+  naranja «Hoja detectada sin medir · Medir ahora» o, con la pieza volteada, «Retira la hoja». En el simulador Vision no
+  puede crear el lector de códigos, así que la escena sintética calcula qué códigos se verían
+  (`SyntheticScene.visibleSheetMarkers`, con test contra el detector real en macOS).
+- **Asistente en el Mac** (`SheetWizardSheet`, Archivo › Hoja de calibración… ⇧⌘K y botón en Escala): imprimir a tamaño
+  real con PDFKit (`pageScaleNone`), medir con la misma comprobación y guardar; «Cancelar» restaura lo anterior. El Mac
+  adopta las medidas que lleguen del iPhone si aún no tiene las suyas.
+- **Precisión lograda** (`ScalePrecision`): tarjeta «Precisión estimada» en Escala con ±% y ±mm sobre el lado mayor del
+  STL, y también en el registro, la notificación y el estado que recibe el iPhone («STL listo en el Mac · … · ±0,27 mm»).
+  Se basa en la hoja que usó el cálculo (no en la de ahora) y, si la hoja se midió después, ofrece «Recalcular la escala
+  con la hoja medida» (±1,2 % → ±0,2 % en la sesión sintética). El aviso de fuentes que no cuadran solo salta por encima
+  de 2σ combinada: ARKit a un 1,2 % de la hoja es normal; a un 4 %, no.
+
+Encontrado al probarlo en el simulador y en la copia de pruebas del Mac:
+
+- Con el teclado abierto los campos quedaban debajo y se escribía en el que no era → campos encima del dibujo y barra
+  sobre el teclado; la barra de pasos se oculta mientras se teclea (tapaba el «OK»).
+- El puntito de páginas tapaba el pie de texto y «Compartir PDF» partía en dos líneas.
+- Los porcentajes salían con punto («0.9 %») en unos textos y con coma en otros.
+- La predicción de la hoja en el simulador marcaba códigos cortados por el borde o demasiado oblicuos que Vision no lee.
+
+**Verificado**: 100 + 41 tests (4 nuevos), CaptureApp (simulador e iOS genérico) y ReconStudio sin avisos; recorrido
+completo del asistente en el simulador (aviso naranja → medir → aviso verde) y en la copia de pruebas del Mac
+(asistente, tarjeta de precisión, recalcular).
+
+**Pendiente**
+
+- Probar en el iPhone real la detección de la hoja con luz normal y la impresión desde el diálogo de iOS (que no
+  escale el PDF).
+- La hoja detectada solo se confirma al apuntar; durante la captura no se comprueba que siga visible.
+

@@ -128,6 +128,17 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         return try? await LiveObjectMask.detect(in: buffer, orientation: .right, focus: focus)
     }
 
+    func detectSheet() async -> Set<Int> {
+        guard let buffer = session.currentFrame?.capturedImage else { return [] }
+        let box = PixelBufferBox(buffer), context = context
+        // A 1600 px un marcador de 22 mm a 35 cm tiene ~4 px por módulo: lo bastante para leer el QR.
+        guard let image = await Task.detached(priority: .utility, operation: {
+            Self.upright(box.buffer, maxSide: 1600, context: context)
+        }).value else { return [] }
+        let sightings = (try? await MarkerDetector.detect(in: image)) ?? []
+        return Set(sightings.map(\.id))
+    }
+
     func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate? {
         guard let frame = session.currentFrame else { return nil }
         let camera = frame.camera

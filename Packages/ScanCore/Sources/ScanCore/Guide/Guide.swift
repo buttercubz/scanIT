@@ -52,7 +52,7 @@ public enum Guide {
                     "Luz difusa: junto a una ventana sin sol directo, o dos lámparas a los lados. Sin flash.",
                     "Piezas brillantes, negras lisas o transparentes: una capa fina de spray mate (o talco).",
                     "Pon la pieza sobre una mesa que puedas rodear, con espacio libre alrededor.",
-                    "Para la máxima precisión, apóyala en la hoja de calibración impresa al 100 % (en el Mac: Archivo › Guardar hoja de calibración…) y mide A–B y C–D con el calibre.",
+                    "Para la máxima precisión (±0,2 %), apóyala en la hoja de calibración: Ajustes › Hoja de calibración te guía para imprimirla y medir A–B y C–D con el calibre (una sola vez).",
                 ]),
             GuideStep(
                 id: "enlace", symbol: "desktopcomputer", title: "Enlaza con el Mac",
@@ -69,6 +69,7 @@ public enum Guide {
                 text: "Centra la pieza en la mirilla: la app la reconoce y la contornea en azul, ignorando la mesa y lo que haya alrededor.",
                 points: [
                     "Si hay varios objetos, toca el que quieres escanear.",
+                    "Con la pieza sobre la hoja verás «Hoja de calibración detectada»; si aún no la mediste, tócalo para medirla.",
                     "Toca **Empezar**: la app mide la pieza y fija el enfoque y la exposición para todas las fotos.",
                 ]),
             GuideStep(
@@ -113,7 +114,7 @@ public enum Guide {
             id: "inicio", symbol: "macbook.and.iphone", title: "Cómo encaja todo",
             text: "El iPhone captura. Cuando pulsas «Terminar» en el iPhone, ReconStudio lo hace todo solo: revisa las fotos, reconstruye la pieza, la pone a escala, la aísla del entorno y deja el STL listo. Te avisa con una notificación.",
             points: [
-                "Antes de la primera pieza imprime la hoja de calibración al 100 %: Archivo › Guardar hoja de calibración…",
+                "Antes de la primera pieza, Archivo › Hoja de calibración… (⇧⌘K) te guía para imprimirla a tamaño real y medirla.",
                 "Cualquier escaneo (también uno importado con ⌘I) se procesa con el botón principal de la barra: **Procesar** (⇧⌘P).",
                 "La barra lateral lista los escaneos con su estado (procesando, STL listo…).",
             ],
@@ -168,6 +169,7 @@ public enum Guide {
                 "**Hoja de calibración**: escribe A–B y C–D medidos y pulsa «Detectar hoja y calcular escala» (±0,2 %).",
                 "**LiDAR** (iPhone Pro) y **Calibre**: dos puntos del modelo y su distancia real.",
                 "Si las fuentes difieren menos de un 0,5 % aparecen en verde: la escala es fiable.",
+                "Arriba verás la **precisión estimada** en mm sobre tu pieza (también en el aviso «STL listo» y en el iPhone).",
             ]),
         GuideStep(
             id: "stl", symbol: "printer", title: "Exporta el STL",

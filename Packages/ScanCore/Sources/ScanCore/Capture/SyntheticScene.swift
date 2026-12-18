@@ -136,6 +136,29 @@ public final class SyntheticScene: @unchecked Sendable {
         return Int((fy * 43.27 / Double(width * width + height * height).squareRoot()).rounded())
     }
 
+    /// Marcadores de la hoja que se verían enteros desde `pose`: dentro del encuadre, de frente y sin la pieza delante.
+    /// Sustituye al lector de códigos de Vision donde no hay red neuronal (simulador).
+    public func visibleSheetMarkers(pose: CameraPose, width: Int, height: Int) -> Set<Int> {
+        guard options.withSheet else { return [] }
+        let k = intrinsics(width: width, height: height)
+        let inverse = pose.quaternion.inverse
+        var visible = Set<Int>()
+        for marker in CalibrationSheet.markers {
+            // Hoja en el plano y = 0: x → x, arriba de la página → −z.
+            let world = SIMD3<Float>(Float(marker.center.x / 1000), 0, Float(-marker.center.y / 1000))
+            let local = inverse.act(world - pose.translation)
+            guard local.z < -0.02 else { continue }
+            let u = k.cx + k.fx * Double(local.x / -local.z), v = k.cy - k.fy * Double(local.y / -local.z)
+            // Como el lector real: el código entero con margen y al menos ~120 px de lado (de más lejos o muy oblicuo no lo lee).
+            let half = k.fx * 0.011 / Double(-local.z), margin = half * 1.5
+            guard half > 60, u - margin > 0, u + margin < Double(width), v - margin > 0, v + margin < Double(height) else { continue }
+            let toMarker = world - pose.translation, distance = simd_length(toMarker)
+            if let hit = rays.intersect(origin: pose.translation, direction: toMarker / distance), hit.distance < distance - 0.002 { continue }
+            visible.insert(marker.id)
+        }
+        return visible
+    }
+
     /// Profundidad tipo LiDAR exacta (metros a lo largo del rayo… distancia euclídea al impacto; 0 = sin impacto).
     public func depth(pose: CameraPose, width: Int, height: Int) -> [Float] {
         let k = intrinsics(width: width, height: height)

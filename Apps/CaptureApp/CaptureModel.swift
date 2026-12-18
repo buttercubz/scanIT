@@ -145,6 +145,31 @@ final class CaptureModel {
     }
     /// Otra app tiene la cámara (o se paró por calor): no se dispara hasta que vuelva.
     private(set) var cameraInterrupted = false
+
+    // MARK: Hoja de calibración
+    /// La hoja impresa del usuario, con A–B y C–D medidos con calibre. Se mide una vez y viaja con cada escaneo.
+    var sheetProfile: CalibrationSheetInfo? = CaptureModel.loadSheetProfile() {
+        didSet {
+            UserDefaults.standard.set(sheetProfile.flatMap { try? JSONEncoder().encode($0) }, forKey: "sheetProfile")
+            // Una sesión abierta también se beneficia de las medidas nuevas.
+            if let folder, var manifest, let sheetProfile, sheetProfile.isMeasured {
+                manifest.calibrationSheet = sheetProfile
+                try? folder.writeManifest(manifest)
+                store(manifest)
+                requestSync()
+            }
+        }
+    }
+    var sheetPaper = CalibrationSheet.Paper(rawValue: UserDefaults.standard.string(forKey: "sheetPaper") ?? "") ?? .a4 {
+        didSet { UserDefaults.standard.set(sheetPaper.rawValue, forKey: "sheetPaper") }
+    }
+
+    private static func loadSheetProfile() -> CalibrationSheetInfo? {
+        UserDefaults.standard.data(forKey: "sheetProfile").flatMap { try? JSONDecoder().decode(CalibrationSheetInfo.self, from: $0) }
+    }
+
+    /// Hoja medida y válida.
+    var sheetReady: Bool { sheetProfile?.printCheck?.isUsable == true }
     private var sharpnessHistory: [Double] = []
     private var blurryInARow = 0
     private var yawReference: Double?
@@ -398,6 +423,8 @@ final class CaptureModel {
             source: "CaptureApp \(UIDevice.current.model)\(guided ? " · guiada" : "")"
         )
         if guided { manifest.guided = GuidedCaptureInfo() }
+        // Con la hoja medida, el Mac usa estas medidas para la escala (±0,2 %) sin tener que teclearlas allí.
+        if let sheetProfile, sheetReady { manifest.calibrationSheet = sheetProfile }
         let root = Self.sessionsRoot.appending(path: manifest.sessionID.uuidString, directoryHint: .isDirectory)
         folder = try SessionFolder.create(at: root, manifest: manifest)
         store(manifest)

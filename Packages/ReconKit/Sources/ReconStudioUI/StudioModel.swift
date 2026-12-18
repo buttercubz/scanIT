@@ -213,6 +213,8 @@ public final class StudioModel {
         didSet { UserDefaults.standard.set(sheetMeasuredVertical, forKey: "sheetMeasuredVertical") }
     }
     public var markerProgress: Double?
+    /// Asistente de la hoja de calibración abierto.
+    public var showSheetWizard = false
     public var lidarBusy = false
     public var exportBusy = false
 
@@ -543,6 +545,7 @@ public final class StudioModel {
     private func sessionSynced(_ folder: SessionFolder) {
         let isNew = !sessions.contains { $0.id == folder.root }
         refresh(folder.root)
+        adoptSheetMeasurements(from: folder)
         // El iPhone dio la captura por terminada: de las fotos al STL sin que nadie toque nada.
         if autoProcess, let item = sessions.first(where: { $0.id == folder.root }), item.manifest.captureFinishedAt != nil,
            !item.autoUpToDate, autoRunningID != item.id, !autoQueue.contains(item.id) {
@@ -922,12 +925,19 @@ public final class StudioModel {
             phase = report.warnings.isEmpty ? .finished : .finishedWithWarnings(report.warnings[0])
             let size = report.stl.map { String(format: "%.1f × %.1f × %.1f mm", $0.sizeMillimeters[0], $0.sizeMillimeters[1], $0.sizeMillimeters[2]) } ?? ""
             let scale = report.scale.map { Self.scaleName($0.source).lowercased() } ?? "sin escala"
-            log.append(LogLine(kind: .output, text: "STL listo: \(size) (escala: \(scale))"))
+            // Precisión esperada sobre el lado mayor de la pieza, según de dónde salió la escala.
+            let manifest = (try? item.folder.readManifest()) ?? item.manifest
+            let precision = ScalePrecision.estimate(manifest)
+            let tolerance = precision.map { p in report.stl.map { "±" + ScalePrecision.mm(p.millimeters(over: $0.sizeMillimeters.max() ?? 0)) } ?? "" } ?? ""
+            log.append(LogLine(kind: .output, text: "STL listo: \(size) (escala: \(scale)\(tolerance.isEmpty ? "" : ", " + tolerance))"))
+            if let precision, precision.sourcesDisagree {
+                log.append(LogLine(kind: .warning, text: "Las fuentes de escala difieren un \(ScalePrecision.percent(precision.disagreement ?? 0)), más de lo esperable: revisa la hoja o el calibre en Escala"))
+            }
             for w in report.warnings { log.append(LogLine(kind: .warning, text: w)) }
             say("«\(name)» lista para imprimir: \(size)", actionTitle: "Mostrar STL", action: .reveal(item.folder.scaledSTLURL))
-            notify(title: "STL listo", body: "«\(name)» · \(size) · escala \(scale)")
+            notify(title: "STL listo", body: "«\(name)» · \(size)\(tolerance.isEmpty ? "" : " " + tolerance) · escala \(scale)")
             server?.sendFeedback(LiveFeedback(sessionID: item.manifest.sessionID, receivedShots: item.manifest.shots.count,
-                                              status: "STL listo en el Mac · \(size)", hints: report.warnings,
+                                              status: "STL listo en el Mac · \(size)\(tolerance.isEmpty ? "" : " · " + tolerance)", hints: report.warnings,
                                               sizeMillimeters: report.stl?.sizeMillimeters))
         case .failure(let error):
             let cancelled = error is CancellationError
@@ -1041,6 +1051,22 @@ public final class StudioModel {
             log.append(LogLine(kind: .warning, text: "Hoja de calibración: \(error.localizedDescription)"))
             if !quiet { say("Hoja de calibración: \(error.localizedDescription)") }
         }
+    }
+
+    /// Si el iPhone midió la hoja y aquí aún no se ha medido, se adoptan sus medidas: es la misma hoja impresa.
+    private func adoptSheetMeasurements(from folder: SessionFolder) {
+        guard !sheetInfo.isMeasured, let remote = sessions.first(where: { $0.id == folder.root })?.manifest.calibrationSheet,
+              remote.printCheck?.isUsable == true, let h = remote.measuredHorizontalMillimeters, let v = remote.measuredVerticalMillimeters
+        else { return }
+        sheetMeasuredHorizontal = String(format: "%.2f", h)
+        sheetMeasuredVertical = String(format: "%.2f", v)
+        log.append(LogLine(kind: .info, text: String(format: "Medidas de la hoja recibidas del iPhone: A–B %.2f mm · C–D %.2f mm", h, v)))
+    }
+
+    /// Precisión de la escala de una sesión sobre el lado mayor de su STL («±0,2 % · ±0,2 mm en 109 mm»).
+    public static func precisionText(_ item: SessionItem) -> String? {
+        guard let p = ScalePrecision.estimate(item.manifest) else { return nil }
+        return p.describe(longestSide: item.autoReport?.stl?.sizeMillimeters.max())
     }
 
     public func saveSheetPDF(paper: CalibrationSheet.Paper) {

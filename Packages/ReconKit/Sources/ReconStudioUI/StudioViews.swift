@@ -29,6 +29,8 @@ public struct ReconStudioScene: SwiftUI.Scene {
                 Button("Importar carpeta…") { StudioRootView.pickFolder(model) }
                     .keyboardShortcut("i")
                 Divider()
+                Button("Hoja de calibración…") { model.showSheetWizard = true }
+                    .keyboardShortcut("k", modifiers: [.command, .shift])
                 // Hace falta antes de la primera sesión: no puede depender de tener una abierta.
                 ForEach(CalibrationSheet.Paper.allCases, id: \.self) { paper in
                     Button("Guardar hoja de calibración en \(paper.displayName)…") { model.saveSheetPDF(paper: paper) }
@@ -112,6 +114,9 @@ struct StudioRootView: View {
             }
         }
         .toolbar { toolbar }
+        .sheet(isPresented: Binding(get: { model.showSheetWizard }, set: { model.showSheetWizard = $0 })) {
+            SheetWizardSheet().environment(model)
+        }
         .onAppear {
             if guideVersionSeen < Guide.version {
                 guideVersionSeen = Guide.version

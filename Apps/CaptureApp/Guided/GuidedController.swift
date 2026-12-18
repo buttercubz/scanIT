@@ -54,6 +54,9 @@ final class GuidedController {
     private(set) var nextTarget: DomeTarget?
     private(set) var trackingProblem: String?
     private(set) var lowLight = false
+    /// La hoja de calibración está a la vista (≥ 2 marcadores) mientras se apunta.
+    private(set) var sheetVisible = false
+    private var sheetTask: Task<Void, Never>?
     private(set) var shutter: GuidedShutter?
     private(set) var pass = 1
     private(set) var flipped = false
@@ -100,12 +103,15 @@ final class GuidedController {
             errorText = error.localizedDescription
         }
         startMaskLoop()
+        startSheetLoop()
     }
 
     func deactivate() {
         active = false
         maskTask?.cancel()
         maskTask = nil
+        sheetTask?.cancel()
+        sheetTask = nil
         source?.stop()
     }
 
@@ -124,6 +130,21 @@ final class GuidedController {
                     self.maskImage = mask?.overlayImage(red: 0.25, green: 0.7, blue: 1)
                 }
                 try? await Task.sleep(for: .milliseconds(interval))
+            }
+        }
+    }
+
+    /// Busca la hoja de calibración una vez por segundo mientras se apunta (antes de empezar o de seguir).
+    private func startSheetLoop() {
+        sheetTask?.cancel()
+        sheetTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self, let source = self.source else { return }
+                if self.phase == .aiming {
+                    let visible = CalibrationSheet.isDetected(markerIDs: await source.detectSheet())
+                    if visible != self.sheetVisible { self.sheetVisible = visible }
+                }
+                try? await Task.sleep(for: .seconds(1))
             }
         }
     }

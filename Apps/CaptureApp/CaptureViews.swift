@@ -21,7 +21,7 @@ struct CaptureApp: App {
 // MARK: - Raíz
 
 enum AppSheet: String, Identifiable {
-    case settings, sessions, mac, guide, macPreview
+    case settings, sessions, mac, guide, macPreview, sheetWizard
     var id: String { rawValue }
 }
 
@@ -45,6 +45,7 @@ struct RootView: View {
             case .mac: NavigationStack { MacLinkForm().toolbar { CloseButton() } }.environment(model)
             case .guide: GuideView(steps: Guide.iPhone(hasLiDAR: model.hasLiDAR))
             case .macPreview: MacPreviewView().environment(model)
+            case .sheetWizard: SheetWizardView().environment(model)
             }
         }
         .alert("Cámara", isPresented: Binding(get: { model.cameraError != nil }, set: { if !$0 { model.cameraError = nil } })) {
@@ -238,6 +239,7 @@ struct GuidedScreen: View {
                 if let error = g.errorText {
                     Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.yellow)
                 }
+                if g.phase == .aiming { SheetStatusChip(controller: g) { sheet = .sheetWizard } }
                 if g.lowLight, g.phase == .aiming || g.phase == .scanning {
                     Label("Hay poca luz: acércate a una ventana o enciende una lámpara", systemImage: "sun.min")
                         .font(.footnote.weight(.medium))
@@ -350,6 +352,39 @@ struct GuidedScreen: View {
         }
         if model.pendingUploads > 0 { return "Subiendo al Mac: faltan \(model.pendingUploads) archivos…" }
         return model.macFeedback?.status ?? "Todo en el Mac ✓. El Mac reconstruye la pieza y te deja el STL listo."
+    }
+}
+
+/// Estado de la hoja de calibración mientras se apunta: a la vista y medida, a la vista sin medir, o que hay que
+/// retirarla (pieza volteada). Sin hoja no se muestra nada: la escala sale de ARKit.
+struct SheetStatusChip: View {
+    @Environment(CaptureModel.self) private var model
+    let controller: GuidedController
+    var openWizard: () -> Void
+
+    var body: some View {
+        if controller.sheetVisible {
+            if controller.flipped {
+                chip("Retira la hoja: con la pieza volteada ya no sirve", symbol: "exclamationmark.triangle", tint: .orange)
+            } else if model.sheetReady {
+                chip("Hoja de calibración detectada · escala ±0,2 %", symbol: "checkmark.seal.fill", tint: .green)
+            } else {
+                Button(action: openWizard) {
+                    chip("Hoja detectada sin medir · Medir ahora", symbol: "ruler", tint: .orange)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Abre el asistente para medir la hoja")
+            }
+        }
+    }
+
+    private func chip(_ text: String, symbol: String, tint: Color) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .glassEffect(.regular.tint(tint.opacity(0.15)), in: .capsule)
+            .transition(.opacity.combined(with: .scale))
     }
 }
 
@@ -944,6 +979,19 @@ struct SettingsView: View {
                     Text("Vision separa la pieza del fondo en cada foto; el Mac usa esas máscaras para ignorar la mesa y lo que haya alrededor.")
                 }
 
+                Section {
+                    Button { sheet = .sheetWizard } label: {
+                        LabeledContent {
+                            Text(sheetStatus).foregroundStyle(model.sheetReady ? .green : .secondary)
+                        } label: {
+                            Label("Hoja de calibración", systemImage: "qrcode.viewfinder")
+                        }
+                    }
+                    .foregroundStyle(.primary)
+                } footer: {
+                    Text("Imprime la hoja, mide A–B y C–D una vez y pon la pieza encima al escanear: escala con ±0,2 %, en cualquier iPhone.")
+                }
+
                 Section("Mac") {
                     NavigationLink { MacLinkForm() } label: {
                         LabeledContent("Enlace") { Text(macStatus).foregroundStyle(.secondary) }
@@ -960,6 +1008,12 @@ struct SettingsView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { CloseButton() }
         }
+    }
+
+    private var sheetStatus: String {
+        guard let p = model.sheetProfile, model.sheetReady else { return "Sin medir" }
+        let d = (p.maxDeviation ?? 0) * 100
+        return String(format: "%@ · %.1f %%", model.sheetPaper.displayName, d).replacingOccurrences(of: ".", with: ",")
     }
 
     private var macStatus: String {

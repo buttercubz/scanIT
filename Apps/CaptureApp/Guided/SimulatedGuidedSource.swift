@@ -185,6 +185,18 @@ final class SimulatedGuidedSource: GuidedSource {
         return mask.area > 0 ? mask : nil
     }
 
+    func detectSheet() async -> Set<Int> {
+        guard let scene else { return [] }
+        // El simulador no puede crear el lector de códigos de Vision: se calcula qué marcadores se verían.
+        let az = Float(azimuth * .pi / 180), el = Float(elevation), d = scene.orbitDistance * Float(distanceScale)
+        return await withCheckedContinuation { cont in
+            queue.async {
+                let pose = scene.pose(azimuth: az, elevationDegrees: el, distance: d)
+                cont.resume(returning: scene.visibleSheetMarkers(pose: pose, width: 1200, height: 1600))
+            }
+        }
+    }
+
     /// En la escena se conoce la pieza: sus vértices hacen de los puntos que ARKit vería sobre ella.
     func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate? {
         guard let scene else { return nil }
