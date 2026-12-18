@@ -435,3 +435,15 @@ Causas y arreglos:
 - Revisado y ya bien: el estado al Mac va como mucho 3 veces por segundo y solo si cambia; las vistas previas se
   codifican fuera del hilo principal; el contorno de Vision 2–3 veces por segundo (menos con el iPhone caliente).
 
+## iPhone: foco que sigue a la pieza y cúpula ajustable (petición del usuario)
+
+- **Foco**: al pulsar «Empezar» se bloqueaba con la exposición y el balance de blancos, así que al acercarse o alejarse
+  la pieza salía desenfocada. Ahora solo se bloquean exposición y balance (color constante) y el foco lo lleva la app:
+  punto de interés en el centro de la pieza (proyectado con ARKit), enfoque al empezar, al cambiar la distancia un 10 %
+  y justo antes de cada foto (espera a que termine, como mucho 0,7 s). Sin probar en el iPhone real (el simulador no
+  tiene óptica).
+- **Cúpula**: su tamaño sale de la estimación del tamaño de la pieza (1,7 × su radio); si la estimación salía grande
+  (poca luz, fondo dentro de la silueta, «Empezar» sin encontrarla) la cúpula era enorme. Se ajusta pellizcando sobre la
+  cámara o con − / + («Cúpula · N cm»), y se guarda en la pasada: el Mac aísla la pieza con ese tamaño. Probado en el
+  simulador (10 → 6 cm con −, 6 → 26 cm pellizcando; `session.json` actualizado).
+

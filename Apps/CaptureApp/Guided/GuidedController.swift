@@ -71,7 +71,32 @@ final class GuidedController {
     private(set) var flipped = false {
         didSet { syncShutterState() }
     }
+    /// Tamaño de la pieza (radio y altura, m): dibuja la cúpula y va al Mac para el recorte. Se ajusta pellizcando o con
+    /// − / + si la estimación salió grande o pequeña.
     private(set) var objectRadius = 0.05
+    private(set) var objectHeight = 0.1
+    @ObservationIgnored private var sizeAtGestureStart: (radius: Double, height: Double)?
+
+    /// Durante el pellizco: escala respecto al tamaño al empezar el gesto.
+    func previewDomeScale(_ factor: Double) {
+        guard shutter != nil else { return }
+        let base = sizeAtGestureStart ?? (objectRadius, objectHeight)
+        sizeAtGestureStart = base
+        let f = min(max(factor, 0.2), 5)
+        objectRadius = min(0.5, max(0.008, base.radius * f))
+        objectHeight = min(1.0, max(0.01, base.height * f))
+    }
+
+    /// Al soltar (o con − / +): se guarda en la sesión, que es lo que usa el Mac para aislar la pieza.
+    func commitDomeScale() {
+        sizeAtGestureStart = nil
+        model?.updateGuidedSize(pass: pass, radius: objectRadius, height: objectHeight)
+    }
+
+    func stepDomeScale(_ factor: Double) {
+        previewDomeScale(factor)
+        commitDomeScale()
+    }
     private(set) var lastCapturedTarget: Int?
     private(set) var isCapturing = false
     private(set) var errorText: String?
@@ -215,6 +240,8 @@ final class GuidedController {
         }
         blindStartAskedAt = nil
         let params = await source.lockOptics()
+        await source.focus(on: estimate.center, wait: true)
+        lastFocusDistance = overlay.frame.map { simd_distance($0.position, estimate.center) }
         if let params {
             model.setCameraParameters(params)
             if params.iso > 1600 {
@@ -226,6 +253,7 @@ final class GuidedController {
             notes.append("Para piezas pequeñas o lisas, el modo manual a 48 MP (Ajustes) saca más detalle")
         }
         objectRadius = estimate.radius
+        objectHeight = estimate.height
         let dome = CaptureDome.standard(flipped: flipped)
         // Cuanto más larga la exposición bloqueada, más quieto hay que estar para que la foto no salga movida.
         var configuration = GuidedShutter.Configuration()
@@ -315,6 +343,7 @@ final class GuidedController {
             if phase != .scanning, hint != nil { hint = nil; nextTarget = nil }
             return
         }
+        followFocus(frame, center: shutter.center)
         let decision = shutter.update(GuidedShutter.Frame(time: frame.time, cameraPosition: frame.position, cameraForward: frame.forward,
                                                           trackingNormal: frame.trackingNormal, busy: isCapturing))
         self.shutter = shutter
@@ -328,11 +357,30 @@ final class GuidedController {
         if let target = decision.fire { Task { await capture(target, distance: decision.view.distance) } }
     }
 
+    /// Distancia a la pieza con la que se enfocó por última vez: al acercarse o alejarse un 10 % se vuelve a enfocar
+    /// (la vista se ve nítida mientras se rodea la pieza, no solo en la foto).
+    @ObservationIgnored private var lastFocusDistance: Double?
+    @ObservationIgnored private var lastFocusTime = Date.distantPast
+
+    private func followFocus(_ frame: GuidedFrame, center: SIMD3<Double>) {
+        let d = simd_distance(frame.position, center)
+        guard !isCapturing, d > 0.02, Date().timeIntervalSince(lastFocusTime) > 0.6 else { return }
+        if let last = lastFocusDistance, abs(d / last - 1) < 0.1 { return }
+        lastFocusDistance = d
+        lastFocusTime = Date()
+        Task { await source?.focus(on: center, wait: false) }
+    }
+
     private func capture(_ target: DomeTarget, distance: Double) async {
         guard let source, let model, !isCapturing else { return }
         isCapturing = true
         defer { isCapturing = false }
         do {
+            // Enfoque justo antes de cada foto, en el centro de la pieza.
+            if let center = shutter?.center {
+                await source.focus(on: center, wait: true)
+                lastFocusTime = Date()
+            }
             let shot = try await source.capture()
             if case .retry(let message) = model.sharpnessVerdict(shot.photo) {
                 shutter?.shotRejected()

@@ -670,6 +670,16 @@ final class CaptureModel {
         requestSync()
     }
 
+    /// Tamaño de la pieza ajustado a mano (cúpula): el Mac lo usa para aislar la pieza.
+    func updateGuidedSize(pass: Int, radius: Double, height: Double) {
+        guard let folder, var manifest, let i = manifest.guided?.passes.firstIndex(where: { $0.id == pass }) else { return }
+        manifest.guided?.passes[i].radius = radius
+        manifest.guided?.passes[i].height = height
+        try? folder.writeManifest(manifest)
+        store(manifest)
+        requestSync()
+    }
+
     func updateGuidedCenter(pass: Int, center: SIMD3<Double>) {
         guard let folder, var manifest, let i = manifest.guided?.passes.firstIndex(where: { $0.id == pass }) else { return }
         manifest.guided?.passes[i].center = center.vector3

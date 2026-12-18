@@ -49,6 +49,8 @@ Alrededor de la pieza aparece una cúpula de puntos. Camina despacio a su alrede
 - Sigue la indicación de arriba: «Rodea hacia la derecha», «Sube y mira hacia la pieza», «Más despacio»…
 - Primero el anillo bajo, luego el medio y por último el alto. El punto amarillo es el siguiente.
 - El mapa de abajo a la izquierda es la cúpula vista desde arriba: tú eres el punto azul; verde lo hecho.
+- Si la cúpula sale muy grande o muy pequeña, **pellízcala** sobre la cámara (o usa − / + junto a «Cúpula») hasta que rodee la pieza con un poco de margen: ese tamaño es también el que usa el Mac para aislar la pieza.
+- El foco sigue a la pieza: se ajusta al acercarte o alejarte y justo antes de cada foto (la exposición y el color quedan fijos para que todas las fotos casen).
 - **Capas** (arriba) muestra u oculta el contorno, la cúpula y el mapa. ❚❚ pausa el escaneo.
 
 ### 6. La base (opcional)

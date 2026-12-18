@@ -62,6 +62,8 @@ protocol GuidedSource: AnyObject {
     func locateSheet() async -> SheetPlacement?
     func lockOptics() async -> LockedCameraParameters?
     func unlockOptics()
+    /// Enfoca en un punto del mundo (la pieza). `wait`: espera a que termine el enfoque (antes de una foto).
+    func focus(on point: SIMD3<Double>, wait: Bool) async
     func capture() async throws -> GuidedShot
     /// Simulador: la pista actual, para que el «usuario virtual» la siga.
     func follow(_ hint: GuidedShutter.Hint?)
@@ -69,6 +71,7 @@ protocol GuidedSource: AnyObject {
 
 extension GuidedSource {
     func follow(_ hint: GuidedShutter.Hint?) {}
+    func focus(on point: SIMD3<Double>, wait: Bool) async {}
 }
 
 extension simd_float4x4 {

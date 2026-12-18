@@ -222,7 +222,8 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
-            if device.isFocusModeSupported(.locked) { device.focusMode = .locked }
+            // Exposición y balance de blancos bloqueados (mismo color en todas las fotos). El foco no: al rodear la
+            // pieza la distancia cambia y, con el foco fijo, la pieza salía borrosa. Lo lleva `focus(on:)`.
             if device.isExposureModeSupported(.locked) { device.exposureMode = .locked }
             if device.isWhiteBalanceModeSupported(.locked) { device.whiteBalanceMode = .locked }
         } catch {
@@ -235,6 +236,29 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
                                       exposureDurationSeconds: device.exposureDuration.seconds, iso: device.iso,
                                       whiteBalanceGains: .init(red: gains.redGain, green: gains.greenGain, blue: gains.blueGain),
                                       photoDimensions: photoSize ?? PixelSize(width: 0, height: 0))
+    }
+
+    /// Punto de interés del enfoque en el centro de la pieza proyectado en la imagen del sensor y un enfoque automático
+    /// (ARKit tiene su autoenfoque apagado desde `lockOptics`: lo controlamos nosotros).
+    func focus(on point: SIMD3<Double>, wait: Bool) async {
+        guard let frame = session.currentFrame, let device = captureDevice else { return }
+        let camera = frame.camera
+        let world = SIMD3<Float>(point)
+        guard (camera.viewMatrix(for: .landscapeRight) * SIMD4(world, 1)).z < 0 else { return }
+        let size = camera.imageResolution
+        let p = camera.projectPoint(world, orientation: .landscapeRight, viewportSize: size)
+        let poi = CGPoint(x: p.x / size.width, y: p.y / size.height)
+        guard (0...1).contains(poi.x), (0...1).contains(poi.y), (try? device.lockForConfiguration()) != nil else { return }
+        if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = poi }
+        if device.isFocusModeSupported(.autoFocus) { device.focusMode = .autoFocus }
+        device.unlockForConfiguration()
+        guard wait else { return }
+        // Espera a que el enfoque empiece y termine (como mucho ~0,7 s).
+        let start = Date()
+        try? await Task.sleep(for: .milliseconds(60))
+        while device.isAdjustingFocus, Date().timeIntervalSince(start) < 0.7 {
+            try? await Task.sleep(for: .milliseconds(25))
+        }
     }
 
     func unlockOptics() {

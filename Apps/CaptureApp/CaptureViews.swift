@@ -216,6 +216,10 @@ struct GuidedScreen: View {
                     guard g.phase == .aiming else { return }
                     g.focus = Self.normalized(location, in: geo.size, aspect: g.frameAspect)
                 }
+                // Pellizcar ajusta la cúpula (y el tamaño de la pieza que usa el Mac para aislarla).
+                .simultaneousGesture(MagnifyGesture()
+                    .onChanged { value in g.previewDomeScale(Double(value.magnification)) }
+                    .onEnded { _ in g.commitDomeScale() })
                 #if targetEnvironment(simulator)
                 .gesture(DragGesture(minimumDistance: 12).onChanged { v in
                     (g.source as? SimulatedGuidedSource)?.drag(dx: v.velocity.width / 60, dy: v.velocity.height / 60)
@@ -256,7 +260,10 @@ struct GuidedScreen: View {
                     Spacer()
                     MacFeedbackCard { sheet = .macPreview }
                 }
-                if g.shutter != nil, g.phase == .scanning || g.phase == .paused { BandProgress(controller: g) }
+                if g.shutter != nil, g.phase == .scanning || g.phase == .paused {
+                    if g.layers.dome { DomeSizeControl(controller: g) }
+                    BandProgress(controller: g)
+                }
                 controls
             }
             .padding(.horizontal, 16)
@@ -533,6 +540,31 @@ struct CompletionCard<Actions: View>: View {
 }
 
 // MARK: - Cúpula en realidad aumentada y mapa
+
+/// − / + para ajustar la cúpula a la pieza (también se puede pellizcar sobre la cámara).
+struct DomeSizeControl: View {
+    let controller: GuidedController
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button { controller.stepDomeScale(1 / 1.15) } label: { Image(systemName: "minus") }
+                .accessibilityLabel("Cúpula más pequeña")
+            Text("Cúpula · \(Int((controller.objectRadius * 200).rounded())) cm")
+                .font(.footnote.weight(.medium))
+                .monospacedDigit()
+                .frame(minWidth: 96)
+                .accessibilityLabel("Tamaño de la pieza: \(Int((controller.objectRadius * 200).rounded())) centímetros de ancho")
+            Button { controller.stepDomeScale(1.15) } label: { Image(systemName: "plus") }
+                .accessibilityLabel("Cúpula más grande")
+        }
+        .buttonStyle(.glass)
+        .buttonBorderShape(.circle)
+        .controlSize(.small)
+        .padding(.horizontal, 6).padding(.vertical, 4)
+        .glassEffect(in: .capsule)
+        .help("Pellizca sobre la cámara o usa − / + hasta que la cúpula rodee la pieza con un poco de margen")
+    }
+}
 
 /// Puntos de la cúpula alrededor de la pieza, anclados en el espacio: verdes los hechos, blancos los pendientes,
 /// amarillo el siguiente. Los del otro lado de la pieza se ven más pequeños y tenues.
