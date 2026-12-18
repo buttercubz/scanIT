@@ -241,7 +241,9 @@ struct GuidedScreen: View {
                 }
                 if g.phase == .aiming { SheetStatusChip(controller: g) { sheet = .sheetWizard } }
                 if g.lowLight, g.phase == .aiming || g.phase == .scanning {
-                    Label("Hay poca luz: acércate a una ventana o enciende una lámpara", systemImage: "sun.min")
+                    Label(g.iso.map { "Poca luz (ISO \($0)): acércate a una ventana o enciende una lámpara; el flash no ayuda" }
+                          ?? "Hay poca luz: acércate a una ventana o enciende una lámpara",
+                          systemImage: "sun.min")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.yellow)
                         .padding(.horizontal, 12).padding(.vertical, 6)

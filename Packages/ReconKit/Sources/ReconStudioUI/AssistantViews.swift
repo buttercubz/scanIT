@@ -298,6 +298,34 @@ struct AssistantTab: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             }
                         }
+                        if let actions = report.actions, !actions.isEmpty {
+                            GroupBox {
+                                VStack(alignment: .leading, spacing: 10) {
+                                    ForEach(actions) { action in
+                                        HStack(alignment: .top, spacing: 10) {
+                                            Image(systemName: "wand.and.stars").foregroundStyle(.tint).frame(width: 18)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(action.title).font(.callout.weight(.medium))
+                                                Text(action.reason).font(.caption).foregroundStyle(.secondary)
+                                            }
+                                            Spacer(minLength: 8)
+                                            if assistant.isApplied(action) {
+                                                Label("Aplicado", systemImage: "checkmark.circle.fill").labelStyle(.titleAndIcon)
+                                                    .font(.caption).foregroundStyle(.green)
+                                            } else {
+                                                Button("Aplicar") { assistant.apply(action, folder: item.folder) }
+                                                    .buttonStyle(.glassProminent)
+                                                    .controlSize(.small)
+                                                    .disabled(model.selectedIsReconstructing)
+                                            }
+                                        }
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            } label: {
+                                Label("Cambios que propone", systemImage: "wand.and.stars")
+                            }
+                        }
                         if !report.dimensionProposals.isEmpty {
                             GroupBox("Propuestas para tus cotas") {
                                 VStack(alignment: .leading, spacing: 6) {
@@ -323,21 +351,57 @@ struct AssistantTab: View {
 
     private var conversation: some View {
         VStack(spacing: 0) {
+            if assistant.chat.isEmpty {
+                ContentUnavailableView {
+                    Label("Sin conversación", systemImage: "sparkles")
+                } description: {
+                    Text("«Revisar escaneo» le da al asistente el diagnóstico, la captura, la escala y el proceso. Aquí verás lo que piensa y cada paso que da.")
+                }
+                .frame(maxHeight: .infinity)
+            } else {
                 ScrollViewReader { proxy in
-                    List(assistant.chat) { item in ChatRow(item: item).id(item.id) }
-                        .listStyle(.plain)
-                        .onChange(of: assistant.chat.count) {
-                            if let last = assistant.chat.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(assistant.chat) { item in ChatRow(item: item).id(item.id) }
+                            if assistant.running, !(assistant.chat.last?.running ?? false) {
+                                HStack(spacing: 8) {
+                                    ProgressView().controlSize(.small)
+                                    Text(assistant.diagnosticsStep ?? "Pensando…").font(.caption).foregroundStyle(.secondary)
+                                }
+                                .id("working")
+                            }
                         }
+                        .padding(14)
+                    }
+                    .onChange(of: assistant.chat.count) {
+                        withAnimation(.snappy) {
+                            if assistant.running { proxy.scrollTo("working", anchor: .bottom) }
+                            else if let last = assistant.chat.last?.id { proxy.scrollTo(last, anchor: .bottom) }
+                        }
+                    }
                 }
-                HStack {
-                    TextField(assistant.canAsk || assistant.running ? "Pregunta al asistente sobre este escaneo…"
-                              : "Lanza una revisión para poder preguntar", text: $question)
-                        .onSubmit { send() }
-                    Button("Enviar") { send() }.disabled(question.isEmpty || !assistant.canAsk)
-                }
-                .padding(8)
             }
+            Divider()
+            HStack(spacing: 8) {
+                TextField(assistant.canAsk || assistant.running ? "Pregunta al asistente sobre este escaneo…"
+                          : "Lanza una revisión para poder preguntar", text: $question, axis: .vertical)
+                    .lineLimit(1...4)
+                    .textFieldStyle(.plain)
+                    .onSubmit { send() }
+                Button { send() } label: { Image(systemName: "arrow.up.circle.fill").font(.title2) }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(question.isEmpty || !assistant.canAsk ? Color.secondary : Color.accentColor)
+                    .disabled(question.isEmpty || !assistant.canAsk)
+                    .help("Enviar")
+                if assistant.running {
+                    Button(role: .destructive) { assistant.stop() } label: { Image(systemName: "stop.circle.fill").font(.title2) }
+                        .buttonStyle(.plain)
+                        .help("Detener")
+                }
+            }
+            .padding(10)
+            .background(.bar)
+        }
     }
 
     func send() {
@@ -371,21 +435,129 @@ struct ChatRow: View {
     var body: some View {
         switch item.kind {
         case .user(let t):
-            Text(t).padding(8).background(.blue.opacity(0.15), in: RoundedRectangle(cornerRadius: 8)).frame(maxWidth: .infinity, alignment: .trailing)
+            Text(t)
+                .textSelection(.enabled)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant(let t):
-            Text(t).textSelection(.enabled).padding(8).background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: "sparkles").foregroundStyle(.tint).frame(width: 18)
+                Text((try? AttributedString(markdown: t, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(t))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(10)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        case .thinking(let t):
+            ThinkingRow(text: t)
         case .tool(let name, let summary, let images, let isError):
-            VStack(alignment: .leading, spacing: 4) {
-                Label("\(name): \(summary)", systemImage: isError ? "xmark.circle" : "wrench.and.screwdriver")
-                    .font(.caption).foregroundStyle(isError ? .red : .secondary).lineLimit(2)
-                if !images.isEmpty {
-                    ScrollView(.horizontal) {
-                        HStack { ForEach(Array(images.enumerated()), id: \.offset) { _, img in Image(nsImage: img).resizable().scaledToFit().frame(height: 110) } }
-                    }
+            ToolStepRow(name: name, arguments: item.arguments, summary: summary, images: images, isError: isError, running: item.running)
+        case .notice(let t):
+            Label(t, systemImage: "info.circle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+        }
+    }
+}
+
+/// El razonamiento del modelo: plegado (primeras líneas) y desplegable entero.
+struct ThinkingRow: View {
+    let text: String
+    @ViewState private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { withAnimation(.snappy) { expanded.toggle() } } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "brain").foregroundStyle(.purple)
+                    Text("Razonamiento").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                 }
             }
-        case .notice(let t):
-            Text(t).font(.caption).foregroundStyle(.orange)
+            .buttonStyle(.plain)
+            .accessibilityLabel(expanded ? "Ocultar el razonamiento" : "Ver el razonamiento entero")
+            Text((try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(text))
+                .font(.callout)
+                .italic()
+                .foregroundStyle(.secondary)
+                .lineLimit(expanded ? nil : 3)
+                .textSelection(.enabled)
+        }
+        .padding(.leading, 10)
+        .overlay(alignment: .leading) { Capsule().fill(.purple.opacity(0.35)).frame(width: 2) }
+    }
+}
+
+/// Un paso del asistente: qué herramienta usa, con qué y cómo ha ido.
+struct ToolStepRow: View {
+    let name: String
+    let arguments: String?
+    let summary: String
+    let images: [NSImage]
+    let isError: Bool
+    let running: Bool
+
+    var body: some View {
+        let step = AssistantStepStyle.describe(name: name, arguments: arguments)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Image(systemName: step.symbol).foregroundStyle(.tint).frame(width: 18)
+                Text(step.title).font(.callout.weight(.medium))
+                Spacer(minLength: 4)
+                if running {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: isError ? "xmark.circle.fill" : "checkmark.circle.fill")
+                        .foregroundStyle(isError ? .red : .green)
+                }
+            }
+            if !summary.isEmpty {
+                Text(summary).font(.caption).foregroundStyle(isError ? .red : .secondary).lineLimit(3).textSelection(.enabled)
+                    .padding(.leading, 26)
+            }
+            if !images.isEmpty {
+                ScrollView(.horizontal) {
+                    HStack {
+                        ForEach(Array(images.enumerated()), id: \.offset) { _, img in
+                            Image(nsImage: img).resizable().scaledToFit().frame(height: 110)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                }
+                .padding(.leading, 26)
+            }
+        }
+        .padding(8)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Cómo se presenta cada herramienta del asistente: icono y frase en castellano con lo que pidió.
+enum AssistantStepStyle {
+    static func describe(name: String, arguments: String?) -> (symbol: String, title: String) {
+        let args = arguments.flatMap { try? JSONValue.parse(Data($0.utf8)) }
+        switch name {
+        case "get_diagnostics": return ("stethoscope", "Revisa el diagnóstico")
+        case "get_session_context": return ("doc.text.magnifyingglass", "Repasa la captura, la escala y el proceso")
+        case "render_view":
+            let view = args?["view"]?.string.flatMap(ViewRenderer.View.init)?.displayName ?? args?["view"]?.string ?? ""
+            let mode = args?["mode"]?.string ?? ""
+            let detail = [view, mode].filter { !$0.isEmpty }.joined(separator: " · ")
+            return ("cube.transparent", detail.isEmpty ? "Mira el modelo" : "Mira el modelo: \(detail)")
+        case "list_photos": return ("photo.stack", "Repasa la lista de fotos")
+        case "get_photos":
+            let n = args?["indices"]?.array?.count ?? 0
+            return ("photo.on.rectangle.angled", n > 0 ? "Mira \(n) foto\(n == 1 ? "" : "s") de la captura" : "Mira fotos de la captura")
+        case "measure_features": return ("ruler", "Mide rasgos de la pieza")
+        case "check_known_dimensions": return ("checklist", "Comprueba tus cotas")
+        case "propose_dimension_match": return ("link", "Propone emparejar una cota")
+        case "propose_action":
+            return ("wand.and.stars", "Propone: " + (args?["title"]?.string ?? "una mejora"))
+        case "report_findings": return ("list.bullet.clipboard", "Redacta el informe de hallazgos")
+        default: return ("wrench.and.screwdriver", name)
         }
     }
 }

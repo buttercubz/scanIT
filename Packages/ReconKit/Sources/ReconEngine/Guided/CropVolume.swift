@@ -53,7 +53,12 @@ public struct CropVolume: Codable, Sendable, Equatable {
     }
 
     /// Construye el volumen. `nil` si no hay datos de la captura guiada o de la alineación de su pasada principal.
-    public static func make(guided: GuidedCaptureInfo, alignments: ARKitAlignmentFile) -> CropVolume? {
+    ///
+    /// - Parameter sheet: escala por la hoja de calibración. Su plano (que se conoce con precisión por los códigos) es
+    ///   la superficie en la que se apoya la pieza: se usa para cortar la base de la pasada sin voltear en vez de la
+    ///   mesa de ARKit, y sobre todo cuando el iPhone no llegó a medir la mesa (pieza lisa o con poca luz). Sin él, la
+    ///   hoja entera acababa dentro del STL.
+    public static func make(guided: GuidedCaptureInfo, alignments: ARKitAlignmentFile, sheet: MarkerScaleEstimate? = nil) -> CropVolume? {
         guard let primary = guided.passes.first(where: { !$0.flipped }) ?? guided.passes.first,
               let a = alignments.alignment(pass: primary.id) else { return nil }
         let s = a.scale // unidades del modelo por metro
@@ -67,8 +72,11 @@ public struct CropVolume: Codable, Sendable, Equatable {
         let bottom = (tableY - center.y - 0.004) * s
         let top = (tableY + height * 1.35 + 0.015 - center.y) * s
 
+        let sheetPlane = sheet.flatMap { Self.sheetPlane($0) }
         var planes: [Plane] = []
         for pass in guided.passes {
+            // La pasada sin voltear se apoya en la hoja: su plano manda (ver más abajo).
+            if sheetPlane != nil, !pass.flipped { continue }
             guard let table = pass.tableHeight, let ap = alignments.alignment(pass: pass.id) else { continue }
             let n = ap.upInModel
             let onTable = ap.toModel(SIMD3(pass.center.x, table, pass.center.z))
@@ -79,8 +87,43 @@ public struct CropVolume: Codable, Sendable, Equatable {
                                 capsBase: !multiPass))
         }
         let p = a.toModel(center)
+        var bottomOnAxis = bottom, topOnAxis = top
+        if let (n, offsetMM, k) = sheetPlane {
+            // Mismo criterio que con la mesa: una sola pasada → corte 0,6 mm por encima y tapa; volteada → 1 mm por
+            // debajo para conservar la cara de apoyo, que sí se fotografió.
+            let epsilon = (multiPass ? -1.0 : 0.6) / k
+            planes.append(Plane(pass: guided.passes.first { !$0.flipped }?.id ?? primary.id, normal: [n.x, n.y, n.z],
+                                offset: offsetMM / k + epsilon, capsBase: !multiPass))
+            // El cilindro empieza en la hoja (si el iPhone situó la pieza a ojo, su «mesa» supuesta podía quedar
+            // por encima de la base real y recortarla).
+            let along = simd_dot(n, up)
+            if abs(along) > 0.5 {
+                let h = (offsetMM / k - simd_dot(n, p)) / along
+                bottomOnAxis = min(bottom, h - 0.004 * s)
+                topOnAxis = max(top, h + (height * 1.35 + 0.015) * s)
+            }
+        }
         return CropVolume(enabled: true, axisPoint: [p.x, p.y, p.z], axisDirection: [up.x, up.y, up.z], radius: radius,
-                          bottom: bottom, top: top, planes: planes, builtAt: Date())
+                          bottom: bottomOnAxis, top: topOnAxis, planes: planes, builtAt: Date())
+    }
+
+    /// Plano de la hoja en el modelo: normal (unitaria, hacia el lado de la pieza), desplazamiento en mm del modelo
+    /// escalado y la escala (mm por unidad del modelo). De p_hoja = R · (k · p) + t, el plano z_hoja = 0 es
+    /// n · p = −t_z / k con n = R⁻¹ · ẑ.
+    static func sheetPlane(_ e: MarkerScaleEstimate) -> (SIMD3<Double>, Double, Double)? {
+        let k = 1000 * e.factor
+        guard k > 0, e.sheetTranslationMillimeters.count == 3, e.sheetRotation.count == 4,
+              e.residualRMSMillimeters < 3 else { return nil }
+        let n = simd_normalize(e.rotation.inverse.act(SIMD3(0, 0, 1)))
+        return (n, -e.sheetTranslationMillimeters[2], k)
+    }
+
+    /// Mismo volumen salvo la fecha y el interruptor del usuario.
+    public func hasSameGeometry(as other: CropVolume) -> Bool {
+        var a = self, b = other
+        a.builtAt = .distantPast; b.builtAt = .distantPast
+        a.enabled = true; b.enabled = true
+        return a == b
     }
 }
 

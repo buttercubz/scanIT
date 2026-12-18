@@ -197,6 +197,9 @@ final class SimulatedGuidedSource: GuidedSource {
         }
     }
 
+    /// En el simulador la pieza se sitúa siempre con los vértices de la escena: no hace falta la hoja.
+    func locateSheet() async -> SheetPlacement? { nil }
+
     /// En la escena se conoce la pieza: sus vértices hacen de los puntos que ARKit vería sobre ella.
     func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate? {
         guard let scene else { return nil }

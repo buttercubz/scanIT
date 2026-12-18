@@ -15,8 +15,10 @@ struct GuidedFrame {
     var trackingNormal: Bool
     /// Por qué el seguimiento es limitado, en castellano.
     var trackingProblem: String?
-    /// ARKit estima poca luz: con la exposición bloqueada las fotos saldrían movidas.
+    /// Poca luz: ARKit la estima baja o el sensor va a ISO alto (las fotos saldrían con ruido o movidas).
     var lowLight = false
+    /// ISO del sensor ahora mismo (si se conoce).
+    var iso: Float?
     /// Proyecta un punto del mundo a la vista (vertical, imagen a pantalla completa recortada como la cámara).
     /// `nil` si queda detrás de la cámara.
     var project: (SIMD3<Double>, CGSize) -> CGPoint?
@@ -56,6 +58,8 @@ protocol GuidedSource: AnyObject {
     func detectSheet() async -> Set<Int>
     /// Centro y tamaño de la pieza en el mundo de ARKit a partir de su silueta.
     func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate?
+    /// La hoja de calibración en el mundo de ARKit (centro y altura de la mesa) a partir de los marcadores a la vista.
+    func locateSheet() async -> SheetPlacement?
     func lockOptics() async -> LockedCameraParameters?
     func unlockOptics()
     func capture() async throws -> GuidedShot

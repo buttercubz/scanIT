@@ -253,7 +253,7 @@ struct SessionSidebar: View {
                 }
             }
             Section("Escaneos") {
-                ForEach(model.sessions) { item in
+                ForEach(model.visibleSessions) { item in
                     SessionRow(item: item)
                         .tag(item.id)
                         .contextMenu {
@@ -267,6 +267,24 @@ struct SessionSidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .searchable(text: Binding(get: { model.librarySearch }, set: { model.librarySearch = $0 }), placement: .sidebar,
+                    prompt: "Buscar escaneos")
+        .toolbar {
+            ToolbarItem {
+                Menu {
+                    Picker("Ordenar por", selection: Binding(get: { model.librarySort }, set: { model.librarySort = $0 })) {
+                        ForEach(StudioModel.LibrarySort.allCases, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.inline)
+                } label: { Label("Ordenar", systemImage: "arrow.up.arrow.down") }
+                .help("Ordenar la biblioteca")
+            }
+        }
+        .overlay {
+            if !model.sessions.isEmpty, model.visibleSessions.isEmpty {
+                ContentUnavailableView.search(text: model.librarySearch)
+            }
+        }
         // Tecla ⌫ (y Edición › Eliminar) sobre el escaneo elegido, como en el Finder.
         .onDeleteCommand { if !model.showLive { model.trashSession() } }
         .safeAreaInset(edge: .bottom) {
@@ -302,6 +320,11 @@ struct SessionRow: View {
     let item: StudioModel.SessionItem
     @ViewState private var thumbnail: NSImage?
 
+    /// Cambia cuando hay un render nuevo de la pieza (fin del proceso) o cambia la primera foto.
+    private var thumbnailKey: String {
+        (item.autoReport?.finishedAt?.timeIntervalSince1970).map { "render-\($0)" } ?? (item.thumbnailShot?.sha256 ?? "")
+    }
+
     var body: some View {
         HStack(spacing: 10) {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -322,9 +345,14 @@ struct SessionRow: View {
             Spacer(minLength: 0)
         }
         .padding(.vertical, 3)
-        .task(id: item.thumbnailShot?.sha256) {
-            guard let shot = item.thumbnailShot else { return }
-            thumbnail = await ThumbnailLoader.shared.thumbnail(for: try? item.folder.resolve(shot.frameFile), key: shot.sha256)
+        .task(id: thumbnailKey) {
+            // Con la pieza ya reconstruida, su render (sin fondo) dice más que la primera foto.
+            let render = Diagnostics.imagesDirectory(item.folder).appending(path: "iso-texture.png")
+            if FileManager.default.fileExists(atPath: render.path) {
+                thumbnail = await ThumbnailLoader.shared.thumbnail(for: render, key: thumbnailKey)
+            } else if let shot = item.thumbnailShot {
+                thumbnail = await ThumbnailLoader.shared.thumbnail(for: try? item.folder.resolve(shot.frameFile), key: shot.sha256)
+            }
         }
     }
 }

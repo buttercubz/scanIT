@@ -108,3 +108,66 @@ public enum ViewerLayers {
         return CoverageAnalyzer.analyze(partMesh: frame.transform(mesh), cameras: cameras, focalSource: focal).triangleViews
     }
 }
+
+// MARK: - Cama de impresión y caja con medidas
+
+/// Guías del visor en el sistema del modelo: la rejilla de la cama (cada 10 mm, como la de un laminador) bajo la pieza
+/// tal como sale en el STL, y la caja que la envuelve. Así se ve a ojo el tamaño real y cómo se apoya.
+public struct BedGuides: Sendable {
+    /// Líneas de la rejilla (cintas finas) y aristas de la caja (prismas finos), en coordenadas del modelo.
+    public var grid: TriangleMesh
+    public var box: TriangleMesh
+    /// Tamaño de la pieza en mm (X, Y, Z del STL).
+    public var sizeMillimeters: SIMD3<Double>
+}
+
+extension ViewerLayers {
+    public static func bedGuides(folder: SessionFolder) -> BedGuides? {
+        guard let manifest = try? folder.readManifest(), let part = try? PartGeometry.load(folder: folder),
+              !part.mesh.positions.isEmpty else { return nil }
+        let frame = PartFrame.make(manifest: manifest, mesh: part.mesh, tableUp: part.tableUp)
+        return bedGuides(frame: frame, mesh: part.mesh)
+    }
+
+    /// Con el marco de la pieza (modelo → mm de la cama) y su malla.
+    public static func bedGuides(frame: PartFrame, mesh: TriangleMesh) -> BedGuides {
+        var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
+        for v in mesh.positions {
+            let q = frame.apply(v)
+            lo = simd_min(lo, q)
+            hi = simd_max(hi, q)
+        }
+        let size = hi - lo
+        func toModel(_ q: SIMD3<Double>) -> SIMD3<Float> {
+            SIMD3<Float>(frame.rotation.inverse.act(q - frame.translation) / frame.scale)
+        }
+        let width = max(0.15, max(size.x, size.y) / 500)
+        var grid = TriangleMesh(positions: [], indices: [])
+        let step = 10.0, margin = 20.0
+        let x0 = (floor((lo.x - margin) / step)) * step, x1 = (ceil((hi.x + margin) / step)) * step
+        let y0 = (floor((lo.y - margin) / step)) * step, y1 = (ceil((hi.y + margin) / step)) * step
+        func ribbon(_ a: SIMD3<Double>, _ b: SIMD3<Double>, across: SIMD3<Double>, into mesh: inout TriangleMesh) {
+            let base = UInt32(mesh.positions.count)
+            let h = across * width / 2
+            mesh.positions += [toModel(a - h), toModel(b - h), toModel(b + h), toModel(a + h)]
+            mesh.indices += [base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2]
+        }
+        var x = x0
+        while x <= x1 + 1e-9 { ribbon([x, y0, 0], [x, y1, 0], across: [1, 0, 0], into: &grid); x += step }
+        var y = y0
+        while y <= y1 + 1e-9 { ribbon([x0, y, 0], [x1, y, 0], across: [0, 1, 0], into: &grid); y += step }
+
+        var box = TriangleMesh(positions: [], indices: [])
+        let c = [SIMD3(lo.x, lo.y, lo.z), SIMD3(hi.x, lo.y, lo.z), SIMD3(hi.x, hi.y, lo.z), SIMD3(lo.x, hi.y, lo.z),
+                 SIMD3(lo.x, lo.y, hi.z), SIMD3(hi.x, lo.y, hi.z), SIMD3(hi.x, hi.y, hi.z), SIMD3(lo.x, hi.y, hi.z)]
+        let edges = [(0, 1), (1, 2), (2, 3), (3, 0), (4, 5), (5, 6), (6, 7), (7, 4), (0, 4), (1, 5), (2, 6), (3, 7)]
+        for (i, j) in edges {
+            let d = simd_normalize(c[j] - c[i])
+            let side = abs(d.z) > 0.9 ? SIMD3<Double>(1, 0, 0) : SIMD3<Double>(0, 0, 1)
+            ribbon(c[i], c[j], across: simd_normalize(simd_cross(d, side)), into: &box)
+            ribbon(c[i], c[j], across: simd_normalize(simd_cross(d, simd_cross(d, side))), into: &box)
+        }
+        return BedGuides(grid: grid, box: box, sizeMillimeters: size)
+    }
+}
+

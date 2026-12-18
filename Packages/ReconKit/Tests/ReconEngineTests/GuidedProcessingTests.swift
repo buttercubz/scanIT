@@ -96,6 +96,64 @@ struct GuidedProcessingTests {
                            posesFingerprint: "", estimatedAt: Date())
     }
 
+    /// El caso del usuario: el iPhone no midió la mesa (pieza lisa, poca luz) y situó la pieza «a 30 cm» con una
+    /// altura supuesta. Antes la hoja entera quedaba dentro del STL; con el plano de la hoja se corta y se tapa.
+    @Test func cropUsesTheSheetPlaneWhenTheIPhoneHadNoTable() throws {
+        var (positions, indices) = Self.box(min: [-0.02, -0.003, -0.02], max: [0.02, 0.04, 0.02], offset: 0)
+        let t = UInt32(positions.count)
+        // Hoja: un cuadrado de 20 cm en y = 0 (dentro del cilindro supuesto, que es generoso).
+        positions += [[-0.1, 0, -0.1], [0.1, 0, -0.1], [0.1, 0, 0.1], [-0.1, 0, 0.1]]
+        indices += [t, t + 2, t + 1, t, t + 3, t + 2]
+        let mesh = TriangleMesh(positions: positions, indices: indices)
+        // Sin mesa y con el centro supuesto demasiado alto.
+        let guided = GuidedCaptureInfo(passes: [.init(id: 1, flipped: false, center: Vector3(x: 0, y: 0.08, z: 0), radius: 0.05,
+                                                      height: 0.1, tableHeight: nil, targetsTotal: 60)])
+        // Hoja: modelo en metros (factor 1 → 1000 mm por unidad), hoja_z = modelo_y (90° sobre X), t = 0.
+        let q = simd_quatd(angle: .pi / 2, axis: [1, 0, 0])
+        let json = """
+        {"factor":1,"relativeMAD":0.001,"markersUsed":8,"sightingsUsed":100,"shotsUsed":30,"reprojectionRMSPixels":1,
+         "residualRMSMillimeters":0.4,"residualMaxMillimeters":0.6,"focalNormalized":0.8,"focalSource":"estimated",
+         "convention":"openGL","sheet":{"layoutVersion":1},
+         "sheetRotation":[\(q.imag.x),\(q.imag.y),\(q.imag.z),\(q.real)],"sheetTranslationMillimeters":[0,0,0],
+         "estimatedAt":"2026-12-18T15:28:14Z"}
+        """
+        let sheet = try ScanJSON.decoder().decode(MarkerScaleEstimate.self, from: Data(json.utf8))
+
+        // Antes, sin mesa: con el centro supuesto alto, el cilindro se comía la pieza…
+        let withoutSheet = try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment()))
+        #expect(withoutSheet.planes.isEmpty, "sin mesa ni hoja no hay por dónde cortar")
+        let (eaten, _) = MeshCrop.apply(withoutSheet, to: mesh)
+        #expect(!eaten.positions.contains { $0.y < 0.02 }, "antes, la base de la pieza desaparecía")
+        // …y con el centro supuesto a la altura buena, la hoja se quedaba en el STL (el caso del usuario).
+        var lower = guided
+        lower.passes[0].center = Vector3(x: 0, y: 0.02, z: 0)
+        let (withSheetInside, _) = MeshCrop.apply(try #require(CropVolume.make(guided: lower, alignments: Self.identityAlignment())), to: mesh)
+        #expect(withSheetInside.positions.contains { abs($0.y) < 1e-6 && abs($0.x) > 0.05 }, "antes, la hoja se quedaba")
+        let (fixedLower, _) = MeshCrop.apply(try #require(CropVolume.make(guided: lower, alignments: Self.identityAlignment(), sheet: sheet)), to: mesh)
+        #expect(fixedLower.positions.allSatisfy { $0.y >= 0.0005 }, "con el plano de la hoja, fuera")
+
+        let volume = try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment(), sheet: sheet))
+        #expect(volume.planes.count == 1)
+        let (cropped, report) = MeshCrop.apply(volume, to: mesh)
+        #expect(report.capTriangles > 0)
+        #expect(cropped.positions.allSatisfy { $0.y >= 0.0005 && abs($0.x) < 0.05 && abs($0.z) < 0.05 }, "sin hoja")
+        #expect(cropped.positions.contains { $0.y > 0.039 }, "la pieza sigue entera por arriba")
+    }
+
+    /// El visor dibuja la cama (cada 10 mm) bajo la pieza y su caja, en el mismo sistema que el STL.
+    @Test func bedGuidesSitUnderThePartInMillimetres() {
+        let (positions, indices) = Self.box(min: [0, 0, 0], max: [0.04, 0.02, 0.03], offset: 0)
+        let mesh = TriangleMesh(positions: positions, indices: indices)
+        // Modelo en metros, Y arriba → Z arriba, 1000 mm por unidad.
+        var frame = PartFrame(rotation: PartFrame.yUpToZUp, scale: 1000, translation: .zero, factor: 1, source: .markers, alignedToSheet: false)
+        frame.translation = [0, 0, 0]
+        let guides = ViewerLayers.bedGuides(frame: frame, mesh: mesh)
+        #expect(abs(guides.sizeMillimeters.x - 40) < 1e-6 && abs(guides.sizeMillimeters.z - 20) < 1e-6)
+        // Rejilla en el plano de la base (y = 0 en el modelo) y la caja con la altura de la pieza.
+        #expect(guides.grid.positions.allSatisfy { abs($0.y) < 1e-6 })
+        #expect(guides.box.positions.contains { abs($0.y - 0.02) < 1e-3 })
+    }
+
     @Test func cropRemovesTableAndLooseBitsAndCapsTheBase() throws {
         // Pieza: caja de 4 cm cuya base cerrada por RealityKit baja 3 mm por debajo de la mesa.
         var (positions, indices) = Self.box(min: [-0.02, -0.003, -0.02], max: [0.02, 0.04, 0.02], offset: 0)

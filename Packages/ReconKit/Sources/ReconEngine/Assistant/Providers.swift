@@ -87,7 +87,8 @@ public actor ClaudeProvider: LLMProvider {
             "max_tokens": .number(Double(maxTokens)),
             "system": .string(system),
             "messages": .array(messages),
-            "thinking": ["type": "adaptive"],
+            // «summarized»: el pensamiento llega resumido y se le enseña al usuario (Opus 5.5 lo omite si no se pide).
+            "thinking": ["type": "adaptive", "display": "summarized"],
             "output_config": ["effort": .string(effort)],
             "fallbacks": "default",
             // Caché automática: el punto de corte avanza solo con la conversación. El informe (~25 000 tokens) y las
@@ -104,9 +105,10 @@ public actor ClaudeProvider: LLMProvider {
         // Se reenvía tal cual (bloques de pensamiento y `fallback` incluidos). Un rechazo sin salida no se añade.
         if !content.isEmpty { messages.append(["role": "assistant", "content": .array(content)]) }
 
-        var text = "", calls: [ToolCall] = []
+        var text = "", calls: [ToolCall] = [], thinking: [String] = []
         for block in content {
             switch block["type"]?.string {
+            case "thinking": if let t = block["thinking"]?.string, !t.isEmpty { thinking.append(t) }
             case "text": text += block["text"]?.string ?? ""
             case "tool_use":
                 let input = block["input"] ?? .object([:])
@@ -129,7 +131,7 @@ public actor ClaudeProvider: LLMProvider {
         return ProviderTurnResult(text: text, toolCalls: calls, stop: stop,
                                   usage: TokenUsage(input: (u?["input_tokens"]?.int ?? 0) + read + written,
                                                     output: u?["output_tokens"]?.int ?? 0, cacheRead: read, cacheWrite: written),
-                                  servedModel: json["model"]?.string)
+                                  servedModel: json["model"]?.string, thinking: thinking)
     }
 }
 
@@ -146,6 +148,8 @@ public actor OpenAIProvider: LLMProvider {
     private var instructions = ""
     private var tools: [JSONValue] = []
     private var input: [JSONValue] = []
+    /// Pedir el resumen del razonamiento; si el modelo no razona (o la cuenta no puede verlo) se deja de pedir.
+    private var reasoningSummaries = true
 
     public init(apiKey: String, model: String, maxTokens: Int = 16000, transport: any HTTPTransport = URLSessionTransport(),
                 baseURL: URL = URL(string: "https://api.openai.com")!) {
@@ -220,14 +224,28 @@ public actor OpenAIProvider: LLMProvider {
             "max_output_tokens": .number(Double(maxTokens)),
         ]
         if !tools.isEmpty { body["tools"] = .array(tools) }
-        let json = try await HTTP.postJSON(baseURL.appending(path: "v1/responses"), headers: ["Authorization": "Bearer \(apiKey)"],
+        if reasoningSummaries { body["reasoning"] = ["summary": "auto"] }
+        let json: JSONValue
+        do {
+            json = try await HTTP.postJSON(baseURL.appending(path: "v1/responses"), headers: ["Authorization": "Bearer \(apiKey)"],
                                            body: .object(body), transport: transport)
+        } catch ProviderError.http(let status, let message) where status == 400 && reasoningSummaries
+                    && (message.contains("reasoning") || message.contains("summary")) {
+            reasoningSummaries = false
+            body["reasoning"] = nil
+            json = try await HTTP.postJSON(baseURL.appending(path: "v1/responses"), headers: ["Authorization": "Bearer \(apiKey)"],
+                                           body: .object(body), transport: transport)
+        }
         guard let output = json["output"]?.array else { throw ProviderError.decoding("sin output") }
         input += output
 
-        var text = "", calls: [ToolCall] = [], refusal: String?
+        var text = "", calls: [ToolCall] = [], refusal: String?, thinking: [String] = []
         for item in output {
             switch item["type"]?.string {
+            case "reasoning":
+                for part in item["summary"]?.array ?? [] {
+                    if let t = part["text"]?.string, !t.isEmpty { thinking.append(t) }
+                }
             case "message":
                 for part in item["content"]?.array ?? [] {
                     if part["type"]?.string == "output_text" { text += part["text"]?.string ?? "" }
@@ -249,7 +267,7 @@ public actor OpenAIProvider: LLMProvider {
         return ProviderTurnResult(text: text, toolCalls: calls, stop: stop,
                                   usage: TokenUsage(input: u?["input_tokens"]?.int ?? 0, output: u?["output_tokens"]?.int ?? 0,
                                                     cacheRead: u?["input_tokens_details"]?["cached_tokens"]?.int ?? 0),
-                                  servedModel: json["model"]?.string)
+                                  servedModel: json["model"]?.string, thinking: thinking)
     }
 }
 
@@ -267,6 +285,8 @@ public actor GeminiProvider: LLMProvider {
     private var system = ""
     private var tools: [JSONValue] = []
     private var contents: [JSONValue] = []
+    /// Pedir los pensamientos resumidos; si el modelo no piensa, se deja de pedir.
+    private var includeThoughts = true
     /// Ids sintéticos para llamadas sin `id` → si el original no tenía id, no se envía.
     private var syntheticIDs = Set<String>()
 
@@ -344,11 +364,20 @@ public actor GeminiProvider: LLMProvider {
         var body: [String: JSONValue] = [
             "contents": .array(contents),
             "systemInstruction": ["parts": [["text": .string(system)]]],
-            "generationConfig": ["maxOutputTokens": .number(Double(maxTokens))],
+            "generationConfig": includeThoughts
+                ? ["maxOutputTokens": .number(Double(maxTokens)), "thinkingConfig": ["includeThoughts": true]]
+                : ["maxOutputTokens": .number(Double(maxTokens))],
         ]
         if !tools.isEmpty { body["tools"] = .array(tools) }
-        let json = try await HTTP.postJSON(baseURL.appending(path: "v1beta/models/\(model):generateContent"),
-                                           headers: ["x-goog-api-key": apiKey], body: .object(body), transport: transport)
+        let url = baseURL.appending(path: "v1beta/models/\(model):generateContent")
+        let json: JSONValue
+        do {
+            json = try await HTTP.postJSON(url, headers: ["x-goog-api-key": apiKey], body: .object(body), transport: transport)
+        } catch ProviderError.http(let status, let message) where status == 400 && includeThoughts && message.lowercased().contains("think") {
+            includeThoughts = false
+            body["generationConfig"] = ["maxOutputTokens": .number(Double(maxTokens))]
+            json = try await HTTP.postJSON(url, headers: ["x-goog-api-key": apiKey], body: .object(body), transport: transport)
+        }
         let u = json["usageMetadata"]
         let usage = TokenUsage(input: u?["promptTokenCount"]?.int ?? 0,
                                output: (u?["candidatesTokenCount"]?.int ?? 0) + (u?["thoughtsTokenCount"]?.int ?? 0),
@@ -360,9 +389,12 @@ public actor GeminiProvider: LLMProvider {
         let content = candidate["content"] ?? ["role": "model", "parts": []]
         if !(content["parts"]?.array ?? []).isEmpty { contents.append(content) }
 
-        var text = "", calls: [ToolCall] = []
+        var text = "", calls: [ToolCall] = [], thinking: [String] = []
         for part in content["parts"]?.array ?? [] {
-            if part["thought"]?.bool == true { continue }
+            if part["thought"]?.bool == true {
+                if let t = part["text"]?.string, !t.isEmpty { thinking.append(t) }
+                continue
+            }
             if let t = part["text"]?.string { text += t }
             if let fc = part["functionCall"] {
                 var callID = fc["id"]?.string
@@ -381,6 +413,7 @@ public actor GeminiProvider: LLMProvider {
         case "SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "IMAGE_SAFETY": .refusal(finish)
         default: calls.isEmpty ? .other(finish) : .toolUse
         }
-        return ProviderTurnResult(text: text, toolCalls: calls, stop: stop, usage: usage, servedModel: json["modelVersion"]?.string ?? model)
+        return ProviderTurnResult(text: text, toolCalls: calls, stop: stop, usage: usage, servedModel: json["modelVersion"]?.string ?? model,
+                                  thinking: thinking)
     }
 }

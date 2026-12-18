@@ -26,6 +26,9 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
     }
 
     private var configuration: ARWorldTrackingConfiguration?
+    /// Exposición bloqueada, para el EXIF de cada foto (antes las fotos guiadas no lo llevaban y no se podía saber,
+    /// mirando un escaneo, si se hizo con poca luz).
+    private var lockedExif: (iso: Float, exposure: Double, aperture: Float)?
     private var lastFrameTime: TimeInterval = 0
     private var lastPreviewTime: TimeInterval = 0
     private var previewBusy = false
@@ -90,7 +93,10 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         onFrame?(GuidedFrame(
             time: frame.timestamp, position: transform.position, forward: transform.forward, transform: transform,
             trackingNormal: normal, trackingProblem: problem,
-            lowLight: (frame.lightEstimate?.ambientIntensity ?? 1000) < 250,
+            // El ISO del sensor delata la poca luz mejor que la estimación de ARKit: por encima de ~1600 la foto
+            // sale con ruido (en un escaneo real del usuario, ISO 3024 frente a 160 con buena luz).
+            lowLight: (frame.lightEstimate?.ambientIntensity ?? 1000) < 250 || (captureDevice?.iso ?? 0) > Self.lowLightISO,
+            iso: captureDevice?.iso,
             project: { p, size in
                 let world = SIMD3<Float>(Float(p.x), Float(p.y), Float(p.z))
                 guard (view * SIMD4(world, 1)).z < 0 else { return nil }
@@ -128,15 +134,41 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         return try? await LiveObjectMask.detect(in: buffer, orientation: .right, focus: focus)
     }
 
+    static let lowLightISO: Float = 1600
+
+    private var captureDevice: AVCaptureDevice? { ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera }
+
+    /// Últimos marcadores vistos (centros normalizados en la imagen vertical) y su fotograma, para colocar la hoja.
+    private var lastSheet: (time: TimeInterval, frame: ARFrame, centers: [Int: CGPoint])?
+
     func detectSheet() async -> Set<Int> {
-        guard let buffer = session.currentFrame?.capturedImage else { return [] }
-        let box = PixelBufferBox(buffer), context = context
+        guard let frame = session.currentFrame else { return [] }
+        let box = PixelBufferBox(frame.capturedImage), context = context
         // A 1600 px un marcador de 22 mm a 35 cm tiene ~4 px por módulo: lo bastante para leer el QR.
         guard let image = await Task.detached(priority: .utility, operation: {
             Self.upright(box.buffer, maxSide: 1600, context: context)
         }).value else { return [] }
         let sightings = (try? await MarkerDetector.detect(in: image)) ?? []
+        let w = Double(image.width), h = Double(image.height)
+        var centers: [Int: CGPoint] = [:]
+        for s in sightings { centers[s.id] = CGPoint(x: s.center[0] / w, y: s.center[1] / h) }
+        lastSheet = (frame.timestamp, frame, centers)
         return Set(sightings.map(\.id))
+    }
+
+    func locateSheet() async -> SheetPlacement? {
+        if lastSheet.map({ (session.currentFrame?.timestamp ?? 0) - $0.time > 1.5 }) ?? true { _ = await detectSheet() }
+        guard let sheet = lastSheet, sheet.centers.count >= 2 else { return nil }
+        // Rayo desde cada marcador contra la mesa (los códigos dan a ARKit textura de sobra para estimar el plano).
+        var world: [Int: SIMD3<Double>] = [:]
+        for (id, c) in sheet.centers {
+            let query = sheet.frame.raycastQuery(from: CGPoint(x: c.y, y: 1 - c.x), allowing: .estimatedPlane, alignment: .horizontal)
+            if let hit = session.raycast(query).first {
+                let t = hit.worldTransform.columns.3
+                world[id] = SIMD3(Double(t.x), Double(t.y), Double(t.z))
+            }
+        }
+        return CalibrationSheet.place(markers: world)
     }
 
     func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate? {
@@ -197,6 +229,7 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
             return nil
         }
         let gains = device.deviceWhiteBalanceGains
+        lockedExif = (iso: device.iso, exposure: device.exposureDuration.seconds, aperture: device.lensAperture)
         return LockedCameraParameters(deviceModel: UIDevice.current.model, deviceType: device.deviceType.rawValue,
                                       lensPosition: device.lensPosition,
                                       exposureDurationSeconds: device.exposureDuration.seconds, iso: device.iso,
@@ -233,7 +266,8 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
             }
         }
         let context = context, model = UIDevice.current.model
-        let encoded = try await Task.detached(priority: .userInitiated) { try Self.encode(raw, model: model, context: context) }.value
+        let exif = lockedExif
+        let encoded = try await Task.detached(priority: .userInitiated) { try Self.encode(raw, model: model, exif: exif, context: context) }.value
         photoSize = encoded.uprightSize
         return GuidedShot(photo: CapturedPhoto(fileData: encoded.data, fileExtension: "heic", preview: nil, previewImage: encoded.preview,
                                                depth: nil, uprightSize: encoded.uprightSize, intrinsics: encoded.intrinsics),
@@ -256,7 +290,8 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
     }
 
     /// HEIC ya en vertical, con la focal equivalente en el EXIF (RealityKit la usa como punto de partida).
-    private nonisolated static func encode(_ raw: RawShot, model: String, context: CIContext) throws -> Encoded {
+    private nonisolated static func encode(_ raw: RawShot, model: String, exif lock: (iso: Float, exposure: Double, aperture: Float)?,
+                                           context: CIContext) throws -> Encoded {
         let buffer = raw.buffer.buffer
         let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
         let k = raw.intrinsics
@@ -265,8 +300,14 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         let uprightSize = PixelSize(width: h, height: w)
         let intrinsics = CameraIntrinsics(fx: fy, fy: fx, cx: Double(h) - cy, cy: cx, referenceSize: uprightSize)
         let focal35 = Int((fx * 43.27 / Double(w * w + h * h).squareRoot()).rounded())
+        var exif: [CFString: Any] = [kCGImagePropertyExifFocalLenIn35mmFilm: focal35]
+        if let lock {
+            exif[kCGImagePropertyExifISOSpeedRatings] = [Int(lock.iso.rounded())]
+            exif[kCGImagePropertyExifExposureTime] = lock.exposure
+            exif[kCGImagePropertyExifFNumber] = Double(lock.aperture)
+        }
         let image = CIImage(cvPixelBuffer: buffer).oriented(.right).settingProperties([
-            kCGImagePropertyExifDictionary: [kCGImagePropertyExifFocalLenIn35mmFilm: focal35],
+            kCGImagePropertyExifDictionary: exif,
             kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "Apple", kCGImagePropertyTIFFModel: model + " · ARKit"],
         ])
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),

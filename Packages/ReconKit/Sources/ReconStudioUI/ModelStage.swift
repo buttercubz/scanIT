@@ -36,6 +36,12 @@ struct ModelStage: View {
     @AppStorage("layerARKit") private var showARKit = false
     @AppStorage("layerCrop") private var showCrop = false
     @AppStorage("layerDome") private var showDome = false
+    @AppStorage("layerBed") private var showBed = true
+    @AppStorage("layerBox") private var showBox = false
+    /// Rejilla de la cama y caja de la pieza, en el mismo sistema que el STL.
+    @ViewState private var guides: BedGuides?
+    @ViewState private var preset: OrbitARView.Preset?
+    @ViewState private var presetToken = 0
 
     @ViewState private var loaded: LoadedModel?
     @ViewState private var render: MeshEntityBuilder.RenderMesh?
@@ -68,8 +74,9 @@ struct ModelStage: View {
 
     struct OverlayKey: Hashable {
         var layers: LayersKey
-        var cameras, arkit, crop, dome: Bool
+        var cameras, arkit, crop, dome, bed, box: Bool
         var loaded: Bool
+        var guides: Bool
     }
 
     var meshKey: MeshKey { MeshKey(session: item.id, stamp: item.meshStamp) }
@@ -93,7 +100,7 @@ struct ModelStage: View {
             } else if let loaded {
                 ModelViewer(model: loaded, entity: shownEntity, markers: model.pickedPoints, overlay: overlay?.entity,
                             reframeToken: reframe, frame: showingIsolated ? isolatedFrame : nil,
-                            pickRays: showingIsolated ? isolatedRays : nil) { p in
+                            pickRays: showingIsolated ? isolatedRays : nil, preset: preset, presetToken: presetToken) { p in
                     guard let p else { return }
                     model.pickedPoints = model.pickedPoints.count >= 2 ? [p] : model.pickedPoints + [p]
                 }
@@ -121,7 +128,11 @@ struct ModelStage: View {
         }
         .task(id: meshKey) { await loadMesh() }
         .task(id: layersKey) { await loadLayers() }
-        .task(id: OverlayKey(layers: layersKey, cameras: showCameras, arkit: showARKit, crop: showCrop, dome: showDome, loaded: layers != nil)) {
+        .overlay(alignment: .topTrailing) {
+            if loaded != nil, !model.selectedIsReconstructing { viewPresets.padding(14) }
+        }
+        .task(id: OverlayKey(layers: layersKey, cameras: showCameras, arkit: showARKit, crop: showCrop, dome: showDome, bed: showBed,
+                             box: showBox, loaded: layers != nil, guides: guides != nil)) {
             buildOverlay()
         }
         .task(id: surface == .coverage ? meshKey : nil) { await loadCoverage() }
@@ -157,6 +168,11 @@ struct ModelStage: View {
                                 help: "El volumen de la pieza que midió el iPhone: lo de fuera se recorta")
                     layerToggle("Cúpula", "circle.hexagongrid", $showDome, enabled: layers.map { !$0.dome.isEmpty } == true,
                                 help: "Los puntos de la captura guiada: verdes hechos, rojos pendientes")
+                    layerToggle("Cama (10 mm)", "squareshape.split.3x3", $showBed, enabled: guides != nil,
+                                help: "La rejilla de la impresora bajo la pieza, cada 10 mm: así se apoyará en el STL")
+                    layerToggle("Caja y medidas", "cube", $showBox, enabled: guides != nil,
+                                help: guides.map { String(format: "La caja que envuelve la pieza: %.1f × %.1f × %.1f mm", $0.sizeMillimeters.x, $0.sizeMillimeters.y, $0.sizeMillimeters.z) }
+                                    ?? "La caja que envuelve la pieza")
                 }
                 .padding(10)
                 .glassEffect(.regular, in: .rect(cornerRadius: 14))
@@ -203,6 +219,7 @@ struct ModelStage: View {
         isolatedEntity = nil
         isolatedFrame = nil
         isolatedRays = nil
+        guides = nil
         if data.crop?.enabled == true,
            let (mesh, rays) = await Task.detached(priority: .userInitiated, operation: {
                ViewerLayers.croppedMesh(folder: folder).map { ($0, RayMesh(mesh: $0)) }
@@ -212,6 +229,22 @@ struct ModelStage: View {
             isolatedFrame = SIMD4((b.min + b.max) / 2, max(1e-4, simd_length(b.max - b.min) / 2))
             isolatedRays = rays
             isolatedEntity = ModelEntityBox(entity: entity)
+        }
+        guides = await Task.detached(priority: .utility) { ViewerLayers.bedGuides(folder: folder) }.value
+    }
+
+    /// Vistas rápidas, como en un programa de CAD.
+    private var viewPresets: some View {
+        GlassEffectContainer(spacing: 4) {
+            HStack(spacing: 4) {
+                ForEach(OrbitARView.Preset.allCases, id: \.self) { p in
+                    Button { preset = p; presetToken += 1 } label: {
+                        Text(p.title).font(.caption.weight(.medium)).frame(minWidth: 34)
+                    }
+                    .buttonStyle(.glass)
+                    .help("Vista \(p.title.lowercased())")
+                }
+            }
         }
     }
 
@@ -240,6 +273,10 @@ struct ModelStage: View {
         if showDome {
             LayerEntities.points(layers.dome.filter(\.captured).map(\.position), radius: size * 0.03, color: .systemGreen).forEach { root.addChild($0) }
             LayerEntities.points(layers.dome.filter { !$0.captured }.map(\.position), radius: size * 0.03, color: .systemRed).forEach { root.addChild($0) }
+        }
+        if let guides {
+            if showBed, let grid = LayerEntities.flat(guides.grid, color: NSColor.secondaryLabelColor.withAlphaComponent(0.45)) { root.addChild(grid) }
+            if showBox, let box = LayerEntities.flat(guides.box, color: .controlAccentColor) { root.addChild(box) }
         }
         overlay = root.children.isEmpty ? nil : EntityBox(entity: root)
     }
@@ -363,6 +400,18 @@ struct CoverageLegend: View {
 @MainActor
 enum LayerEntities {
     /// Pirámides de visión de las cámaras (abiertas, por las dos caras).
+    /// Malla de un color, sin luz (guías del visor).
+    static func flat(_ mesh: TriangleMesh, color: NSColor) -> ModelEntity? {
+        guard !mesh.indices.isEmpty else { return nil }
+        var d = MeshDescriptor(name: "guide")
+        d.positions = MeshBuffers.Positions(mesh.positions)
+        d.primitives = .triangles(mesh.indices)
+        guard let resource = try? MeshResource.generate(from: [d]) else { return nil }
+        var material = UnlitMaterial(color: color)
+        if color.alphaComponent < 1 { material.blending = .transparent(opacity: .init(floatLiteral: Float(color.alphaComponent))) }
+        return ModelEntity(mesh: resource, materials: [material])
+    }
+
     static func cameras(_ cameras: [ViewerLayerData.Camera], size: Float) -> [Entity] {
         var out: [Entity] = []
         for (excluded, color) in [(false, NSColor.systemTeal), (true, NSColor.systemGray)] {

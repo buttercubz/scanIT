@@ -165,6 +165,27 @@ enum MeshEntityBuilder {
 /// pellizco para acercar, clic para elegir un punto. Con el teclado: flechas para girar (⌥ + flechas desplaza), + y −
 /// para acercar y alejar.
 final class OrbitARView: ARView {
+    /// Vistas rápidas (alrededor de la vertical del modelo).
+    enum Preset: CaseIterable {
+        case front, right, top, iso
+        var title: String {
+            switch self {
+            case .front: "Frente"
+            case .right: "Lado"
+            case .top: "Arriba"
+            case .iso: "Iso"
+            }
+        }
+        var angles: (yaw: Float, pitch: Float) {
+            switch self {
+            case .front: (0, 0.08)
+            case .right: (.pi / 2, 0.08)
+            case .top: (0, 1.5)
+            case .iso: (.pi / 5, 0.35)
+            }
+        }
+    }
+
     var onPick: ((SIMD3<Float>?) -> Void)?
     var rays: RayMesh?
 
@@ -225,6 +246,13 @@ final class OrbitARView: ARView {
         overlayEntity?.removeFromParent()
         overlayEntity = entity
         if let entity { rig.addChild(entity) }
+    }
+
+    func show(_ preset: Preset) {
+        (yaw, pitch) = preset.angles
+        target = framedCenter
+        distance = modelRadius * 3
+        updateCamera()
     }
 
     /// Vuelve a encuadrar la pieza.
@@ -352,12 +380,15 @@ struct ModelViewer: NSViewRepresentable {
     /// Malla contra la que se eligen los puntos si no es la entera: la que se ve (pieza aislada). Si no, un clic en el
     /// hueco donde estaba la mesa marcaba un punto en la mesa invisible.
     var pickRays: RayMesh? = nil
+    var preset: OrbitARView.Preset? = nil
+    var presetToken = 0
     var onPick: (SIMD3<Float>?) -> Void
 
     final class Coordinator {
         var shownEntity: ObjectIdentifier?
         var shownOverlay: ObjectIdentifier?
         var reframeToken = 0
+        var presetToken = 0
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -380,6 +411,10 @@ struct ModelViewer: NSViewRepresentable {
         if reframeToken != context.coordinator.reframeToken {
             context.coordinator.reframeToken = reframeToken
             view.reframe()
+        }
+        if presetToken != context.coordinator.presetToken {
+            context.coordinator.presetToken = presetToken
+            if let preset { view.show(preset) }
         }
         view.setMarkers(markers, radius: model?.radius ?? 0.05)
     }

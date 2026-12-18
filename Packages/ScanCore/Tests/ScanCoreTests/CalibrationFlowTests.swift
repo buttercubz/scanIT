@@ -1,4 +1,5 @@
 import Foundation
+import simd
 import Testing
 @testable import ScanCore
 
@@ -69,4 +70,25 @@ struct CalibrationFlowTests {
         m.calibration?.factor = 1.012
         #expect(ScalePrecision.estimate(m)?.sourcesDisagree == false)
     }
+
+    /// Antes de empezar, el iPhone coloca la hoja con los marcadores que ve: su centro es donde está la pieza.
+    @Test func placesTheSheetFromAFewMarkers() throws {
+        let theta = 0.7, center = SIMD3<Double>(0.12, -0.31, -0.42)
+        func world(_ m: CalibrationSheet.Marker) -> SIMD3<Double> {
+            let v = m.center / 1000
+            return center + SIMD3(v.x * cos(theta) + v.y * sin(theta), 0, v.x * sin(theta) - v.y * cos(theta))
+        }
+        var seen: [Int: SIMD3<Double>] = [:]
+        for m in CalibrationSheet.markers where [0, 3, 5].contains(m.id) { seen[m.id] = world(m) + SIMD3(0.001, 0.0005, -0.001) }
+        let placement = try #require(CalibrationSheet.place(markers: seen))
+        #expect(simd_distance(placement.center, center) < 0.003)
+        #expect(abs(placement.tableHeight - center.y) < 0.002)
+        #expect(abs(placement.rotation - theta) < 0.02)
+        // Un solo marcador no basta; marcadores que no cuadran se rechazan.
+        #expect(CalibrationSheet.place(markers: [0: world(CalibrationSheet.markers[0])]) == nil)
+        var wrong = seen
+        wrong[3] = (wrong[3] ?? .zero) + SIMD3(0.2, 0, 0)
+        #expect(CalibrationSheet.place(markers: wrong) == nil)
+    }
 }
+

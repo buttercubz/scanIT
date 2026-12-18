@@ -27,6 +27,30 @@ public struct DimensionMatchProposal: Codable, Sendable, Equatable, Identifiable
     public var explanation: String
 }
 
+/// Algo que el asistente propone CAMBIAR en la sesión. No se aplica solo: la app lo enseña con un botón «Aplicar».
+public struct ProposedAction: Codable, Sendable, Equatable, Identifiable {
+    public enum Kind: String, Codable, Sendable, CaseIterable {
+        /// Recalcular la escala por la hoja con las medidas A–B/C–D guardadas.
+        case recalculateScaleWithSheet = "recalculate_scale_with_sheet"
+        /// Usar otra fuente de escala (`value`: markers, lidar, caliper, arkit).
+        case preferScaleSource = "prefer_scale_source"
+        /// Aislar la pieza del entorno (`value`: true/false).
+        case setCrop = "set_crop"
+        /// Apoyarla como estaba sobre la hoja (`value`: true/false).
+        case setAlignToSheet = "set_align_to_sheet"
+        /// Excluir fotos (`value`: índices separados por comas) y volver a procesar.
+        case excludePhotos = "exclude_photos"
+        /// Volver a procesar con otro detalle (`value`: reduced, medium, full, raw).
+        case reprocess
+    }
+
+    public var id: String { kind.rawValue + ":" + value }
+    public var kind: Kind
+    public var title: String
+    public var reason: String
+    public var value: String
+}
+
 /// `exports/assistant_report.json`
 public struct AssistantReport: Codable, Sendable {
     public var provider: ProviderID
@@ -40,6 +64,8 @@ public struct AssistantReport: Codable, Sendable {
     public var costUSD: Double?
     public var photosSent: [Int]
     public var imagesSent: Int
+    /// Cambios propuestos (informes anteriores no los traen).
+    public var actions: [ProposedAction]?
 }
 
 /// Herramientas que el asistente puede llamar. Todas de solo lectura sobre la sesión: no editan la malla ni `session.json`.
@@ -61,6 +87,7 @@ public final class AssistantToolbox: @unchecked Sendable {
     private let lock = NSLock()
     private(set) var findings: (summary: String, items: [AssistantFinding], plan: [RecaptureStep])?
     private(set) var proposals: [DimensionMatchProposal] = []
+    private(set) var actions: [ProposedAction] = []
     private(set) var photosSent: [Int] = []
     private(set) var imagesSent = 0
 
@@ -71,6 +98,7 @@ public final class AssistantToolbox: @unchecked Sendable {
 
     public var reportedFindings: (summary: String, items: [AssistantFinding], plan: [RecaptureStep])? { lock.withLock { findings } }
     public var dimensionProposals: [DimensionMatchProposal] { lock.withLock { proposals } }
+    public var proposedActions: [ProposedAction] { lock.withLock { actions } }
     public var sentPhotos: [Int] { lock.withLock { photosSent } }
     public var sentImages: Int { lock.withLock { imagesSent } }
 
@@ -84,6 +112,9 @@ public final class AssistantToolbox: @unchecked Sendable {
         return [
             ToolSpec(name: "get_diagnostics",
                      description: "Devuelve el informe de diagnóstico completo en JSON (mm, sistema de impresión con Z arriba): captura, reconstrucción, escala, malla (huecos H*, componentes K*), rasgos (planos P*, cilindros C*), cobertura (zonas Z*), cotas conocidas (D*) y problemas detectados por reglas (I*).",
+                     inputSchema: empty),
+            ToolSpec(name: "get_session_context",
+                     description: "Resumen de todo lo que sabe la app de esta sesión: cómo se capturó (modo, pasadas, resolución, ISO y exposición, fotos excluidas y por qué, máscaras, LiDAR), la escala (cada fuente con su incertidumbre y cuánto difieren), el proceso automático (pasos, tiempos, avisos), el recorte y el STL. Ya va en el primer mensaje; úsala si algo cambió.",
                      inputSchema: empty),
             ToolSpec(name: "render_view",
                      description: "Renderiza la pieza desde una vista. Modos: texture (color real), shaded (forma), coverage (rojo = ninguna cámara, naranja = 1–2, verde = 3+), features (planos en azul, cilindros en violeta, con IDs).",
@@ -109,6 +140,11 @@ public final class AssistantToolbox: @unchecked Sendable {
                                    "properties": ["dimension_id": ["type": "string"],
                                                   "feature_ids": ["type": "array", "items": ["type": "string"]],
                                                   "explanation": ["type": "string"]]]),
+            ToolSpec(name: "propose_action",
+                     description: "Propone un cambio que la app puede aplicar con un clic (el usuario decide). kind y value: recalculate_scale_with_sheet (value \"\"), prefer_scale_source (value markers | lidar | caliper | arkit), set_crop (value true | false), set_align_to_sheet (value true | false), exclude_photos (value índices separados por comas, p. ej. \"28,32,33\"), reprocess (value reduced | medium | full | raw). title: frase corta de lo que hará; reason: por qué, citando IDs o datos.",
+                     inputSchema: ["type": "object", "additionalProperties": false, "required": ["kind", "title", "reason", "value"],
+                                   "properties": ["kind": ["type": "string", "enum": .array(ProposedAction.Kind.allCases.map { .string($0.rawValue) })],
+                                                  "title": ["type": "string"], "reason": ["type": "string"], "value": ["type": "string"]]]),
             ToolSpec(name: "report_findings",
                      description: "Entrega el informe final: resumen, hallazgos priorizados (cada uno con evidencia citando IDs y una recomendación concreta) y plan de recaptura. Llámala una sola vez, al final.",
                      inputSchema: [
@@ -209,6 +245,33 @@ public final class AssistantToolbox: @unchecked Sendable {
             }
             return [.text("Propuesta registrada; el usuario la confirmará en la app.")]
 
+        case "get_session_context":
+            return [.text(Self.sessionBrief(context))]
+
+        case "propose_action":
+            guard let kind = args["kind"]?.string.flatMap(ProposedAction.Kind.init(rawValue:)) else { throw ToolError.badArguments("kind") }
+            let value = (args["value"]?.string ?? "").trimmingCharacters(in: .whitespaces)
+            switch kind {
+            case .preferScaleSource:
+                guard ["markers", "lidar", "caliper", "arkit"].contains(value) else { throw ToolError.badArguments("value: markers | lidar | caliper | arkit") }
+                let manifest = try context.folder.readManifest()
+                guard manifest.availableScales.contains(where: { $0.source.rawValue == value }) else {
+                    throw ToolError.badArguments("esa fuente de escala no está disponible en esta sesión")
+                }
+            case .setCrop, .setAlignToSheet:
+                guard value == "true" || value == "false" else { throw ToolError.badArguments("value: true | false") }
+            case .excludePhotos:
+                let indices = value.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                guard !indices.isEmpty else { throw ToolError.badArguments("value: índices separados por comas") }
+            case .reprocess:
+                guard ["reduced", "medium", "full", "raw"].contains(value) else { throw ToolError.badArguments("value: reduced | medium | full | raw") }
+            case .recalculateScaleWithSheet:
+                break
+            }
+            let action = ProposedAction(kind: kind, title: args["title"]?.string ?? kind.rawValue, reason: args["reason"]?.string ?? "", value: value)
+            lock.withLock { if !actions.contains(action) { actions.append(action) } }
+            return [.text("Propuesta registrada: el usuario la verá con un botón «Aplicar». No digas que ya está hecha.")]
+
         case "report_findings":
             let items: [AssistantFinding] = (args["findings"]?.array ?? []).map {
                 AssistantFinding(severity: $0["severity"]?.string ?? "info", category: $0["category"]?.string ?? "capture",
@@ -291,3 +354,95 @@ public final class AssistantToolbox: @unchecked Sendable {
         return data as Data
     }
 }
+
+// MARK: - Contexto de la sesión
+
+extension AssistantToolbox {
+    /// Todo lo que la app sabe de la sesión, en texto compacto: va en el primer mensaje para que el modelo no tenga que
+    /// adivinar cómo se capturó, de dónde sale la escala ni qué hizo el proceso automático.
+    public static func sessionBrief(_ context: Diagnostics.Context) -> String {
+        let folder = context.folder
+        guard let m = try? folder.readManifest() else { return "No se pudo leer session.json." }
+        var lines: [String] = []
+        func pct(_ r: Double) -> String { ScalePrecision.percent(r) }
+
+        lines.append("## Captura")
+        if let g = m.guided {
+            let flipped = g.passes.filter(\.flipped).count
+            var t = "- Modo guiado (ARKit): \(g.passes.count) pasada(s)"
+            if g.passes.count > 1 { t += flipped > 0 ? ", \(flipped) con la pieza volteada" : ", sin voltear (una interrupción abrió otra pasada)" }
+            lines.append(t)
+            for p in g.passes {
+                lines.append(String(format: "  - Pasada %d%@: %d de %d puntos de la cúpula; pieza estimada Ø %.0f mm × %.0f mm%@",
+                                    p.id, p.flipped ? " (volteada)" : "", p.capturedTargets.count, p.targetsTotal,
+                                    p.radius * 2000, p.height * 1000,
+                                    p.tableHeight == nil ? "; el iPhone NO midió la mesa" : ""))
+            }
+        } else {
+            lines.append("- Modo manual (foto a foto, \(m.captureMode.rawValue))")
+        }
+        let active = m.activeShots.count, excluded = m.shots.filter(\.excluded)
+        lines.append("- Fotos: \(m.shots.count) (\(active) activas, \(excluded.count) excluidas)")
+        let reasons = Dictionary(grouping: excluded, by: { ($0.exclusionReason ?? "sin motivo").components(separatedBy: " (").first ?? "" })
+        for (reason, shots) in reasons.sorted(by: { $0.value.count > $1.value.count }) {
+            lines.append("  - \(shots.count) × \(reason): \(shots.map { String($0.index) }.joined(separator: ", "))")
+        }
+        if let size = m.shots.first?.imageSize {
+            lines.append(String(format: "- Resolución: %d × %d (%.0f MP)", size.width, size.height, Double(size.width * size.height) / 1e6))
+        }
+        lines.append("- Máscaras de Vision: \(m.shots.filter { $0.maskFile != nil }.count) · profundidad LiDAR: \(m.shots.filter { $0.depthFile != nil }.count)")
+        if let c = m.camera {
+            let iso = Int(c.iso.rounded())
+            lines.append(String(format: "- Exposición bloqueada: ISO %d, 1/%.0f s%@", iso, 1 / max(c.exposureDurationSeconds, 1e-4),
+                                iso > 1600 ? " → MUY POCA LUZ (ruido: peor textura y peor aislamiento de la pieza)" : iso > 800 ? " → luz justa" : ""))
+        }
+        lines.append("- Captura terminada en el iPhone: \(m.captureFinishedAt == nil ? "no" : "sí")")
+
+        lines.append("\n## Escala (mm = modelo × 1000 × factor)")
+        let eff = m.effectiveScale
+        if let precision = ScalePrecision.estimate(m) {
+            let longest = context.report.mesh.boundsMax.simd - context.report.mesh.boundsMin.simd
+            lines.append("- Vigente: \(eff.source.rawValue) ×\(String(format: "%.5f", eff.factor)) · precisión \(precision.describe(longestSide: max(longest.x, longest.y, longest.z))) · \(precision.basis)")
+        } else {
+            lines.append("- Sin escala métrica (las medidas no son milímetros reales)")
+        }
+        for other in m.availableScales where other.source != eff.source {
+            let d = m.scaleDifference(other.source, eff.source) ?? 0
+            let expected = ScalePrecision.expectedDifference(other.source, eff.source, in: m) ?? 0.02
+            lines.append("- \(other.source.rawValue): ×\(String(format: "%.5f", other.factor)) · difiere \(pct(d)) (esperable hasta \(pct(expected)))\(d > expected ? " → NO CUADRA" : "")")
+        }
+        if let e = m.markerScale {
+            let measured = e.sheet.isMeasured ? String(format: "medida con calibre A–B %.2f / C–D %.2f mm", e.sheet.measuredHorizontalMillimeters ?? 0, e.sheet.measuredVerticalMillimeters ?? 0) : "SIN medir (se asume impresión al 100 %)"
+            lines.append(String(format: "- Hoja: %d marcadores en %d fotos · residuo %.2f mm RMS (máx %.2f) · deformación H/V %@ · %@",
+                                e.markersUsed, e.shotsUsed, e.residualRMSMillimeters, e.residualMaxMillimeters,
+                                e.anisotropy.map { pct($0) } ?? "—", measured))
+        }
+        if let a = m.arkitScale {
+            lines.append(String(format: "- ARKit: %d tomas · dispersión %@ · residuo de trayectoria %.1f mm", a.shotsUsed, pct(a.relativeMAD), a.residualRMSMillimeters))
+        }
+        if let c = m.calibration { lines.append(String(format: "- Calibre: %.2f mm medidos entre dos puntos", c.measuredMillimeters)) }
+
+        if let auto = AutoPipeline.loadReport(folder) {
+            lines.append("\n## Proceso automático (\(auto.succeeded ? "terminado" : "falló: " + (auto.error ?? "")))")
+            lines.append("- Ajustes: \(auto.settings)")
+            for step in auto.steps {
+                lines.append(String(format: "- %@: %@ (%.0f s)%@", step.stage.displayName, step.status, step.seconds, step.detail.map { " · " + $0 } ?? ""))
+            }
+            for w in auto.warnings { lines.append("- Aviso: \(w)") }
+            if let stl = auto.stl {
+                lines.append(String(format: "- STL: %.1f × %.1f × %.1f mm · %d triángulos · recortada: %@ · orientación: %@",
+                                    stl.sizeMillimeters[0], stl.sizeMillimeters[1], stl.sizeMillimeters[2], stl.triangles,
+                                    stl.cropped ? "sí" : "no", stl.orientation))
+            }
+        }
+        if let crop = CropVolume.load(folder) {
+            let cut = crop.planes.isEmpty ? "ninguno (no hay mesa ni hoja: la base no se corta)" : "\(crop.planes.count) plano(s) de apoyo"
+            lines.append("\n## Recorte de la pieza\n- \(crop.enabled ? "Activado" : "Desactivado por el usuario") · corte de la base: \(cut)")
+        }
+        if !m.knownDimensions.isEmpty {
+            lines.append("\n## Cotas que dio el usuario: \(m.knownDimensions.count) (ver check_known_dimensions)")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+

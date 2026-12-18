@@ -141,3 +141,54 @@ public struct ScalePrecision: Sendable, Equatable {
         return String(format: "%.\(d)f", v).replacingOccurrences(of: ".", with: ",") + " mm"
     }
 }
+
+// MARK: - Dónde está la hoja (iPhone, antes de empezar)
+
+/// La hoja sobre la mesa, en el mundo de ARKit: su centro (donde va la pieza) y la altura de la mesa.
+public struct SheetPlacement: Sendable, Equatable {
+    /// Centro de la hoja (m, mundo de ARKit; y = altura de la mesa).
+    public var center: SIMD3<Double>
+    public var tableHeight: Double
+    /// Giro de la hoja alrededor de la vertical (rad).
+    public var rotation: Double
+    /// Error medio de los marcadores frente a la hoja colocada (m).
+    public var residual: Double
+}
+
+extension CalibrationSheet {
+    /// Coloca la hoja a partir de dónde cayeron sus marcadores en el mundo (rayos contra la mesa). Con la hoja tumbada
+    /// (z de la hoja = vertical del mundo) solo hay que averiguar el giro: x de la hoja → (cos θ, 0, sin θ) y
+    /// y de la hoja → (sin θ, 0, −cos θ). Hacen falta dos marcadores; `nil` si no cuadran (rayos que no dieron en la
+    /// mesa, hoja doblada).
+    public static func place(markers world: [Int: SIMD3<Double>], maxResidual: Double = 0.015) -> SheetPlacement? {
+        let pairs = world.compactMap { id, w in markers.first { $0.id == id }.map { (sheet: $0.center / 1000, world: w) } }
+        guard pairs.count >= 2 else { return nil }
+        let sMean = pairs.map(\.sheet).reduce(.zero, +) / Double(pairs.count)
+        let wMean = pairs.map(\.world).reduce(.zero, +) / Double(pairs.count)
+        var a = 0.0, b = 0.0
+        for p in pairs {
+            let d = p.sheet - sMean, w = p.world - wMean
+            a += w.x * d.x - w.z * d.y
+            b += w.x * d.y + w.z * d.x
+        }
+        let theta = atan2(b, a)
+        func toWorld(_ v: SIMD2<Double>) -> SIMD3<Double> {
+            SIMD3(v.x * cos(theta) + v.y * sin(theta), 0, v.x * sin(theta) - v.y * cos(theta))
+        }
+        var center = wMean - toWorld(sMean)
+        let heights = pairs.map(\.world.y).sorted()
+        let table = heights[heights.count / 2]
+        center.y = table
+        let residual = pairs.map { p in
+            let e = (center + toWorld(p.sheet)) - p.world
+            return SIMD2(e.x, e.z).length
+        }.reduce(0, +) / Double(pairs.count)
+        guard residual <= maxResidual else { return nil }
+        return SheetPlacement(center: center, tableHeight: table, rotation: theta, residual: residual)
+    }
+}
+
+private extension SIMD2 where Scalar == Double {
+    var length: Double { (x * x + y * y).squareRoot() }
+}
+

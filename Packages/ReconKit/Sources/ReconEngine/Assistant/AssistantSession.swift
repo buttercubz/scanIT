@@ -6,6 +6,8 @@ import simd
 /// en esta entrega no hay ninguna que modifique la malla).
 public actor AssistantSession {
     public enum Event: Sendable {
+        /// Resumen del razonamiento del modelo (lo que el proveedor deja ver).
+        case thinking(String)
         case text(String)
         case toolCall(name: String, arguments: String)
         case toolResult(name: String, summary: String, images: [Data], isError: Bool)
@@ -31,6 +33,13 @@ public actor AssistantSession {
       de reconstrucción (detalle, sensibilidad de rasgos alta, reducción controlada de resolución).
     - Distingue causas: si todas las cotas se desvían en la misma proporción es la escala; si solo una zona, es cobertura o superficie.
     - Si una cota conocida está "unresolved" y un rasgo encaja claramente (tipo y valor), usa propose_dimension_match.
+    - El primer mensaje trae el contexto completo de la sesión: modo de captura, ISO y exposición, fotos excluidas, cada fuente
+      de escala con su incertidumbre, el proceso automático y el recorte. Úsalo para encontrar la CAUSA (p. ej. ISO alto → ruido;
+      el iPhone no midió la mesa → la hoja o la mesa dentro del STL; ARKit que no cuadra con la hoja → manda la hoja).
+    - Cuando un cambio en la app lo arregle o lo mejore, propónlo con propose_action (recalcular la escala con la hoja,
+      preferir otra fuente, aislar la pieza, apoyarla sobre la hoja, excluir fotos, volver a procesar con otro detalle). El
+      usuario lo aplica con un botón: no digas que ya está hecho. Lo que solo se arregla volviendo a fotografiar va en el plan.
+    - Antes de cada herramienta, explica en una frase qué vas a comprobar y por qué (el usuario ve tus pasos).
     - Pide vistas o fotos solo cuando aporten algo; cada imagen cuesta.
     - Termina llamando a report_findings una sola vez (hallazgos ordenados por importancia) y después escribe un resumen breve
       (máximo 5 líneas) en español para el usuario.
@@ -76,6 +85,7 @@ public actor AssistantSession {
                 introImages += 1
             }
         }
+        intro.append(.text("Contexto de la sesión (lo que sabe la app):\n" + AssistantToolbox.sessionBrief(context)))
         intro.append(.text("Informe de diagnóstico (JSON):\n" + (try AssistantToolbox.compactJSON(context.report))))
         intro.append(.text("Revisa este escaneo para imprimirlo en 3D. Usa las herramientas que necesites y termina con report_findings."
                            + (toolbox.photosAllowed ? "" : " El usuario no permite enviar fotos de la captura.")))
@@ -108,6 +118,7 @@ public actor AssistantSession {
         while true {
             if let served = result.servedModel { servedModel = served }
             account(result.usage, onEvent: onEvent)
+            for t in result.thinking { onEvent(.thinking(t)) }
             if !result.text.isEmpty { onEvent(.text(result.text)) }
 
             if result.toolCalls.isEmpty {
@@ -172,7 +183,7 @@ public actor AssistantSession {
         return AssistantReport(provider: provider.id, model: model, createdAt: Date(), summary: f.summary, findings: f.items,
                                recapturePlan: f.plan, dimensionProposals: toolbox.dimensionProposals, usage: usage,
                                costUSD: Pricing.estimateCostUSD(usage, model: model), photosSent: toolbox.sentPhotos,
-                               imagesSent: toolbox.sentImages + introImages)
+                               imagesSent: toolbox.sentImages + introImages, actions: toolbox.proposedActions)
     }
 
     public static func reportURL(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "assistant_report.json") }

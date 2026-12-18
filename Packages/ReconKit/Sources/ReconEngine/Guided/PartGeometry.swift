@@ -42,10 +42,13 @@ public enum PartGeometry {
     /// de la captura guiada y la alineación (conservando si el usuario lo desactivó).
     public static func currentCrop(folder: SessionFolder, manifest: SessionManifest?, alignment: ARKitAlignmentFile?) -> CropVolume? {
         let saved = CropVolume.load(folder)
-        guard let guided = manifest?.guided, let alignment, var fresh = CropVolume.make(guided: guided, alignments: alignment) else {
+        guard let guided = manifest?.guided, let alignment,
+              var fresh = CropVolume.make(guided: guided, alignments: alignment, sheet: manifest?.markerScale) else {
             return nil
         }
-        if let saved, saved.builtAt >= alignment.estimatedAt { return saved }
+        // Se rehace si cambió algo de lo que depende (alineación, hoja medida después…), no solo por fecha; el
+        // interruptor del usuario se conserva.
+        if let saved, saved.hasSameGeometry(as: fresh) { return saved }
         fresh.enabled = saved?.enabled ?? true
         try? fresh.save(folder)
         return fresh

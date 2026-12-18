@@ -609,6 +609,7 @@ func main() async throws {
         let session = AssistantSession(provider: provider, toolbox: AssistantToolbox(context: context, photosAllowed: photos))
         let printer: @Sendable (AssistantSession.Event) -> Void = { e in
             switch e {
+            case .thinking(let t): say("  💭 " + t.replacingOccurrences(of: "\n", with: "\n     "))
             case .text(let t): say("\n" + t)
             case .toolCall(let name, let args): say("  → \(name) \(args.prefix(120))")
             case .toolResult(let name, let summary, let images, let isError):

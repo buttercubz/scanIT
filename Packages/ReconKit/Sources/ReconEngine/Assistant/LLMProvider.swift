@@ -185,6 +185,8 @@ public struct ProviderTurnResult: Sendable {
     public var usage: TokenUsage
     /// Modelo que respondió (con Claude puede ser el de respaldo tras un rechazo).
     public var servedModel: String?
+    /// Resumen del razonamiento del modelo en este turno (lo que el proveedor deja ver), para mostrarlo al usuario.
+    public var thinking: [String] = []
 }
 
 /// Un proveedor mantiene la conversación en su formato NATIVO y solo añade al final: los tres exigen reenviar intactos

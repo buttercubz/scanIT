@@ -54,6 +54,10 @@ final class GuidedController {
     private(set) var nextTarget: DomeTarget?
     private(set) var trackingProblem: String?
     private(set) var lowLight = false
+    /// ISO del sensor (redondeado a 100), para decir cuánta poca luz hay.
+    private(set) var iso: Int?
+    /// Cuándo se avisó de que no se encuentra la pieza: un segundo «Empezar» poco después sigue igualmente.
+    private var blindStartAskedAt: Date?
     /// La hoja de calibración está a la vista (≥ 2 marcadores) mientras se apunta.
     private(set) var sheetVisible = false
     private var sheetTask: Task<Void, Never>?
@@ -162,18 +166,50 @@ final class GuidedController {
             phase = .aiming
             return
         }
-        let params = await source.lockOptics()
-        if let params { model.setCameraParameters(params) }
         var estimate: ObjectLocator.Estimate?
+        var notes: [String] = []
         if let mask { estimate = await source.locateObject(mask: mask) }
-        if estimate == nil, let frame = overlay.frame {
-            // Sin silueta ni puntos: la pieza a 30 cm delante de la cámara.
-            estimate = ObjectLocator.Estimate(center: frame.position + frame.forward * 0.3, radius: 0.05, height: 0.1, tableHeight: nil)
-            model.say("No veo bien la pieza: centrada a 30 cm. Mejor con buena luz y la pieza destacando del fondo", warning: true)
+        // La hoja de calibración dice dónde está la mesa (y, si no se vio la pieza, dónde está: en su recuadro).
+        // Sin mesa, el Mac no sabe por dónde cortar la base y la hoja acaba dentro del STL.
+        if estimate?.tableHeight == nil, let sheet = await source.locateSheet() {
+            if let e = estimate {
+                let height = max(0.01, e.center.y + e.height / 2 - sheet.tableHeight)
+                estimate = ObjectLocator.Estimate(center: SIMD3(e.center.x, sheet.tableHeight + height / 2, e.center.z),
+                                                  radius: e.radius, height: height, tableHeight: sheet.tableHeight)
+            } else {
+                estimate = ObjectLocator.Estimate(center: SIMD3(sheet.center.x, sheet.tableHeight + 0.05, sheet.center.z),
+                                                  radius: 0.06, height: 0.1, tableHeight: sheet.tableHeight)
+                notes.append("Pieza situada por la hoja (en su recuadro)")
+            }
+        }
+        if estimate == nil {
+            // No se empieza a ciegas: antes se suponía la pieza «a 30 cm» y, sin mesa, el recorte del Mac fallaba.
+            if let asked = blindStartAskedAt, Date().timeIntervalSince(asked) < 30, let frame = overlay.frame {
+                estimate = ObjectLocator.Estimate(center: frame.position + frame.forward * 0.3, radius: 0.05, height: 0.1, tableHeight: nil)
+                notes.append("Pieza supuesta a 30 cm: el recorte del Mac puede fallar")
+            } else {
+                blindStartAskedAt = Date()
+                phase = .aiming
+                model.say("No encuentro la pieza: tócala en la pantalla, acércate o ponle más luz (o ponla sobre la hoja). Para empezar igualmente, pulsa «Empezar» otra vez",
+                          warning: true)
+                return
+            }
         }
         guard let estimate else {
             phase = .aiming
             return
+        }
+        blindStartAskedAt = nil
+        let params = await source.lockOptics()
+        if let params {
+            model.setCameraParameters(params)
+            if params.iso > 1600 {
+                notes.append(String(format: "Muy poca luz (ISO %.0f): textura con ruido; mejor junto a una ventana o con una lámpara, sin flash", params.iso))
+            }
+        }
+        // Pieza pequeña o que no se distingue bien: a 12 MP (lo máximo de ARKit) se pierde detalle.
+        if estimate.radius < 0.03 || notes.contains(where: { $0.hasPrefix("Pieza situada por la hoja") }) {
+            notes.append("Para piezas pequeñas o lisas, el modo manual a 48 MP (Ajustes) saca más detalle")
         }
         objectRadius = estimate.radius
         let dome = CaptureDome.standard(flipped: flipped)
@@ -188,7 +224,8 @@ final class GuidedController {
             tableHeight: estimate.tableHeight, targetsTotal: dome.targets.count))
         impact.prepare()
         phase = .scanning
-        model.say(String(format: "Pieza fijada: unos %.0f × %.0f cm. Rodéala despacio", estimate.radius * 200, estimate.height * 100))
+        let fixed = String(format: "Pieza fijada: unos %.0f × %.0f cm. Rodéala despacio", estimate.radius * 200, estimate.height * 100)
+        model.say(notes.isEmpty ? fixed : notes.joined(separator: ". ") + ". " + fixed, warning: !notes.isEmpty)
     }
 
     func pause() { if phase == .scanning { phase = .paused; source?.follow(nil) } }
@@ -256,6 +293,8 @@ final class GuidedController {
         overlay.frame = frame
         trackingProblem = frame.trackingProblem
         if frame.lowLight != lowLight { lowLight = frame.lowLight }
+        let roundedISO = frame.iso.map { Int(($0 / 100).rounded()) * 100 }
+        if roundedISO != iso { iso = roundedISO }
         guard phase == .scanning, var shutter else {
             if overlay.holdProgress != 0 { overlay.holdProgress = 0 }
             if phase != .scanning, hint != nil { hint = nil; nextTarget = nil }

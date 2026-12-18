@@ -17,12 +17,24 @@ public final class AssistantModel {
         public enum Kind {
             case user(String)
             case assistant(String)
+            /// Resumen del razonamiento del modelo.
+            case thinking(String)
             case tool(name: String, summary: String, images: [NSImage], isError: Bool)
             case notice(String)
         }
 
         public let id = UUID()
         public var kind: Kind
+        /// Paso de herramienta en marcha (se ve con su indicador hasta que llega el resultado).
+        public var running = false
+        /// Argumentos con los que se llamó la herramienta (JSON), para enseñar qué pidió el modelo.
+        public var arguments: String?
+
+        public init(kind: Kind, running: Bool = false, arguments: String? = nil) {
+            self.kind = kind
+            self.running = running
+            self.arguments = arguments
+        }
     }
 
     // MARK: Ajustes (persisten entre sesiones)
@@ -81,6 +93,8 @@ public final class AssistantModel {
         /// Los datos de la sesión cambiaron después de la revisión / del diagnóstico que se ve.
         var reviewStale = false
         var diagnosticsStale = false
+        /// Propuestas del asistente que el usuario ya aplicó.
+        var appliedActions: Set<String> = []
     }
 
     private var states: [URL: FolderState] = [:]
@@ -119,6 +133,19 @@ public final class AssistantModel {
 
     /// Se llama cuando algo guardado en la sesión cambió (p. ej. una cota confirmada) para refrescar la biblioteca.
     public var onSessionChanged: ((SessionFolder) -> Void)?
+    /// La app aplica un cambio propuesto por el asistente.
+    public var onApplyAction: ((ProposedAction, SessionFolder) -> Void)?
+
+    public func isApplied(_ action: ProposedAction) -> Bool { current.appliedActions.contains(action.id) }
+
+    public func apply(_ action: ProposedAction, folder: SessionFolder) {
+        mutate(folder.root) { state in
+            state.appliedActions.insert(action.id)
+            state.chat.append(ChatItem(kind: .notice("Aplicado: \(action.title)")))
+        }
+        onApplyAction?(action, folder)
+        saveTranscript(folder.root)
+    }
 
     public init() {
         refreshKeyState()
@@ -223,6 +250,7 @@ public final class AssistantModel {
         var text: String
         var tool: String?
         var isError: Bool?
+        var arguments: String?
     }
 
     static func transcriptURL(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "assistant_chat.json") }
@@ -233,8 +261,10 @@ public final class AssistantModel {
             switch item.kind {
             case .user(let t): SavedChatItem(role: "user", text: t)
             case .assistant(let t): SavedChatItem(role: "assistant", text: t)
+            case .thinking(let t): SavedChatItem(role: "thinking", text: t)
             case .notice(let t): SavedChatItem(role: "notice", text: t)
-            case .tool(let name, let summary, _, let isError): SavedChatItem(role: "tool", text: summary, tool: name, isError: isError)
+            case .tool(let name, let summary, _, let isError):
+                SavedChatItem(role: "tool", text: summary, tool: name, isError: isError, arguments: item.arguments)
             }
         }
         let folder = SessionFolder(root: key)
@@ -248,7 +278,9 @@ public final class AssistantModel {
             switch item.role {
             case "user": ChatItem(kind: .user(item.text))
             case "assistant": ChatItem(kind: .assistant(item.text))
-            case "tool": ChatItem(kind: .tool(name: item.tool ?? "", summary: item.text, images: [], isError: item.isError ?? false))
+            case "thinking": ChatItem(kind: .thinking(item.text))
+            case "tool": ChatItem(kind: .tool(name: item.tool ?? "", summary: item.text, images: [], isError: item.isError ?? false),
+                                  arguments: item.arguments)
             default: ChatItem(kind: .notice(item.text))
             }
         }
@@ -354,7 +386,11 @@ public final class AssistantModel {
     /// Fin de una revisión o pregunta (también si la sesión ya no está en pantalla): se guarda la conversación.
     private func finish(_ key: URL, token: UUID) {
         guard states[key]?.token == token else { return }
-        mutate(key) { $0.running = false; $0.task = nil }
+        mutate(key) { state in
+            state.running = false
+            state.task = nil
+            for i in state.chat.indices where state.chat[i].running { state.chat[i].running = false }
+        }
         saveTranscript(key)
         trimMemory()
     }
@@ -396,6 +432,7 @@ public final class AssistantModel {
             state.session = nil
             state.toolbox = nil
             state.token = UUID()
+            for i in state.chat.indices where state.chat[i].running { state.chat[i].running = false }
             state.chat.append(ChatItem(kind: .notice("Detenido. Lanza otra revisión para seguir.")))
         }
         saveTranscript(key)
@@ -413,12 +450,24 @@ public final class AssistantModel {
     private func apply(_ event: AssistantSession.Event, to key: URL) {
         mutate(key) { state in
             switch event {
+            case .thinking(let t):
+                state.chat.append(ChatItem(kind: .thinking(t)))
             case .text(let t):
                 state.chat.append(ChatItem(kind: .assistant(t)))
-            case .toolCall:
-                break
+            case .toolCall(let name, let arguments):
+                // El paso se ve en cuanto empieza, con su indicador; el resultado lo completa.
+                state.chat.append(ChatItem(kind: .tool(name: name, summary: "", images: [], isError: false), running: true, arguments: arguments))
             case .toolResult(let name, let summary, let images, let isError):
-                state.chat.append(ChatItem(kind: .tool(name: name, summary: summary, images: images.compactMap { NSImage(data: $0) }, isError: isError)))
+                let result = ChatItem.Kind.tool(name: name, summary: summary, images: images.compactMap { NSImage(data: $0) }, isError: isError)
+                if let i = state.chat.lastIndex(where: { item in
+                    if item.running, case .tool(let n, _, _, _) = item.kind { return n == name }
+                    return false
+                }) {
+                    state.chat[i].kind = result
+                    state.chat[i].running = false
+                } else {
+                    state.chat.append(ChatItem(kind: result))
+                }
             case .usage(let u, let c):
                 state.usage = u
                 state.cost = c

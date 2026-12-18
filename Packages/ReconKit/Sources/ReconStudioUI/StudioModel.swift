@@ -251,6 +251,7 @@ public final class StudioModel {
         serviceName = defaults.string(forKey: "serviceName") ?? "ReconStudio · \(Host.current().localizedName ?? "Mac")"
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         assistant.onSessionChanged = { [weak self] folder in self?.refresh(folder.root) }
+        assistant.onApplyAction = { [weak self] action, folder in self?.applyAssistantAction(action, folder: folder) }
         // Carpetas de trabajo que RealityKit dejó de ejecuciones anteriores cerradas a medias.
         Task.detached(priority: .utility) { ReconRunner.sweepStaleWorkFolders() }
         reload()
@@ -941,9 +942,74 @@ public final class StudioModel {
     // MARK: - Proceso automático
 
     /// Procesa (de las fotos al STL) la sesión indicada o la seleccionada.
+    // MARK: - Biblioteca: búsqueda y orden
+
+    public enum LibrarySort: String, CaseIterable {
+        case newest, oldest, name, status
+        var title: String {
+            switch self {
+            case .newest: "Más recientes"
+            case .oldest: "Más antiguos"
+            case .name: "Nombre"
+            case .status: "Estado (pendientes primero)"
+            }
+        }
+    }
+
+    public var librarySearch = ""
+    public var librarySort = LibrarySort(rawValue: UserDefaults.standard.string(forKey: "librarySort") ?? "") ?? .newest {
+        didSet { UserDefaults.standard.set(librarySort.rawValue, forKey: "librarySort") }
+    }
+
+    /// Escaneos de la barra lateral: filtrados por la búsqueda (nombre) y en el orden elegido.
+    public var visibleSessions: [SessionItem] {
+        let query = librarySearch.trimmingCharacters(in: .whitespaces)
+        let found = query.isEmpty ? sessions : sessions.filter { $0.manifest.name.localizedStandardContains(query) }
+        switch librarySort {
+        case .newest: return found.sorted { $0.manifest.createdAt > $1.manifest.createdAt }
+        case .oldest: return found.sorted { $0.manifest.createdAt < $1.manifest.createdAt }
+        case .name: return found.sorted { $0.manifest.name.localizedStandardCompare($1.manifest.name) == .orderedAscending }
+        case .status: return found.sorted { ($0.hasSTL ? 1 : 0, $1.manifest.createdAt) < ($1.hasSTL ? 1 : 0, $0.manifest.createdAt) }
+        }
+    }
+
     public func process(_ id: URL? = nil) {
         guard let id = id ?? selectedID else { return }
         enqueueAuto(id, announce: true)
+    }
+
+    /// Detalle de reconstrucción pedido para el próximo proceso de una sesión (p. ej. por el asistente).
+    private var detailOverride: [URL: ReconSettings.Detail] = [:]
+
+    /// Aplica un cambio que propuso el asistente (el usuario pulsó «Aplicar»).
+    func applyAssistantAction(_ action: ProposedAction, folder: SessionFolder) {
+        if selectedID != folder.root { select(folder.root) }
+        guard selectedID == folder.root else { return }
+        log.append(LogLine(kind: .info, text: "Asistente → «\(action.title)»"))
+        switch action.kind {
+        case .recalculateScaleWithSheet:
+            Task { await estimateMarkerScale(for: folder) }
+        case .preferScaleSource:
+            if let source = ScaleSource(rawValue: action.value) { setPreferredScale(source) }
+        case .setCrop:
+            setCropEnabled(action.value == "true")
+        case .setAlignToSheet:
+            setAlignToSheet(action.value == "true")
+        case .excludePhotos:
+            let indices = Set(action.value.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) })
+            let changed = mutateSelected(invalidating: true) { m in
+                for i in m.shots.indices where indices.contains(m.shots[i].index) {
+                    m.shots[i].excluded = true
+                    m.shots[i].exclusionReason = Curation.manualExclusionReason
+                }
+            }
+            if changed {
+                say("\(indices.count) foto(s) excluidas: vuelve a procesar para que cuenten", actionTitle: nil, action: nil)
+            }
+        case .reprocess:
+            if let detail = ReconSettings.Detail(rawValue: action.value) { detailOverride[folder.root] = detail }
+            process(folder.root)
+        }
     }
 
     private func enqueueAuto(_ id: URL, announce: Bool) {
@@ -975,6 +1041,7 @@ public final class StudioModel {
         guard let item = sessions.first(where: { $0.id == id }) else { startNextAuto(); return }
         var options = AutoPipeline.Options()
         if sheetInfo.isMeasured { options.sheet = sheetInfo }
+        options.detail = detailOverride.removeValue(forKey: id)
         let run = AutoPipeline.Run(folder: item.folder, options: options)
         autoRun = run
         autoRunningID = id

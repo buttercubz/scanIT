@@ -141,3 +141,45 @@ struct AssistantProviderTests {
         #expect(Pricing.estimateCostUSD(TokenUsage(input: 1), model: "modelo-desconocido") == nil)
     }
 }
+
+/// El usuario quiere ver lo que piensa el asistente: los tres proveedores devuelven un resumen del razonamiento.
+@Suite("Razonamiento visible (sin red)")
+struct AssistantThinkingTests {
+    @Test func claudeAsksForSummarizedThinkingAndReturnsIt() async throws {
+        let t = MockTransport([
+            (200, #"{"id":"m","model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"La base no se ve: miro la cobertura.","signature":"s"},{"type":"text","text":"Hecho."}],"stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5}}"#),
+        ])
+        let p = ClaudeProvider(apiKey: "k", transport: t)
+        let r = try await p.start(system: "s", tools: [], user: [.text("hola")])
+        #expect(try t.body(0)["thinking"]?["display"]?.string == "summarized")
+        #expect(r.thinking == ["La base no se ve: miro la cobertura."])
+        #expect(r.text == "Hecho.")
+    }
+
+    @Test func openAIReturnsReasoningSummaryAndFallsBackIfUnsupported() async throws {
+        let t = MockTransport([
+            (400, #"{"error":{"message":"Unsupported parameter: 'reasoning.summary' is not supported with this model."}}"#),
+            (200, #"{"id":"r","model":"gpt-x","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Ok"}]}],"usage":{"input_tokens":5,"output_tokens":2}}"#),
+            (200, #"{"id":"r2","model":"gpt-x","status":"completed","output":[{"type":"reasoning","id":"rs","summary":[{"type":"summary_text","text":"Comparo la hoja con ARKit."}]},{"type":"message","content":[{"type":"output_text","text":"Listo"}]}],"usage":{"input_tokens":5,"output_tokens":2}}"#),
+        ])
+        let p = OpenAIProvider(apiKey: "k", model: "gpt-x", transport: t)
+        let r = try await p.start(system: "s", tools: [], user: [.text("hola")])
+        #expect(r.text == "Ok")
+        #expect(try t.body(0)["reasoning"]?["summary"]?.string == "auto")
+        #expect(try t.body(1)["reasoning"] == nil, "se reintenta sin pedir el resumen")
+        let r2 = try await p.sendUser([.text("¿y?")])
+        #expect(try t.body(2)["reasoning"] == nil, "y ya no se vuelve a pedir")
+        #expect(r2.thinking == ["Comparo la hoja con ARKit."])
+    }
+
+    @Test func geminiIncludesThoughtsAndSeparatesThemFromTheAnswer() async throws {
+        let t = MockTransport([
+            (200, #"{"candidates":[{"content":{"role":"model","parts":[{"text":"Pienso en la escala.","thought":true},{"text":"La escala es buena."}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":3},"modelVersion":"gemini-x"}"#),
+        ])
+        let p = GeminiProvider(apiKey: "k", model: "gemini-x", transport: t)
+        let r = try await p.start(system: "s", tools: [], user: [.text("hola")])
+        #expect(try t.body(0)["generationConfig"]?["thinkingConfig"]?["includeThoughts"]?.bool == true)
+        #expect(r.thinking == ["Pienso en la escala."])
+        #expect(r.text == "La escala es buena.")
+    }
+}
