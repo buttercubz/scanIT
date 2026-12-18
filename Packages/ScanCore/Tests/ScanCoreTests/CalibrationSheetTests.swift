@@ -1,0 +1,207 @@
+import CoreGraphics
+import Foundation
+import simd
+import Testing
+@testable import ScanCore
+
+@Suite("Hoja de calibración con marcadores")
+struct CalibrationSheetTests {
+    // MARK: - Hoja y detección
+
+    @Test func qrIsVersion1AndPayloadRoundTrips() throws {
+        let modules = try #require(CalibrationSheet.qrModules(CalibrationSheet.payload(for: 3)))
+        #expect(modules.count == 21 && modules[0].count == 21)
+        #expect(CalibrationSheet.markerID(fromPayload: "SCANIT1:3") == 3)
+        #expect(CalibrationSheet.markerID(fromPayload: "SCANIT1:42") == nil)
+        #expect(CalibrationSheet.markerID(fromPayload: "https://example.com") == nil)
+    }
+
+    @Test(arguments: CalibrationSheet.Paper.allCases)
+    func renderedSheetIsDetectedWithExactCenters(_ paper: CalibrationSheet.Paper) async throws {
+        let ppm = 6.0
+        let image = CalibrationSheet.renderImage(paper: paper, pixelsPerMM: ppm)
+        let sightings = try await MarkerDetector.detect(in: image)
+        #expect(sightings.map(\.id) == Array(0..<8))
+        let size = paper.sizeMillimeters
+        for s in sightings {
+            let c = CalibrationSheet.markers[s.id].center
+            // Imagen con origen arriba a la izquierda; la hoja tiene y hacia arriba.
+            let expected = SIMD2((size.width / 2 + c.x) * ppm, (size.height / 2 - c.y) * ppm)
+            // Las esquinas de Vision vienen casi en píxeles enteros: ≤ 2 px en un QR de ~130 px.
+            // En la reconstrucción se promedia sobre decenas de vistas.
+            #expect(simd_distance(s.centerPoint, expected) < 2.5, "marcador \(s.id)")
+        }
+    }
+
+    @Test func pdfHasRealSizeAndScansBack() async throws {
+        let url = try TestSupport.temporaryDirectory().appending(path: "hoja.pdf")
+        try CalibrationSheet.writePDF(to: url, paper: .a4)
+        let doc = try #require(CGPDFDocument(url as CFURL))
+        let page = try #require(doc.page(at: 1))
+        let box = page.getBoxRect(.mediaBox)
+        #expect(abs(box.width - 595.28) < 0.1 && abs(box.height - 841.89) < 0.1) // A4 en puntos
+
+        // Rasterizar a 8 px/mm y medir la distancia entre los marcadores 0 y 2 (156 mm).
+        let ppm = 8.0
+        let w = Int(210 * ppm), h = Int(297 * ppm)
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.scaleBy(x: CGFloat(w) / box.width, y: CGFloat(h) / box.height)
+        ctx.drawPDFPage(page)
+        let sightings = try await MarkerDetector.detect(in: ctx.makeImage()!)
+        #expect(sightings.count == 8)
+        let byID = Dictionary(uniqueKeysWithValues: sightings.map { ($0.id, $0.centerPoint) })
+        let d = simd_distance(try #require(byID[0]), try #require(byID[2]))
+        #expect(abs(d - 156 * ppm) < 2)
+    }
+
+    @Test func diagonalIntersectionIsExactUnderPerspective() throws {
+        // Cuadrado de 22 mm visto en picado fuerte: el cruce de diagonales coincide con la proyección del centro.
+        func project(_ p: SIMD3<Double>) -> SIMD2<Double> {
+            let r = simd_double3x3(simd_quatd(angle: 1.0, axis: simd_normalize(SIMD3(1, 0.3, 0))))
+            let c = r * p + SIMD3(0.01, -0.02, 0.3)
+            return SIMD2(2000 + 3000 * c.x / c.z, 1500 + 3000 * c.y / c.z)
+        }
+        let h = 0.011
+        let corners = [SIMD3(-h, h, 0), SIMD3(h, h, 0), SIMD3(h, -h, 0), SIMD3(-h, -h, 0)].map(project)
+        let center = try #require(MarkerDetector.diagonalIntersection(corners))
+        #expect(simd_distance(center, project(.zero)) < 1e-9)
+        let average = corners.reduce(.zero, +) / 4
+        #expect(simd_distance(average, project(.zero)) > 0.5) // el promedio de esquinas sí se desvía
+    }
+
+    // MARK: - Estimador
+
+    /// Escena sintética: la hoja vista desde cámaras sobre ella, en un sistema de modelo con escala, giro y traslación arbitrarios.
+    static func scene(trueFactor: Double, focal fn: Double = 0.78, noisePx: Double = 0.4, outliers: Int = 0,
+                      printScale: SIMD2<Double> = [1, 1], views: Int = 36) -> [MarkerObservation] {
+        var rng = SystemRandomNumberGenerator()
+        // modelo → hoja: hoja = R·(s·modelo) + t
+        let r = simd_quatd(angle: 0.7, axis: simd_normalize(SIMD3(0.2, 1, 0.4)))
+        let s = 1000 * trueFactor
+        let t = SIMD3<Double>(12, -30, 5)
+        func toModel(_ sheet: SIMD3<Double>) -> SIMD3<Double> { r.inverse.act(sheet - t) / s }
+        let markers = CalibrationSheet.markers.map { ($0.id, SIMD3($0.center.x * printScale.x, $0.center.y * printScale.y, 0)) }
+        let size = PixelSize(width: 3024, height: 4032)
+        let f = fn * 4032, cx = 1512.0, cy = 2016.0
+        var out: [MarkerObservation] = []
+        for i in 0..<views {
+            let az = Double(i) / Double(views) * 2 * .pi
+            let el = [35.0, 50, 65][i % 3] * .pi / 180
+            let eye = SIMD3(cos(el) * cos(az), cos(el) * sin(az), sin(el)) * 380 // mm, sobre la hoja
+            let forward = simd_normalize(SIMD3<Double>(0, 0, 20) - eye)
+            let right = simd_normalize(simd_cross(forward, SIMD3(0, 0, 1)))
+            let up = simd_cross(right, forward)
+            let camInSheet = simd_double3x3(columns: (right, up, -forward)) // convención openGL
+            let camInModel = simd_double3x3(r.inverse) * camInSheet
+            var centers: [Int: SIMD2<Double>] = [:]
+            for (id, p) in markers {
+                let c = camInSheet.transpose * (p - eye)
+                guard c.z < 0 else { continue }
+                var px = SIMD2(cx + f * c.x / -c.z, cy - f * c.y / -c.z)
+                guard px.x > 0, px.y > 0, px.x < 3024, px.y < 4032 else { continue }
+                px += SIMD2(Double.random(in: -noisePx...noisePx, using: &rng), Double.random(in: -noisePx...noisePx, using: &rng))
+                centers[id] = px
+            }
+            if i < outliers, let k = centers.keys.first { centers[k]! += SIMD2(40, -25) }
+            let q = simd_quatd(camInModel)
+            let pose = CameraPose(translation: SIMD3<Float>(toModel(eye)),
+                                  rotation: simd_quatf(ix: Float(q.imag.x), iy: Float(q.imag.y), iz: Float(q.imag.z), r: Float(q.real)))
+            out.append(MarkerObservation(shotIndex: i + 1, pose: pose, imageSize: size, intrinsics: nil, centers: centers))
+        }
+        return out
+    }
+
+    @Test func recoversScaleFocalAndSheetPlaneWithoutIntrinsics() throws {
+        let obs = Self.scene(trueFactor: 0.2063, outliers: 4)
+        let result = try MarkerScaleEstimator.estimate(observations: obs, sheet: CalibrationSheetInfo(
+            measuredHorizontalMillimeters: 140, measuredVerticalMillimeters: 140))
+        let e = result.estimate
+        #expect(abs(e.factor / 0.2063 - 1) < 0.001)
+        #expect(abs(e.focalNormalized / 0.78 - 1) < 0.005) // el ajuste conjunto con la hoja fija la focal
+        #expect(e.convention == .openGL)
+        #expect(e.markersUsed == 8)
+        #expect(e.residualRMSMillimeters < 0.3)
+        #expect(e.focalSource == "estimated")
+        // La hoja queda en z = 0 y las cámaras encima.
+        let fit = MarkerScaleEstimator.Similarity(rotation: e.rotation, scale: e.factor * 1000,
+                                                  translation: SIMD3(e.sheetTranslationMillimeters[0], e.sheetTranslationMillimeters[1], e.sheetTranslationMillimeters[2]))
+        for (_, p) in result.markerPositions { #expect(abs(fit.apply(p).z) < 0.5) }
+        #expect(fit.apply(SIMD3<Double>(obs[0].pose.translation)).z > 100)
+    }
+
+    @Test func correctsPrinterScaleAndFlagsAnisotropyWhenUnmeasured() throws {
+        let printScale: SIMD2<Double> = [0.985, 0.992]
+        let obs = Self.scene(trueFactor: 1.37, printScale: printScale)
+        let measured = try MarkerScaleEstimator.estimate(observations: obs, sheet: CalibrationSheetInfo(
+            measuredHorizontalMillimeters: 140 * printScale.x, measuredVerticalMillimeters: 140 * printScale.y)).estimate
+        #expect(abs(measured.factor / 1.37 - 1) < 0.002)
+        #expect(abs(measured.anisotropy ?? 1) < 0.002)
+
+        let unmeasured = try MarkerScaleEstimator.estimate(observations: obs, sheet: CalibrationSheetInfo()).estimate
+        #expect(abs(unmeasured.factor / 1.37 - 1) > 0.007) // sin medir la hoja la escala hereda el error de la impresora
+        #expect(abs((unmeasured.anisotropy ?? 0) - (printScale.x / printScale.y - 1)) < 0.002)
+    }
+
+    @Test func usesLiDARIntrinsicsWhenAvailable() throws {
+        var obs = Self.scene(trueFactor: 0.5, focal: 0.8)
+        for i in obs.indices {
+            obs[i].intrinsics = CameraIntrinsics(fx: 0.8 * 4032, fy: 0.8 * 4032, cx: 1512, cy: 2016,
+                                                 referenceSize: .init(width: 3024, height: 4032)).scaled(to: .init(width: 756, height: 1008))
+        }
+        let e = try MarkerScaleEstimator.estimate(observations: obs, sheet: CalibrationSheetInfo()).estimate
+        #expect(e.focalSource == "known")
+        #expect(abs(e.focalNormalized - 0.8) < 1e-9)
+        #expect(abs(e.factor / 0.5 - 1) < 0.002)
+    }
+
+    @Test func failsClearlyWithTooFewMarkers() {
+        let obs = Self.scene(trueFactor: 1).map { o -> MarkerObservation in
+            var o = o
+            o.centers = o.centers.filter { $0.key < 2 }
+            return o
+        }
+        #expect(throws: MarkerScaleEstimator.EstimationError.self) {
+            try MarkerScaleEstimator.estimate(observations: obs, sheet: CalibrationSheetInfo())
+        }
+    }
+
+    @Test func hornSimilarityAndJacobiAreExact() {
+        let q = simd_quatd(angle: 2.1, axis: simd_normalize(SIMD3(1, -2, 0.5)))
+        let pts: [Int: SIMD3<Double>] = [0: [0, 0, 0], 1: [1, 0, 0], 2: [0, 2, 0], 3: [1, 1, 0.5]]
+        let sheetPts = pts.mapValues { p -> SIMD2<Double> in
+            let x = q.act(3 * p) + SIMD3(5, 6, 0)
+            return SIMD2(x.x, x.y)
+        }
+        // Puntos no coplanares en z=0 no pueden coincidir exactamente; se usa un conjunto plano:
+        let planar = pts.mapValues { SIMD3($0.x, $0.y, 0) }
+        let rot = simd_quatd(angle: 0.9, axis: [0, 0, 1])
+        let sheet = planar.mapValues { p -> SIMD2<Double> in let x = rot.act(250 * p) + SIMD3(10, -4, 0); return SIMD2(x.x, x.y) }
+        let fit = MarkerScaleEstimator.similarity(ids: [0, 1, 2, 3], model: planar, sheet: sheet)
+        #expect(abs(fit.scale - 250) < 1e-6)
+        for id in 0..<4 { #expect(fit.residual(id, planar, sheet) < 1e-6) }
+        _ = sheetPts
+        let (values, _) = MarkerScaleEstimator.jacobiEigen([[4, 1, 0, 0], [1, 3, 0, 0], [0, 0, 2, 0], [0, 0, 0, 1]])
+        #expect(abs(values.max()! - (3.5 + sqrt(1.25))) < 1e-9)
+    }
+
+    @Test func manifestPrefersMarkersThenLiDARThenCaliper() {
+        var m = SessionManifest(name: "x", captureMode: .heif48)
+        m.calibration = ScaleCalibration(pointA: .init(x: 0, y: 0, z: 0), pointB: .init(x: 0.05, y: 0, z: 0), measuredMillimeters: 50.5, factor: 1.01)
+        m.depthScale = DepthScaleEstimate(factor: 1.02, relativeMAD: 0, samplesUsed: 1, shotsUsed: 1,
+                                          residualRMSMillimeters: 0, residualP90Millimeters: 0)
+        #expect(m.effectiveScale.source == .lidar)
+        m.markerScale = MarkerScaleEstimate(
+            factor: 1.0, relativeMAD: 0, markersUsed: 8, sightingsUsed: 100, shotsUsed: 30, reprojectionRMSPixels: 0.5,
+            residualRMSMillimeters: 0.1, residualMaxMillimeters: 0.2, anisotropy: 0, focalNormalized: 0.78, focalSource: "estimated",
+            convention: .openGL, sheet: CalibrationSheetInfo(), sheetRotation: [0, 0, 0, 1], sheetTranslationMillimeters: [0, 0, 0],
+            estimatedAt: Date())
+        #expect(m.effectiveScale.source == .markers && m.effectiveScale.factor == 1.0)
+        #expect(abs(m.scaleDiscrepancy! - 0.01 / 1.01) < 1e-12) // hoja vs calibre
+        #expect(abs(m.scaleDifference(.lidar, .markers)! - 0.02) < 1e-12)
+        m.preferredScaleSource = .caliper
+        #expect(m.effectiveScale.factor == 1.01)
+    }
+}

@@ -1,0 +1,67 @@
+# Genera scanIT.xcodeproj con:  brew install xcodegen && xcodegen generate
+name: scanIT
+options:
+  bundleIdPrefix: dev.scanit
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    CODE_SIGN_STYLE: Automatic
+    # Tu Team ID de Apple (sirve el equipo personal gratuito). También se puede elegir en Xcode › Signing.
+    DEVELOPMENT_TEAM: ""
+packages:
+  ScanCore:
+    path: Packages/ScanCore
+  ReconKit:
+    path: Packages/ReconKit
+targets:
+  CaptureApp:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources: [Apps/CaptureApp]
+    dependencies:
+      - package: ScanCore
+    info:
+      path: Apps/CaptureApp/Info.plist
+      properties:
+        CFBundleDisplayName: scanIT
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIRequiresFullScreen: true
+        NSCameraUsageDescription: "scanIT usa la cámara trasera con foco, exposición y balance de blancos bloqueados para fotogrametría."
+        NSMotionUsageDescription: "La gravedad y la orientación de cada foto ayudan a reconstruir y a guiar los anillos de captura."
+        NSLocalNetworkUsageDescription: "Para enviar las sesiones a ReconStudio en tu Mac por Wi‑Fi."
+        NSBonjourServices: [_scanit._tcp]
+        # Las sesiones se ven en Archivos › En mi iPhone › scanIT (plan B para AirDrop)
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.scanit.capture
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_STRICT_CONCURRENCY: complete
+  ReconStudio:
+    type: application
+    platform: macOS
+    deploymentTarget: "15.0"
+    sources: [Apps/ReconStudio]
+    dependencies:
+      - package: ReconKit
+        product: ReconStudioUI
+    info:
+      path: Apps/ReconStudio/Info.plist
+      properties:
+        CFBundleDisplayName: ReconStudio
+        LSApplicationCategoryType: public.app-category.graphics-design
+        NSLocalNetworkUsageDescription: "Para recibir sesiones de fotogrametría desde scanIT en el iPhone."
+        NSBonjourServices: [_scanit._tcp]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.scanit.reconstudio
+        # Herramienta interna: sin sandbox para leer/escribir sesiones y abrir un puerto local sin entitlements extra.
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: YES

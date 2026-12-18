@@ -1,0 +1,75 @@
+import Foundation
+import ScanCore
+
+/// Localiza las salidas de una reconstrucción.
+public enum ReconOutputs {
+    public static func objURL(in exports: URL) -> URL? {
+        let dir = exports.appending(path: "obj", directoryHint: .isDirectory)
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        return files.first { $0.pathExtension.lowercased() == "obj" }
+    }
+
+    public static func objURL(for folder: SessionFolder) -> URL? { objURL(in: folder.exportsDirectory) }
+}
+
+/// Fusión LiDAR ↔ malla: escala métrica automática y error residual (ver `DepthScaleEstimator`).
+public enum DepthFusion {
+    public struct Report: Sendable {
+        public var result: DepthScaleEstimator.Result
+        public var shotsWithDepth: Int
+        public var shotsWithPose: Int
+    }
+
+    /// Lee poses, malla y mapas de profundidad de la sesión, estima la escala y la guarda en `session.json`.
+    @discardableResult
+    public static func estimateAndStore(folder: SessionFolder, options: DepthScaleEstimator.Options = .init()) throws -> Report {
+        var manifest = try folder.readManifest()
+        guard let objURL = ReconOutputs.objURL(for: folder) else { throw ReconError.missingModel }
+        guard let poseData = try? Data(contentsOf: folder.posesURL) else { throw ReconError.missingPoses }
+        let poses = try ScanJSON.decoder().decode(PoseFile.self, from: poseData).posesByID
+        let mesh = RayMesh(mesh: try OBJReader.read(url: objURL).mesh)
+
+        var observations: [DepthObservation] = []
+        let depthShots = manifest.shots.filter { $0.depthFile != nil && !$0.excluded }
+        for shot in depthShots {
+            guard let pose = poses[shot.index], let k = shot.intrinsics, let file = shot.depthFile else { continue }
+            let (values, w, h) = try AuxiliaryImageIO.readDepthValues(from: try folder.resolve(file))
+            observations.append(DepthObservation(shotIndex: shot.index, pose: pose, intrinsics: k, depth: values, width: w, height: h))
+        }
+        let result = try DepthScaleEstimator.estimate(mesh: mesh, observations: observations, options: options)
+        manifest.depthScale = result.estimate
+        try folder.writeManifest(manifest)
+        return Report(result: result, shotsWithDepth: depthShots.count, shotsWithPose: observations.count)
+    }
+}
+
+/// OBJ reconstruido → `part_scaled_mm.stl` con la escala vigente (hoja, LiDAR o calibre).
+public enum STLExport {
+    public struct Report: Sendable {
+        public var url: URL
+        public var summary: STLWriter.Summary
+        public var factor: Double
+        public var source: ScaleSource
+        /// La pieza se orientó con el plano de la hoja: queda apoyada en la cama como estaba durante la captura.
+        public var alignedToSheet: Bool
+    }
+
+    /// - Parameter alignToSheet: `nil` = automático (alinear si hay escala por hoja). Si no se alinea,
+    ///   se pasa de Y arriba (RealityKit) a Z arriba (slicers).
+    @discardableResult
+    public static func export(folder: SessionFolder, factorOverride: Double? = nil, alignToSheet: Bool? = nil,
+                              convertYUpToZUp: Bool = true, placeOnBed: Bool = true,
+                              to destination: URL? = nil) throws -> Report {
+        let manifest = try folder.readManifest()
+        guard let objURL = ReconOutputs.objURL(for: folder) else { throw ReconError.missingModel }
+        let mesh = try OBJReader.read(url: objURL).mesh
+        // Mismo sistema que el diagnóstico (`PartFrame`): mm, Z arriba, apoyada en la cama.
+        let frame = PartFrame.make(manifest: manifest, mesh: mesh, factorOverride: factorOverride, alignToSheet: alignToSheet,
+                                   convertYUpToZUp: convertYUpToZUp, placeOnBed: placeOnBed)
+        var options = STLWriter.Options(scale: 1, convertYUpToZUp: false, placeOnBed: false)
+        options.header = "scanIT \(manifest.name) escala=\(String(format: "%.5f", frame.factor)) (\(frame.source.rawValue)) mm\(frame.alignedToSheet ? " hoja" : "")"
+        let url = destination ?? folder.scaledSTLURL
+        let summary = try STLWriter.writeBinary(mesh: frame.transform(mesh), to: url, options: options)
+        return Report(url: url, summary: summary, factor: frame.factor, source: frame.source, alignedToSheet: frame.alignedToSheet)
+    }
+}

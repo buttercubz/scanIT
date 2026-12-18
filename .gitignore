@@ -1,0 +1,12 @@
+.DS_Store
+.build/
+.swiftpm/
+*.xcodeproj/
+*.xcworkspace/
+xcuserdata/
+DerivedData/
+# Sesiones de captura y salidas de reconstrucción (pesadas)
+Sessions/
+*.usdz
+*.stl
+!Fixtures/**

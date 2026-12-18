@@ -1,0 +1,503 @@
+import Foundation
+import RealityKit
+import ReconEngine
+import ScanCore
+
+// scanit — reconstrucción y utilidades de sesión sin interfaz (benchmarks, pruebas sin Xcode).
+
+let usageText = """
+scanit — fotogrametría iPhone → Mac
+
+USO
+  scanit info
+  scanit import <carpeta-fotos> <carpeta-sesión> [--name N]
+  scanit verify <sesión>
+  scanit qa <sesión> [--analysis 2048] [--force] [--prune]
+  scanit recon <sesión> [opciones de reconstrucción] [--out DIR] [--label L]
+  scanit scale <sesión>                       escala métrica por LiDAR (necesita poses y depth/)
+  scanit sheet <hoja.pdf> [--paper a4|letter]  genera la hoja de calibración (imprimir al 100 %)
+  scanit markers <sesión> [--sheet-h 140.0 --sheet-v 140.0] [--force]
+                                              escala por la hoja (A–B y C–D medidos con calibre)
+  scanit calibrate <sesión> --a x,y,z --b x,y,z --mm 50.0
+  scanit stl <sesión> [--factor F] [--no-align] [--keep-yup] [--no-bed] [--out archivo.stl]
+  scanit bench <sesión> --presets full,raw,custom [--masks on,off] [opciones]
+  scanit diagnose <sesión> [--no-images]       diagnóstico: huecos, cobertura, rasgos, cotas → exports/diagnostics.json
+  scanit dims <sesión> list | clear | add --name N --kind distance|diameter|thickness|overall --nominal MM
+              [--tol MM] [--at x,y,z]… [--axis x|y|z]   cotas conocidas (puntos en coordenadas del modelo)
+  scanit assist <sesión> [--provider claude|openai|gemini] [--model M] [--no-photos] [--ask "pregunta"]
+              [--list-models]   asistente con LLM (clave: ANTHROPIC_API_KEY/OPENAI_API_KEY/GEMINI_API_KEY o Llavero)
+  scanit synth <carpeta> [--views 72] [--no-depth] [--sheet [--print-scale 0.985,0.992]]
+                                              sesión sintética con verdad de terreno (pruebas)
+
+OPCIONES DE RECONSTRUCCIÓN
+  --detail preview|reduced|medium|full|raw|custom   (por defecto: según la memoria del Mac)
+  --polys N  --texture 1k|2k|4k|8k|16k  --maps diffuse,normal,roughness,displacement,ambientOcclusion
+  --jpeg Q                     texturas JPEG con calidad Q (por defecto PNG sin pérdida)
+  --max-side N | --full-res    reducción controlada (MPS Lanczos) antes de reconstruir
+  --sensitivity normal|high    --ordering unordered|sequential   --quad
+  --vision-masks               usar masks/ de Vision como objectMask
+  --no-object-masking          desactivar el recorte automático de RealityKit
+  --no-gravity  --no-depth  --ignore-bbox  --no-checkpoint
+  --no-usdz  --no-obj  --no-pointcloud  --no-poses
+"""
+
+struct Args {
+    var positional: [String] = []
+    var options: [String: String] = [:]
+    var flags: Set<String> = []
+
+    init(_ raw: [String]) {
+        var i = 0
+        while i < raw.count {
+            let a = raw[i]
+            if a.hasPrefix("--") {
+                let key = String(a.dropFirst(2))
+                if i + 1 < raw.count, !raw[i + 1].hasPrefix("--"), Args.valued.contains(key) {
+                    options[key] = raw[i + 1]
+                    i += 2
+                    continue
+                }
+                flags.insert(key)
+            } else {
+                positional.append(a)
+            }
+            i += 1
+        }
+    }
+
+    static let valued: Set<String> = ["name", "analysis", "out", "label", "detail", "polys", "texture", "maps", "jpeg",
+                                      "max-side", "sensitivity", "ordering", "a", "b", "mm", "factor", "presets", "masks", "views",
+                                      "paper", "sheet-h", "sheet-v", "print-scale",
+                                      "kind", "nominal", "tol", "at", "axis", "provider", "model", "ask"]
+
+    func url(_ n: Int) throws -> URL {
+        guard positional.count > n else { throw CLIError.usage }
+        return URL(fileURLWithPath: (positional[n] as NSString).expandingTildeInPath).standardizedFileURL
+    }
+}
+
+enum CLIError: Error, LocalizedError {
+    case usage
+    case invalid(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .usage: usageText
+        case .invalid(let m): m
+        }
+    }
+}
+
+func say(_ s: String) { FileHandle.standardOutput.write(Data((s + "\n").utf8)) }
+func warn(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+
+func gb(_ bytes: UInt64) -> String { String(format: "%.1f GB", Double(bytes) / 1_073_741_824) }
+
+func openSession(_ url: URL) throws -> (SessionFolder, SessionManifest) {
+    let (folder, manifest) = try SessionFolder.openOrAdopt(url)
+    if folder.root != url.standardizedFileURL { say("Sesión creada en \(folder.root.path)") }
+    return (folder, manifest)
+}
+
+func settings(from args: Args) throws -> ReconSettings {
+    var s = ReconSettings.defaults()
+    if let d = args.options["detail"] {
+        guard let v = ReconSettings.Detail(rawValue: d) else { throw CLIError.invalid("--detail no válido: \(d)") }
+        s.detail = v
+        if v != .custom, args.options["max-side"] == nil, !args.flags.contains("full-res") { s.maxInputLongSide = nil }
+    }
+    if let p = args.options["polys"], let n = UInt(p) { s.customMaxPolygons = n; s.detail = .custom }
+    if let t = args.options["texture"] {
+        let map: [String: ReconSettings.TextureDimension] = ["1k": .oneK, "2k": .twoK, "4k": .fourK, "8k": .eightK, "16k": .sixteenK]
+        guard let v = map[t.lowercased()] else { throw CLIError.invalid("--texture no válido: \(t)") }
+        s.customTextureDimension = v
+    }
+    if let m = args.options["maps"] {
+        s.customTextureMaps = try m.split(separator: ",").map {
+            guard let v = ReconSettings.TextureMap(rawValue: String($0)) else { throw CLIError.invalid("mapa desconocido: \($0)") }
+            return v
+        }
+    }
+    if let q = args.options["jpeg"], let v = Float(q) { s.customTextureFormat = .jpeg; s.customJPEGQuality = v }
+    if let m = args.options["max-side"], let n = Int(m) { s.maxInputLongSide = n }
+    if args.flags.contains("full-res") { s.maxInputLongSide = nil }
+    if let v = args.options["sensitivity"] {
+        guard let x = ReconSettings.Sensitivity(rawValue: v) else { throw CLIError.invalid("--sensitivity: \(v)") }
+        s.featureSensitivity = x
+    }
+    if let v = args.options["ordering"] {
+        guard let x = ReconSettings.Ordering(rawValue: v) else { throw CLIError.invalid("--ordering: \(v)") }
+        s.sampleOrdering = x
+    }
+    if args.flags.contains("quad") { s.meshPrimitive = .quad }
+    if args.flags.contains("vision-masks") { s.useCaptureMasks = true }
+    if args.flags.contains("no-object-masking") { s.objectMasking = false }
+    if args.flags.contains("no-gravity") { s.useGravity = false }
+    if args.flags.contains("no-depth") { s.useLiDARDepth = false }
+    if args.flags.contains("ignore-bbox") { s.ignoreBoundingBox = true }
+    if args.flags.contains("no-checkpoint") { s.useCheckpoint = false }
+    if args.flags.contains("no-usdz") { s.outputs.usdz = false }
+    if args.flags.contains("no-obj") { s.outputs.obj = false }
+    if args.flags.contains("no-pointcloud") { s.outputs.pointCloud = false }
+    if args.flags.contains("no-poses") { s.outputs.poses = false }
+    return s
+}
+
+func parseVector(_ s: String?) throws -> SIMD3<Float> {
+    let parts = (s ?? "").split(separator: ",").compactMap { Float($0.trimmingCharacters(in: .whitespaces)) }
+    guard parts.count == 3 else { throw CLIError.invalid("vector no válido: \(s ?? "") (formato x,y,z)") }
+    return SIMD3(parts[0], parts[1], parts[2])
+}
+
+/// Ejecuta una reconstrucción mostrando el monitor en la terminal. Devuelve el registro de benchmark.
+func runRecon(folder: SessionFolder, settings: ReconSettings, out: URL?, label: String) async throws -> BenchRecord? {
+    let runner = ReconRunner(folder: folder, settings: settings, outputDirectory: out, label: label)
+    say("Reconstruyendo «\(label)»: \(settings.summary)")
+    signal(SIGINT, SIG_IGN)
+    let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+    sigint.setEventHandler { warn("\nCancelando…"); runner.cancel() }
+    sigint.resume()
+    defer { sigint.cancel(); signal(SIGINT, SIG_DFL) }
+
+    var record: BenchRecord?
+    var lastLine = ""
+    for try await event in runner.run() {
+        switch event {
+        case .started(let n, _):
+            say("\(n) fotos activas")
+        case .progress(let f, let stage, let remaining):
+            let line = String(format: "  %5.1f %%", f * 100) + (stage.map { " · \($0)" } ?? "")
+                + (remaining.map { String(format: " · quedan ~%.0f s", $0) } ?? "")
+            if line != lastLine { FileHandle.standardOutput.write(Data(("\r" + line.padding(toLength: 70, withPad: " ", startingAt: 0)).utf8)) }
+            lastLine = line
+        case .invalidSample(let id, let reason): say("\n  ⚠︎ foto #\(id) no válida: \(reason)")
+        case .skippedSample(let id): say("\n  ⚠︎ foto #\(id) omitida")
+        case .sampleLoadFailed(let id, let reason): say("\n  ⚠︎ no se pudo cargar #\(id): \(reason)")
+        case .automaticDownsampling:
+            say("\n  ⛔︎ RealityKit REDUJO LAS FOTOS por presión de memoria (.automaticDownsampling). Prueba --max-side 6048 o 4032.")
+        case .stitchingIncomplete: say("\n  ⚠︎ Unión incompleta: faltan fotos que conecten partes del objeto")
+        case .outputWritten(let url): say("\n  → \(url.path)")
+        case .requestFailed(let m): say("\n  ✗ \(m)")
+        case .log(let m): say("\n  \(m)")
+        case .finished(let r):
+            record = r
+            say(String(format: "\nTerminado en %.0f s · memoria pico %@ · %d no válidas · %d omitidas%@",
+                       r.wallSeconds, gb(r.peakMemoryBytes), r.invalidSamples, r.skippedSamples,
+                       r.automaticDownsampling ? " · CON downsampling automático" : ""))
+        }
+    }
+    return record
+}
+
+func printMarkerReport(_ r: MarkerFusion.Report) {
+    let e = r.result.estimate
+    say(String(format: "Escala por hoja: ×%.5f (±%.2f %%) · %d marcadores, %d avistamientos en %d/%d fotos",
+               e.factor, e.relativeMAD * 100, e.markersUsed, e.sightingsUsed, r.framesWithMarkers, r.framesScanned))
+    say(String(format: "  Residuo de la hoja: RMS %.2f mm · máx %.2f mm · reproyección %.2f px · focal %.3f (%@) · ejes %@",
+               e.residualRMSMillimeters, e.residualMaxMillimeters, e.reprojectionRMSPixels, e.focalNormalized,
+               e.focalSource, e.convention.rawValue))
+    if let a = e.anisotropy { say(String(format: "  Anisotropía H/V de la hoja: %+.2f %%", a * 100)) }
+    if !e.sheet.isMeasured { say("  ⚠︎ Hoja sin medir: se asume impresión al 100 %. Mide A–B y C–D (--sheet-h/--sheet-v).") }
+}
+
+func main() async throws {
+    let args = Args(Array(CommandLine.arguments.dropFirst()))
+    guard let command = args.positional.first else { say(usageText); return }
+    let rest = Args(Array(CommandLine.arguments.dropFirst(2)))
+
+    switch command {
+    case "info":
+        let tier = ReconSettings.memoryTier()
+        let limits = PhotogrammetrySession.limits
+        say("PhotogrammetrySession: \(PhotogrammetrySession.isSupported ? "disponible" : "NO disponible")")
+        say("Límites del equipo: \(limits.maximumInputImageDimension) px máx. por imagen · \(limits.maximumNumberOfInputImages) imágenes máx.")
+        say(String(format: "Memoria: %.0f GB → %@", tier.physicalMemoryGB, tier.label))
+        say("Ajustes por defecto: \(ReconSettings.defaults().summary)")
+
+    case "import":
+        let folder = try SessionFolder.importLooseImages(from: try rest.url(0), into: try rest.url(1), name: rest.options["name"])
+        let m = try folder.readManifest()
+        say("Importadas \(m.shots.count) fotos (\(m.captureMode.displayName)) en \(folder.root.path)")
+
+    case "verify":
+        let (folder, manifest) = try openSession(try rest.url(0))
+        let issues = folder.verifyIntegrity(manifest)
+        say("\(manifest.shots.count) tomas · \(manifest.shots.filter { $0.depthFile != nil }.count) con LiDAR · \(manifest.shots.filter(\.excluded).count) excluidas")
+        if issues.isEmpty { say("Integridad SHA-256: OK") } else { issues.forEach { say("✗ \($0)") }; exit(1) }
+
+    case "qa":
+        let (folder, _) = try openSession(try rest.url(0))
+        let side = Int(rest.options["analysis"] ?? "") ?? 2048
+        let start = Date()
+        let quality = try QualityAnalyzer.analyze(folder: folder, analysisLongSide: side, force: rest.flags.contains("force")) { p in
+            FileHandle.standardOutput.write(Data("\r  analizando \(p.done)/\(p.total)".utf8))
+        }
+        let sorted = quality.values.map(\.sharpnessScore).sorted()
+        say(String(format: "\nQA de %d fotos en %.1f s · nitidez mediana %.2f (mín %.2f, máx %.2f)", quality.count,
+                   Date().timeIntervalSince(start), sorted[sorted.count / 2], sorted.first ?? 0, sorted.last ?? 0))
+        if rest.flags.contains("prune") {
+            var manifest = try folder.readManifest()
+            let decisions = Curation.prune(shots: manifest.shots, quality: quality)
+            Curation.apply(decisions, to: &manifest)
+            try folder.writeManifest(manifest)
+            for d in decisions where !d.keep { say("  − #\(d.index): \(d.reason ?? "")") }
+            say("Se quedan \(decisions.filter(\.keep).count) de \(decisions.count) fotos")
+        }
+
+    case "recon":
+        let (folder, manifest) = try openSession(try rest.url(0))
+        let s = try settings(from: rest)
+        let out = rest.options["out"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+        _ = try await runRecon(folder: folder, settings: s, out: out, label: rest.options["label"] ?? "default")
+        if out == nil, s.outputs.poses, await MarkerFusion.sessionHasSheet(folder: folder, manifest: manifest) {
+            do {
+                let r = try await MarkerFusion.estimateAndStore(folder: folder)
+                printMarkerReport(r)
+            } catch {
+                warn("Escala por hoja no disponible: \(error.localizedDescription)")
+            }
+        }
+        if out == nil, manifest.hasDepth, s.outputs.poses, s.outputs.obj {
+            do {
+                let r = try DepthFusion.estimateAndStore(folder: folder)
+                say(String(format: "Escala LiDAR: ×%.4f (±%.2f %%) · residuo RMS %.2f mm · P90 %.2f mm · %d tomas",
+                           r.result.estimate.factor, r.result.estimate.relativeMAD * 100,
+                           r.result.estimate.residualRMSMillimeters, r.result.estimate.residualP90Millimeters,
+                           r.result.estimate.shotsUsed))
+            } catch {
+                warn("Escala LiDAR no disponible: \(error.localizedDescription)")
+            }
+        }
+
+    case "scale":
+        let (folder, _) = try openSession(try rest.url(0))
+        let r = try DepthFusion.estimateAndStore(folder: folder)
+        let e = r.result.estimate
+        say(String(format: "Escala LiDAR ×%.5f (MAD %.2f %%) · %d rayos en %d/%d tomas · ejes %@",
+                   e.factor, e.relativeMAD * 100, e.samplesUsed, e.shotsUsed, r.shotsWithDepth, r.result.convention.rawValue))
+        say(String(format: "Error residual LiDAR↔malla: RMS %.2f mm · P90 %.2f mm", e.residualRMSMillimeters, e.residualP90Millimeters))
+        if let d = try folder.readManifest().scaleDiscrepancy { say(String(format: "Diferencia con el calibre: %.2f %%", d * 100)) }
+
+    case "calibrate":
+        let (folder, _) = try openSession(try rest.url(0))
+        guard let mm = Double(rest.options["mm"] ?? "") else { throw CLIError.invalid("falta --mm") }
+        let cal = try Calibration.make(pointA: try parseVector(rest.options["a"]), pointB: try parseVector(rest.options["b"]), measuredMillimeters: mm)
+        try folder.updateManifest { $0.calibration = cal }
+        let m = try folder.readManifest()
+        say(String(format: "Calibre: factor ×%.5f", cal.factor))
+        if let d = m.scaleDiscrepancy { say(String(format: "Diferencia con la escala LiDAR: %.2f %% (se exporta con %@)", d * 100, m.effectiveScale.source.rawValue)) }
+
+    case "sheet":
+        let url = try rest.url(0)
+        let paper = CalibrationSheet.Paper(rawValue: (rest.options["paper"] ?? "a4").lowercased()) ?? .a4
+        try CalibrationSheet.writePDF(to: url, paper: paper)
+        say("Hoja de calibración \(paper.displayName) en \(url.path)")
+        say("Imprímela al 100 % (tamaño real) y mide con el calibre A–B y C–D (nominal \(Int(CalibrationSheet.nominalCheckDistance)) mm).")
+
+    case "markers":
+        let (folder, manifest) = try openSession(try rest.url(0))
+        var sheet = manifest.calibrationSheet ?? manifest.markerScale?.sheet ?? CalibrationSheetInfo()
+        if let h = rest.options["sheet-h"].flatMap(Double.init) { sheet.measuredHorizontalMillimeters = h }
+        if let v = rest.options["sheet-v"].flatMap(Double.init) { sheet.measuredVerticalMillimeters = v }
+        let r = try await MarkerFusion.estimateAndStore(folder: folder, sheet: sheet, force: rest.flags.contains("force")) { done, total in
+            FileHandle.standardOutput.write(Data("\r  buscando la hoja \(done)/\(total)".utf8))
+        }
+        say("")
+        printMarkerReport(r)
+        let m = try folder.readManifest()
+        for (src, f) in m.availableScales where src != .markers {
+            say(String(format: "  vs %@: ×%.5f (diferencia %.2f %%)", src.rawValue, f, (m.scaleDifference(src, .markers) ?? 0) * 100))
+        }
+
+    case "stl":
+        let (folder, _) = try openSession(try rest.url(0))
+        let r = try STLExport.export(
+            folder: folder,
+            factorOverride: rest.options["factor"].flatMap(Double.init),
+            alignToSheet: rest.flags.contains("no-align") ? false : nil,
+            convertYUpToZUp: !rest.flags.contains("keep-yup"),
+            placeOnBed: !rest.flags.contains("no-bed"),
+            to: rest.options["out"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+        )
+        say(String(format: "STL: %@ · %d triángulos · %.2f × %.2f × %.2f mm · escala ×%.5f (%@)%@",
+                   r.url.path, r.summary.triangleCount, r.summary.size.x, r.summary.size.y, r.summary.size.z, r.factor, r.source.rawValue,
+                   r.alignedToSheet ? " · apoyada como sobre la hoja" : ""))
+
+    case "bench":
+        let (folder, _) = try openSession(try rest.url(0))
+        let base = try settings(from: rest)
+        let presets = (rest.options["presets"] ?? "full").split(separator: ",").map(String.init)
+        let masks = (rest.options["masks"] ?? "on").split(separator: ",").map { $0 == "on" }
+        var records: [BenchRecord] = []
+        for preset in presets {
+            for mask in masks {
+                var s = base
+                guard let d = ReconSettings.Detail(rawValue: preset) else { throw CLIError.invalid("preset: \(preset)") }
+                s.detail = d
+                s.objectMasking = mask
+                let label = "\(preset)-\(mask ? "mask" : "nomask")\(s.maxInputLongSide.map { "-\($0)px" } ?? "")"
+                let out = folder.exportsDirectory.appending(path: "bench/\(label)", directoryHint: .isDirectory)
+                if let r = try await runRecon(folder: folder, settings: s, out: out, label: label) { records.append(r) }
+            }
+        }
+        say("\nRESUMEN")
+        say("etiqueta                         tiempo   memoria   inválidas  omitidas  downsampling  disco")
+        for r in records {
+            say(String(format: "%-32@ %6.0fs  %8@  %9d  %8d  %12@  %.0f MB",
+                       r.label as NSString, r.wallSeconds, gb(r.peakMemoryBytes) as NSString, r.invalidSamples,
+                       r.skippedSamples, (r.automaticDownsampling ? "SÍ" : "no") as NSString, Double(r.outputBytes) / 1e6))
+        }
+        try ScanJSON.encoder().encode(records).write(to: folder.exportsDirectory.appending(path: "bench/summary.json"))
+
+    case "synth":
+        var o = Synth.Options()
+        if let v = rest.options["views"].flatMap(Int.init) { o.views = v }
+        if rest.flags.contains("no-depth") { o.withDepth = false }
+        if rest.flags.contains("sheet") { o.withSheet = true }
+        if let ps = rest.options["print-scale"] {
+            let v = ps.split(separator: ",").compactMap { Double($0) }
+            guard v.count == 2 else { throw CLIError.invalid("--print-scale sx,sy") }
+            o.printScale = SIMD2(v[0], v[1])
+        }
+        let root = try rest.url(0)
+        let t0 = Date()
+        try Synth.run(into: root, options: o)
+        say(String(format: "Sesión sintética en %@ (%.0f s). Verdad de terreno en truth/truth.json", root.path, Date().timeIntervalSince(t0)))
+
+    case "diagnose":
+        let (folder, _) = try openSession(try rest.url(0))
+        let t0 = Date()
+        let context = try Diagnostics.run(folder: folder, renderImages: !rest.flags.contains("no-images")) { step in
+            FileHandle.standardOutput.write(Data(("\r  " + step.padding(toLength: 60, withPad: " ", startingAt: 0)).utf8))
+        }
+        let r = context.report
+        say(String(format: "\rDiagnóstico en %.1f s · %@", Date().timeIntervalSince(t0), r.frame))
+        say(String(format: "Malla: %d triángulos · %@ · %d hueco(s) · %d componente(s) · %.0f × %.0f × %.0f mm",
+                   r.mesh.triangleCount, r.mesh.isWatertight ? "cerrada" : "abierta", r.mesh.holes.count, r.mesh.components.count,
+                   r.mesh.boundsMax.x - r.mesh.boundsMin.x, r.mesh.boundsMax.y - r.mesh.boundsMin.y, r.mesh.boundsMax.z - r.mesh.boundsMin.z))
+        if let v = r.mesh.volume { say(String(format: "Volumen: %.1f cm³", v / 1000)) }
+        say("Rasgos: \(r.features.planes.count) caras planas · \(r.features.cylinders.count) cilindros")
+        for c in r.features.cylinders.prefix(8) {
+            say(String(format: "  %@ %@ Ø%.2f mm · largo %.1f mm · arco %.0f %% · residuo %.3f mm", c.id, c.isHole ? "agujero" : "resalte",
+                       c.diameter, c.length, c.arcCoverage * 100, c.residualRMS))
+        }
+        if let cov = r.coverage {
+            say(String(format: "Cobertura: %.0f %% bien vista · %.0f %% débil · %d cámaras (focal %@)",
+                       cov.fractionWellSeen * 100, cov.fractionWeak * 100, cov.cameras, cov.focalSource))
+            for z in cov.regions.prefix(5) { say(String(format: "  %@ %@: %.1f cm², máx %d vistas", z.id, z.direction, z.areaSquareCentimeters, z.maxViews)) }
+        }
+        for d in r.knownDimensions {
+            say(String(format: "Cota %@ %@: %@ (nominal %.2f ± %.2f) → %@", d.id, d.name,
+                       d.measuredMillimeters.map { String(format: "%.2f mm", $0) } ?? "—", d.nominalMillimeters, d.toleranceMillimeters,
+                       d.status.rawValue))
+        }
+        say("Problemas:")
+        for i in r.issues {
+            let icon = i.severity == .critical ? "⛔︎" : i.severity == .warning ? "⚠︎" : "ℹ︎"
+            say("  \(icon) \(i.id) [\(i.category)] \(i.message)\(i.evidence.isEmpty ? "" : " (" + i.evidence.joined(separator: ", ") + ")")")
+            say("     → \(i.recommendation)")
+        }
+        say("Informe: \(Diagnostics.reportURL(folder).path) · \(r.images.count) imágenes en \(Diagnostics.imagesDirectory(folder).path)")
+
+    case "dims":
+        let (folder, _) = try openSession(try rest.url(0))
+        let action = rest.positional.count > 1 ? rest.positional[1] : "list"
+        switch action {
+        case "add":
+            guard let name = rest.options["name"], let kindRaw = rest.options["kind"], let kind = KnownDimension.Kind(rawValue: kindRaw),
+                  let nominal = rest.options["nominal"].flatMap(Double.init) else {
+                throw CLIError.invalid("uso: scanit dims <sesión> add --name N --kind … --nominal MM [--tol MM] [--at x,y,z]… [--axis x|y|z]")
+            }
+            // `--at` puede repetirse: se leen todas sus apariciones de los argumentos crudos.
+            let raw = Array(CommandLine.arguments.dropFirst(2))
+            var anchors: [Vector3] = []
+            for (i, a) in raw.enumerated() where a == "--at" && i + 1 < raw.count {
+                let v = try parseVector(raw[i + 1])
+                anchors.append(Vector3(v))
+            }
+            try folder.updateManifest { m in
+                m.knownDimensions.append(KnownDimension(id: m.nextDimensionID, name: name, kind: kind, nominalMillimeters: nominal,
+                                                        toleranceMillimeters: rest.options["tol"].flatMap(Double.init) ?? 0.2,
+                                                        anchors: anchors, axis: rest.options["axis"]))
+            }
+            say("Cota añadida.")
+        case "clear":
+            try folder.updateManifest { $0.knownDimensions = [] }
+            say("Cotas borradas.")
+        default:
+            for d in try folder.readManifest().knownDimensions {
+                say(String(format: "%@ %@ · %@ · %.2f ± %.2f mm · %d punto(s)%@", d.id, d.name, d.kind.displayName, d.nominalMillimeters,
+                           d.toleranceMillimeters, d.anchors.count, d.axis.map { " · eje \($0)" } ?? ""))
+            }
+        }
+
+    case "assist":
+        guard let pid = ProviderID(rawValue: rest.options["provider"] ?? "claude") else {
+            throw CLIError.invalid("--provider debe ser claude, openai o gemini")
+        }
+        let envName = ["claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY"][pid.rawValue]!
+        guard let key = ProcessInfo.processInfo.environment[envName].flatMap({ $0.isEmpty ? nil : $0 }) ?? KeychainStore.load(pid) else {
+            throw ProviderError.missingKey(pid)
+        }
+        if rest.flags.contains("list-models") {
+            let models = switch pid {
+            case .claude: try await ClaudeProvider.listModels(apiKey: key)
+            case .openai: try await OpenAIProvider.listModels(apiKey: key)
+            case .gemini: try await GeminiProvider.listModels(apiKey: key)
+            }
+            models.forEach { say($0) }
+            return
+        }
+        guard let model = rest.options["model"] ?? pid.defaultModel else {
+            throw CLIError.invalid("Elige un modelo con --model (lista: scanit assist <sesión> --provider \(pid.rawValue) --list-models)")
+        }
+        let (folder, _) = try openSession(try rest.url(0))
+        say("Diagnóstico…")
+        let context = try Diagnostics.run(folder: folder)
+        let provider: any LLMProvider = switch pid {
+        case .claude: ClaudeProvider(apiKey: key, model: model)
+        case .openai: OpenAIProvider(apiKey: key, model: model)
+        case .gemini: GeminiProvider(apiKey: key, model: model)
+        }
+        let photos = !rest.flags.contains("no-photos")
+        say("Asistente: \(pid.displayName) · \(model) · fotos \(photos ? "permitidas" : "no")")
+        let session = AssistantSession(provider: provider, toolbox: AssistantToolbox(context: context, photosAllowed: photos))
+        let printer: @Sendable (AssistantSession.Event) -> Void = { e in
+            switch e {
+            case .text(let t): say("\n" + t)
+            case .toolCall(let name, let args): say("  → \(name) \(args.prefix(120))")
+            case .toolResult(let name, let summary, let images, let isError):
+                say("  ← \(name)\(isError ? " ✗" : ""): \(summary.prefix(100))\(images.isEmpty ? "" : " [\(images.count) imagen(es)]")")
+            case .usage(let u, let cost):
+                FileHandle.standardError.write(Data("  tokens: \(u.input) entrada / \(u.output) salida\(cost.map { String(format: " · ~%.3f $", $0) } ?? "")\n".utf8))
+            case .stopped(let reason):
+                if case .refusal(let why) = reason { say("  ⛔︎ El proveedor rechazó la petición: \(why ?? "sin explicación")") }
+                if case .maxTokens = reason { say("  ⚠︎ Respuesta cortada por el límite de tokens") }
+            case .finished: break
+            }
+        }
+        if let report = try await session.review(onEvent: printer) {
+            say("\nHALLAZGOS")
+            for f in report.findings { say("  [\(f.severity)] \(f.title) (\(f.evidence.joined(separator: ", "))) → \(f.recommendation)") }
+            for step in report.recapturePlan { say("  Recaptura: \(step.zone): \(step.how)") }
+            for p in report.dimensionProposals { say("  Propuesta: \(p.dimensionID) ↔ \(p.featureIDs.joined(separator: "+")) (\(p.explanation))") }
+            say("Informe: \(AssistantSession.reportURL(folder).path)")
+        } else {
+            say("El asistente no entregó report_findings.")
+        }
+        if let question = rest.options["ask"] { try await session.ask(question, onEvent: printer) }
+
+    case "help", "-h", "--help":
+        say(usageText)
+
+    default:
+        throw CLIError.usage
+    }
+}
+
+do {
+    try await main()
+} catch {
+    warn("Error: \(error.localizedDescription)")
+    exit(1)
+}
