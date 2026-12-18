@@ -51,6 +51,7 @@ Alrededor de la pieza aparece una cúpula de puntos. Camina despacio a su alrede
 - El mapa de abajo a la izquierda es la cúpula vista desde arriba: tú eres el punto azul; verde lo hecho.
 - Si la cúpula sale muy grande o muy pequeña, **pellízcala** sobre la cámara (o usa − / + junto a «Cúpula») hasta que rodee la pieza con un poco de margen: ese tamaño es también el que usa el Mac para aislar la pieza.
 - El foco sigue a la pieza: se ajusta al acercarte o alejarte y justo antes de cada foto (la exposición y el color quedan fijos para que todas las fotos casen).
+- ¿No puedes rodearla entera (contra la pared, sin sitio)? **No llego** › «No puedo rodear este lado» deja de pedir ese lado. Al terminar, **Girar la pieza y completar**: gira la pieza media vuelta sobre la hoja (la hoja quieta) y fotografía lo que faltó desde el mismo sitio.
 - **Capas** (arriba) muestra u oculta el contorno, la cúpula y el mapa. ❚❚ pausa el escaneo.
 
 ### 6. La base (opcional)

@@ -261,7 +261,10 @@ struct GuidedScreen: View {
                     MacFeedbackCard { sheet = .macPreview }
                 }
                 if g.shutter != nil, g.phase == .scanning || g.phase == .paused {
-                    if g.layers.dome { DomeSizeControl(controller: g) }
+                    HStack(spacing: 8) {
+                        if g.layers.dome { DomeSizeControl(controller: g) }
+                        UnreachableMenu(controller: g)
+                    }
                     BandProgress(controller: g)
                 }
                 controls
@@ -336,9 +339,20 @@ struct GuidedScreen: View {
             }
         case .passComplete:
             CompletionCard(
-                title: g.flipped ? "Base completa" : "Cúpula completa",
-                detail: g.flipped ? "\(model.shotCount) fotos en total." : "\(model.shotCount) fotos. Si la base importa, voltea la pieza y haz una pasada más.",
-                symbol: "checkmark.seal.fill"
+                title: g.flipped ? "Base completa" : g.canRotateForSkipped ? "Lado accesible completo" : "Cúpula completa",
+                detail: g.flipped ? "\(model.shotCount) fotos en total."
+                    : g.canRotateForSkipped
+                    ? "\(model.shotCount) fotos; saltaste \(g.skipped.count) puntos. Gira la pieza media vuelta sobre la hoja (la hoja quieta) y fotografíalos desde aquí."
+                    : "\(model.shotCount) fotos. Si la base importa, voltea la pieza y haz una pasada más.",
+                symbol: "checkmark.seal.fill",
+                lead: {
+                    if g.canRotateForSkipped {
+                        Button { g.rotatePart() } label: {
+                            Label("Girar la pieza y completar", systemImage: "arrow.trianglehead.clockwise.rotate.90").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glassProminent)
+                    }
+                }
             ) {
                 if !g.flipped {
                     Button { g.flipPart() } label: { Label("Voltear", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") }
@@ -499,7 +513,8 @@ struct BandProgress: View {
     let controller: GuidedController
 
     var body: some View {
-        let dome = controller.dome, captured = controller.captured
+        // Lo saltado cuenta como hecho en el anillo (no se pide).
+        let dome = controller.dome, captured = controller.captured.union(controller.skipped)
         HStack(spacing: 8) {
             ForEach(dome.bands, id: \.self) { band in
                 let p = dome.progress(of: band, captured: captured)
@@ -518,11 +533,22 @@ struct BandProgress: View {
     }
 }
 
-struct CompletionCard<Actions: View>: View {
+struct CompletionCard<Actions: View, Lead: View>: View {
     var title: String
     var detail: String
     var symbol: String
+    /// Acción principal en su propia fila, a todo lo ancho (si hay tres botones no caben en una).
+    var lead: Lead
     @ViewBuilder var actions: Actions
+
+    init(title: String, detail: String, symbol: String, @ViewBuilder lead: () -> Lead = { EmptyView() },
+         @ViewBuilder actions: () -> Actions) {
+        self.title = title
+        self.detail = detail
+        self.symbol = symbol
+        self.lead = lead()
+        self.actions = actions()
+    }
 
     var body: some View {
         VStack(spacing: 14) {
@@ -530,7 +556,10 @@ struct CompletionCard<Actions: View>: View {
             Text(title).font(.title3.bold())
             Text(detail).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             GlassEffectContainer(spacing: 12) {
-                HStack(spacing: 12) { actions }.controlSize(.large)
+                VStack(spacing: 12) {
+                    lead.controlSize(.large)
+                    HStack(spacing: 12) { actions }.controlSize(.large)
+                }
             }
         }
         .padding(20)
@@ -540,6 +569,25 @@ struct CompletionCard<Actions: View>: View {
 }
 
 // MARK: - Cúpula en realidad aumentada y mapa
+
+/// «No llego»: saltar el punto que pide (o todo un lado). Lo saltado se puede completar al final girando la pieza.
+struct UnreachableMenu: View {
+    let controller: GuidedController
+
+    var body: some View {
+        Menu {
+            Button("Saltar este punto", systemImage: "arrow.uturn.right") { controller.skipNext() }
+            Button("No puedo rodear este lado", systemImage: "rectangle.lefthalf.inset.filled.arrow.left") { controller.skipSide() }
+        } label: {
+            Label("No llego", systemImage: "hand.raised")
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 10).padding(.vertical, 6)
+        }
+        .glassEffect(in: .capsule)
+        .disabled(controller.nextTarget == nil)
+        .accessibilityHint("Deja de pedir este punto o este lado; al terminar puedes girar la pieza y completarlo desde aquí")
+    }
+}
 
 /// − / + para ajustar la cúpula a la pieza (también se puede pellizcar sobre la cámara).
 struct DomeSizeControl: View {
@@ -597,6 +645,10 @@ struct DomeOverlay: View {
                 let rect = CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)
                 if captured.contains(t.id) {
                     context.fill(Path(ellipseIn: rect), with: .color(.green.opacity(front ? 0.95 : 0.35)))
+                } else if shutter.skipped.contains(t.id) {
+                    // Saltado (no se llega): punto gris pequeño, no se pide.
+                    let small = CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5)
+                    context.fill(Path(ellipseIn: small), with: .color(.gray.opacity(front ? 0.6 : 0.25)))
                 } else if isNext {
                     context.fill(Path(ellipseIn: rect), with: .color(.yellow.opacity(0.35)))
                     context.stroke(Path(ellipseIn: rect), with: .color(.yellow), lineWidth: 2.5)
@@ -642,9 +694,10 @@ struct DomeRadar: View {
             for t in shutter.dome.targets {
                 let p = point(az: t.azimuthDegrees, el: t.elevationDegrees)
                 let done = shutter.captured.contains(t.id), isNext = t.id == controller.nextTarget?.id
-                let r: CGFloat = isNext ? 4.5 : 3
+                let skipped = !done && shutter.skipped.contains(t.id)
+                let r: CGFloat = isNext ? 4.5 : skipped ? 2 : 3
                 context.fill(Path(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)),
-                             with: .color(done ? .green : isNext ? .yellow : .white.opacity(0.35)))
+                             with: .color(done ? .green : isNext ? .yellow : skipped ? .gray.opacity(0.5) : .white.opacity(0.35)))
             }
             let me = point(az: camAz, el: camEl)
             let dot = CGRect(x: me.x - 6, y: me.y - 6, width: 12, height: 12)

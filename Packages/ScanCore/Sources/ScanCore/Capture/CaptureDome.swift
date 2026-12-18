@@ -57,7 +57,9 @@ public struct CaptureDome: Sendable, Equatable {
     public static func standard(flipped: Bool = false) -> CaptureDome {
         let layout: [(DomeBand, Double, Int)] = flipped
             ? [(.low, 12, 16), (.mid, 40, 12)]
-            : [(.low, 10, 24), (.mid, 35, 24), (.high, 62, 12)]
+            // El anillo bajo a 18° (antes 10°: el teléfono casi a ras de mesa obligaba a agacharse); sigue viendo los
+            // laterales enteros, y la base se fotografía volteando la pieza.
+            : [(.low, 18, 24), (.mid, 38, 24), (.high, 62, 12)]
         var targets: [DomeTarget] = []
         for (band, elevation, count) in layout {
             // Los anillos alternos se desplazan medio paso: los huecos de uno quedan cubiertos por el siguiente.
@@ -72,6 +74,18 @@ public struct CaptureDome: Sendable, Equatable {
     }
 
     public func target(_ id: Int) -> DomeTarget? { targets.indices.contains(id) ? targets[id] : nil }
+
+    /// Una cúpula con solo algunos puntos, girados en rumbo: lo que falta de una pasada después de girar la pieza
+    /// (media vuelta = 180°) para fotografiarlo desde el mismo lado. Los ids se renumeran desde 0.
+    public func rotated(keeping ids: [Int], byDegrees degrees: Double) -> CaptureDome {
+        let kept = ids.compactMap(target).sorted { ($0.elevationDegrees, $0.azimuthDegrees) < ($1.elevationDegrees, $1.azimuthDegrees) }
+        let moved = kept.enumerated().map { i, t in
+            var a = (t.azimuthDegrees + degrees).truncatingRemainder(dividingBy: 360)
+            if a < 0 { a += 360 }
+            return DomeTarget(id: i, band: t.band, azimuthDegrees: a, elevationDegrees: t.elevationDegrees)
+        }
+        return CaptureDome(flipped: flipped, targets: moved)
+    }
 
     public func targets(in band: DomeBand) -> [DomeTarget] { targets.filter { $0.band == band } }
 
@@ -150,14 +164,17 @@ public struct CaptureDome: Sendable, Equatable {
 /// devuelve decisiones (se prueba sin dispositivo).
 public struct GuidedShutter: Sendable {
     public struct Configuration: Sendable, Equatable {
-        /// Radio angular de cada punto de la cúpula.
-        public var captureRadiusDegrees = 8.5
+        /// Radio angular de cada punto de la cúpula (los puntos están a 15° en los anillos: 11° deja acertar sin
+        /// precisión de cirujano y cada punto sigue teniendo su foto).
+        public var captureRadiusDegrees = 11.0
         /// Cuánto puede apartarse la pieza del centro de la imagen.
         public var maxAimErrorDegrees = 14.0
         /// Quietud exigida, como velocidad de la imagen (°/s): el giro del teléfono más su desplazamiento visto desde
         /// la pieza (moverse 1 cm/s a 30 cm equivale a girar ~1,9 °/s). `limitMotionBlur` la ajusta a la exposición.
         public var maxImageMotion = 22.0
-        public var steadySeconds = 0.25
+        /// Quietud antes de disparar. La nitidez de cada foto se comprueba después (una movida se repite), así que no
+        /// hace falta esperar tanto.
+        public var steadySeconds = 0.15
         /// La velocidad se mide contra los fotogramas de hace `motionBaseline`…`motionWindow` s y se toma la mediana:
         /// un movimiento real aparece en todas las parejas y el temblor de la pose de ARKit no impide disparar.
         public var minimumInterval = 0.6
@@ -241,11 +258,28 @@ public struct GuidedShutter: Sendable {
         self.configuration = configuration
     }
 
-    public var isComplete: Bool { captured.count >= dome.targets.count }
+    /// Puntos a los que no se llega (pieza contra la pared, sin sitio para rodearla): no se piden. Si aun así se pasa por
+    /// ellos, se fotografían igual.
+    public private(set) var skipped: Set<Int> = []
+
+    public var isComplete: Bool { dome.targets.allSatisfy { captured.contains($0.id) || skipped.contains($0.id) } }
+
+    /// Lo pendiente de verdad (ni fotografiado ni saltado).
+    public var pending: [DomeTarget] { dome.targets.filter { !captured.contains($0.id) && !skipped.contains($0.id) } }
+
+    public mutating func skip(_ ids: Set<Int>) {
+        skipped.formUnion(ids.subtracting(captured))
+    }
+
+    /// Los puntos pendientes de un lado (todas las alturas) en ±`halfWidth` grados de rumbo.
+    public func side(around azimuth: Double, halfWidth: Double = 60) -> Set<Int> {
+        Set(pending.filter { abs(CaptureDome.signedAzimuthDelta(from: azimuth, to: $0.azimuthDegrees)) <= halfWidth }.map(\.id))
+    }
 
     /// La foto de `target` se guardó bien.
     public mutating func markCaptured(_ target: Int, distance: Double) {
         captured.insert(target)
+        skipped.remove(target)
         if referenceDistance == nil { referenceDistance = distance }
     }
 
@@ -256,7 +290,7 @@ public struct GuidedShutter: Sendable {
         let view = CaptureDome.direction(camera: frame.cameraPosition, center: center)
         let toCenter = simd_normalize(center - frame.cameraPosition)
         let aimError = acos(max(-1, min(1, simd_dot(simd_normalize(frame.cameraForward), toCenter)))) * 180 / .pi
-        let next = dome.next(from: view, excluding: captured)
+        let next = dome.next(from: view, excluding: captured.union(skipped))
 
         // Velocidad de la imagen (giro + desplazamiento visto desde la pieza): mediana contra los fotogramas recientes.
         history.removeAll { frame.time - $0.time > configuration.motionWindow + 1e-6 || $0.time > frame.time }

@@ -53,39 +53,39 @@ struct CaptureDomeTests {
         }
         #expect(Set(fired).count == fired.count, "un punto se fotografió dos veces")
         #expect(shutter.isComplete, "faltan \(60 - shutter.captured.count) puntos")
-        #expect(shutter.update(Self.frame(center: center, azimuth: 0, elevation: 10, distance: 0.35, time: t + 1)).hint == .complete)
+        #expect(shutter.update(Self.frame(center: center, azimuth: 0, elevation: 18, distance: 0.35, time: t + 1)).hint == .complete)
     }
 
     @Test func hintsGuideTheUser() {
         let center = SIMD3<Double>(0, 0, 0)
         var shutter = GuidedShutter(dome: .standard(), center: center)
         // Seguimiento limitado.
-        var f = Self.frame(center: center, azimuth: 0, elevation: 10, distance: 0.3, time: 0)
+        var f = Self.frame(center: center, azimuth: 0, elevation: 18, distance: 0.3, time: 0)
         f.trackingNormal = false
         #expect(shutter.update(f).hint == .trackingLimited)
         // Mirando a otro sitio.
-        f = Self.frame(center: center, azimuth: 0, elevation: 10, distance: 0.3, time: 0.1)
+        f = Self.frame(center: center, azimuth: 0, elevation: 18, distance: 0.3, time: 0.1)
         f.cameraForward = SIMD3(1, 0, 0)
         #expect(shutter.update(f).hint == .aimAtObject)
         // Sobre un punto pero moviéndose rápido.
-        _ = shutter.update(Self.frame(center: center, azimuth: 0, elevation: 10, distance: 0.3, time: 0.2))
-        #expect(shutter.update(Self.frame(center: center, azimuth: 6, elevation: 10, distance: 0.3, time: 0.25)).hint == .slowDown)
+        _ = shutter.update(Self.frame(center: center, azimuth: 0, elevation: 18, distance: 0.3, time: 0.2))
+        #expect(shutter.update(Self.frame(center: center, azimuth: 6, elevation: 18, distance: 0.3, time: 0.25)).hint == .slowDown)
         // Quieto sobre el punto: pide aguantar y luego dispara.
         var fired: DomeTarget?
         for i in 0..<10 {
-            let d = shutter.update(Self.frame(center: center, azimuth: 1, elevation: 10, distance: 0.3, time: 0.4 + Double(i) * 0.1))
+            let d = shutter.update(Self.frame(center: center, azimuth: 1, elevation: 18, distance: 0.3, time: 0.4 + Double(i) * 0.1))
             if fired == nil, let t = d.fire { fired = t; shutter.markCaptured(t.id, distance: d.view.distance) }
         }
         #expect(fired?.id == 0)
         // Hecho el punto 0, el siguiente está a 15° hacia un lado y el aviso dice hacia dónde.
-        _ = shutter.update(Self.frame(center: center, azimuth: 2, elevation: 10, distance: 0.3, time: 1.9))
-        let d = shutter.update(Self.frame(center: center, azimuth: 2, elevation: 10, distance: 0.3, time: 2.2))
+        _ = shutter.update(Self.frame(center: center, azimuth: 2, elevation: 18, distance: 0.3, time: 1.9))
+        let d = shutter.update(Self.frame(center: center, azimuth: 2, elevation: 18, distance: 0.3, time: 2.2))
         guard case .move(let h, _) = d.hint else { Issue.record("se esperaba mover: \(d.hint)"); return }
         #expect(abs(h) > 8 && abs(h) < 16)
         #expect(d.next?.band == .low)
         // Mucho más lejos que en la primera foto.
-        #expect(shutter.update(Self.frame(center: center, azimuth: 15, elevation: 10, distance: 0.7, time: 3)).hint == .moveCloser)
-        #expect(shutter.update(Self.frame(center: center, azimuth: 15, elevation: 10, distance: 0.12, time: 4)).hint == .moveFarther)
+        #expect(shutter.update(Self.frame(center: center, azimuth: 15, elevation: 18, distance: 0.7, time: 3)).hint == .moveCloser)
+        #expect(shutter.update(Self.frame(center: center, azimuth: 15, elevation: 18, distance: 0.12, time: 4)).hint == .moveFarther)
     }
 
     /// Con poca luz (exposición larga) hay que estar más quieto; el ruido de la pose no impide disparar.
@@ -105,7 +105,7 @@ struct CaptureDomeTests {
         var slide = GuidedShutter(dome: .standard(), center: center, configuration: config)
         var hint: GuidedShutter.Hint?
         for i in 0..<10 {
-            var f = Self.frame(center: center, azimuth: 0, elevation: 10, distance: 0.3, time: Double(i) / 30)
+            var f = Self.frame(center: center, azimuth: 0, elevation: 18, distance: 0.3, time: Double(i) / 30)
             f.cameraPosition += SIMD3(0, 0.1 * Double(i) / 30, 0)
             hint = slide.update(f).hint
         }
@@ -116,7 +116,7 @@ struct CaptureDomeTests {
         var still = GuidedShutter(dome: .standard(), center: center, configuration: config)
         var fired = false
         for i in 0..<30 {
-            var f = Self.frame(center: center, azimuth: 0.5, elevation: 10, distance: 0.3, time: Double(i) / 30)
+            var f = Self.frame(center: center, azimuth: 0.5, elevation: 18, distance: 0.3, time: Double(i) / 30)
             f.cameraPosition += SIMD3(rng.unit() - 0.5, rng.unit() - 0.5, rng.unit() - 0.5) * 0.001
             f.cameraForward = simd_normalize(f.cameraForward + SIMD3(rng.unit() - 0.5, rng.unit() - 0.5, 0) * 0.0017)
             if still.update(f).fire != nil { fired = true; break }
@@ -180,6 +180,37 @@ struct CaptureDomeTests {
     }
 
     /// Cámara en el punto (rumbo, elevación, distancia) mirando al centro.
+    /// Pieza contra la pared: se salta el lado de atrás, la cúpula no lo pide y se da por terminada con el resto; si aun
+    /// así se pasa por un punto saltado, se fotografía.
+    @Test func skippedSideIsNotRequired() {
+        var shutter = GuidedShutter(dome: .standard(), center: .zero)
+        let back = shutter.side(around: 180, halfWidth: 60)
+        #expect(back.count > 10 && back.allSatisfy { abs(CaptureDome.signedAzimuthDelta(from: 180, to: shutter.dome.target($0)!.azimuthDegrees)) <= 60 })
+        shutter.skip(back)
+        #expect(shutter.pending.count == shutter.dome.targets.count - back.count)
+        // La sugerencia nunca manda atrás.
+        let next = shutter.update(Self.frame(center: .zero, azimuth: 150, elevation: 18, distance: 0.3, time: 0)).next
+        #expect(next.map { !back.contains($0.id) } ?? false)
+        // Con todo lo demás hecho, está completa.
+        for t in shutter.pending { shutter.markCaptured(t.id, distance: 0.3) }
+        #expect(shutter.isComplete)
+        // Un punto saltado que se fotografía deja de estar saltado.
+        let one = back.first!
+        shutter.markCaptured(one, distance: 0.3)
+        #expect(!shutter.skipped.contains(one) && shutter.captured.contains(one))
+    }
+
+    /// Lo que faltó, girado media vuelta: se fotografía desde el mismo lado tras girar la pieza.
+    @Test func rotatedDomeKeepsOnlyTheMissingPointsTurned() {
+        let dome = CaptureDome.standard()
+        let missing = dome.targets.filter { abs(CaptureDome.signedAzimuthDelta(from: 180, to: $0.azimuthDegrees)) <= 45 }.map(\.id)
+        let turned = dome.rotated(keeping: missing, byDegrees: 180)
+        #expect(turned.targets.count == missing.count)
+        #expect(turned.targets.map(\.id) == Array(0..<missing.count))
+        #expect(turned.targets.allSatisfy { abs(CaptureDome.signedAzimuthDelta(from: 0, to: $0.azimuthDegrees)) <= 45 + 1e-9 })
+        #expect(Set(turned.targets.map(\.band)) == Set(missing.compactMap { dome.target($0)?.band }))
+    }
+
     static func frame(center: SIMD3<Double>, azimuth: Double, elevation: Double, distance: Double, time: TimeInterval) -> GuidedShutter.Frame {
         let a = azimuth * .pi / 180, e = elevation * .pi / 180
         let offset = SIMD3(sin(a) * cos(e), sin(e), cos(a) * cos(e)) * distance

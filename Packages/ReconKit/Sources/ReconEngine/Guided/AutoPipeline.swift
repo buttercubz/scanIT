@@ -201,7 +201,9 @@ public enum AutoPipeline {
         // El recorte automático de RealityKit infla la superficie: +0,4…0,8 mm en los laterales con escenas sintéticas
         // con verdad (sin él, ±0,05 mm). Con captura guiada recortamos nosotros (volumen de ARKit y plano de la hoja),
         // así que se desactiva; en el modo manual no hay otra forma de quitar el entorno y se mantiene.
-        s.objectMasking = objectMasking ?? (manifest.guided == nil)
+        // Excepción: si la pieza se movió entre pasadas (volteada o girada), el entorno ya no casa con ella y RealityKit
+        // necesita aislarla en cada foto para unir las pasadas.
+        s.objectMasking = objectMasking ?? (manifest.guided == nil || manifest.guided?.passes.contains(where: \.movedPart) == true)
         s.outputs.obj = true
         s.outputs.poses = true
         return s

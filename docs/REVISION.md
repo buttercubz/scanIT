@@ -447,3 +447,19 @@ Causas y arreglos:
   cámara o con − / + («Cúpula · N cm»), y se guarda en la pasada: el Mac aísla la pieza con ese tamaño. Probado en el
   simulador (10 → 6 cm con −, 6 → 26 cm pellizcando; `session.json` actualizado).
 
+## iPhone: captura más cómoda sin perder calidad (petición del usuario)
+
+«Muy sensible al movimiento y a veces exige ángulos incómodos si no puedo rodear la pieza»:
+- Anillo bajo a 18° (antes 10°: el teléfono casi a ras de mesa); medio a 38°.
+- Radio de cada punto 11° (antes 8,5°; los puntos están a 15°) y 0,15 s de quietud (antes 0,25 s). El límite de
+  movimiento sigue saliendo de la exposición (no más foto movida) y cada foto pasa la comprobación de nitidez: una movida
+  se repite.
+- **No llego**: saltar el punto que pide o todo un lado (±60°, todas las alturas). Lo saltado no se pide (si se pasa
+  por él, se fotografía igual) y se guarda en la pasada.
+- **Girar la pieza y completar**: con puntos saltados, al acabar se gira la pieza media vuelta sobre la hoja y la nueva
+  pasada pide solo lo que faltó, girado 180°, desde el mismo sitio (`rotationDegrees` en la pasada).
+- Mac: si la pieza se movió entre pasadas (volteada o girada), vuelve el recorte de RealityKit (hace falta para unir
+  las pasadas; desde el cambio anterior estaba apagado en toda captura guiada, también al voltear).
+- Probado en el simulador: 18 puntos saltados de un lado, lado accesible completo con 42 fotos, pasada girada con esos
+  18 puntos. Sin probar en el iPhone real ni procesado en el Mac con una pieza girada de verdad.
+

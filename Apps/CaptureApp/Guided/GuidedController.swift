@@ -110,12 +110,60 @@ final class GuidedController {
 
     private(set) var dome: CaptureDome = .standard(flipped: false)
     private(set) var captured: Set<Int> = []
+    private(set) var skipped: Set<Int> = []
+    /// Lo que falta de la pasada sin girar (ids de su cúpula): tras «Girar la pieza» se fotografía desde el mismo lado.
+    @ObservationIgnored private var pendingRotation: (dome: CaptureDome, missing: [Int])?
 
     private func syncShutterState() {
         let d = shutter?.dome ?? .standard(flipped: flipped)
         if d != dome { dome = d }
         let c = shutter?.captured ?? []
         if c != captured { captured = c }
+        let k = shutter?.skipped ?? []
+        if k != skipped { skipped = k }
+    }
+
+    private func completePass() {
+        notify.notificationOccurred(.success)
+        phase = .passComplete
+        source?.follow(nil)
+        let done = flipped ? "Base completa" : skipped.isEmpty ? "Cúpula completa" : "Lado accesible completo"
+        model?.say(flipped ? done : skipped.isEmpty ? "\(done): \(captured.count) fotos"
+                   : "\(done): \(captured.count) fotos, \(skipped.count) saltados")
+        announce(done)
+    }
+
+    /// «No llego a este punto»: el siguiente deja de pedirse.
+    func skipNext() {
+        guard let id = nextTarget?.id, shutter != nil else { return }
+        applySkip([id])
+    }
+
+    /// «No puedo rodear este lado»: todos los puntos pendientes de ese lado (±60°, todas las alturas).
+    func skipSide() {
+        guard let target = nextTarget, let side = shutter?.side(around: target.azimuthDegrees) else { return }
+        applySkip(side)
+    }
+
+    private func applySkip(_ ids: Set<Int>) {
+        shutter?.skip(ids)
+        nextTarget = nil
+        model?.updateGuidedSkipped(pass: pass, skipped: Array(skipped).sorted())
+        if shutter?.isComplete == true { completePass() }
+        else { model?.say("Saltados \(skipped.count): al terminar podrás girar la pieza para fotografiar ese lado desde aquí") }
+    }
+
+    /// Puntos saltados de una pasada normal: se puede girar la pieza media vuelta y completarlos desde el mismo sitio.
+    var canRotateForSkipped: Bool { !flipped && !skipped.isEmpty }
+
+    /// Gira la pieza media vuelta sobre la hoja (la hoja no se mueve) y fotografía lo que faltó desde el mismo lado.
+    func rotatePart() {
+        guard phase == .passComplete, canRotateForSkipped, let shutter else { return }
+        pendingRotation = (shutter.dome, Array(skipped).sorted())
+        pass += 1
+        self.shutter = nil
+        phase = .aiming
+        model?.say("Gira la pieza media vuelta sobre la hoja (la hoja quieta), apunta a ella y toca «Seguir»")
     }
     var isSimulated: Bool { source?.arSession == nil }
 
@@ -254,7 +302,10 @@ final class GuidedController {
         }
         objectRadius = estimate.radius
         objectHeight = estimate.height
-        let dome = CaptureDome.standard(flipped: flipped)
+        // Tras girar la pieza: solo lo que faltó, girado media vuelta (se fotografía desde el mismo lado).
+        let rotation = pendingRotation
+        pendingRotation = nil
+        let dome = rotation.map { $0.dome.rotated(keeping: $0.missing, byDegrees: 180) } ?? CaptureDome.standard(flipped: flipped)
         // Cuanto más larga la exposición bloqueada, más quieto hay que estar para que la foto no salga movida.
         var configuration = GuidedShutter.Configuration()
         if let params, let focal = source.photoFocalPixels {
@@ -263,7 +314,7 @@ final class GuidedController {
         shutter = GuidedShutter(dome: dome, center: estimate.center, configuration: configuration)
         model.beginGuidedPass(GuidedCaptureInfo.Pass(
             id: pass, flipped: flipped, center: estimate.center.vector3, radius: estimate.radius, height: estimate.height,
-            tableHeight: estimate.tableHeight, targetsTotal: dome.targets.count))
+            tableHeight: estimate.tableHeight, targetsTotal: dome.targets.count, rotationDegrees: rotation == nil ? nil : 180))
         impact.prepare()
         phase = .scanning
         let fixed = String(format: "Pieza fijada: unos %.0f × %.0f cm. Rodéala despacio", estimate.radius * 200, estimate.height * 100)
@@ -302,6 +353,7 @@ final class GuidedController {
         let newWorld = pass > 1
         shutter = nil
         pass = 1
+        pendingRotation = nil
         flipped = false
         hint = nil
         lastCapturedTarget = nil
@@ -398,11 +450,7 @@ final class GuidedController {
             refineCenter()
             let progress = dome.progress(of: band, captured: captured)
             if shutter?.isComplete == true {
-                notify.notificationOccurred(.success)
-                phase = .passComplete
-                source.follow(nil)
-                model.say(flipped ? "Base completa" : "Cúpula completa: \(captured.count) fotos")
-                announce(flipped ? "Base completa" : "Cúpula completa")
+                completePass()
             } else if progress.done == progress.total {
                 notify.notificationOccurred(.success)
                 model.say("Anillo \(band.displayName.lowercased()) completo · ahora más alto")
@@ -452,7 +500,7 @@ final class GuidedController {
             return "Toca «Empezar»: la app hará las fotos sola"
         case .locating: return "Midiendo la pieza…"
         case .paused: return "En pausa"
-        case .passComplete: return flipped ? "Base completa" : "Cúpula completa"
+        case .passComplete: return flipped ? "Base completa" : skipped.isEmpty ? "Cúpula completa" : "Lado accesible completo"
         case .finished: return "Escaneo terminado"
         case .scanning: break
         }

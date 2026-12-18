@@ -680,6 +680,14 @@ final class CaptureModel {
         requestSync()
     }
 
+    /// Puntos que se saltaron en la pasada (no se llegaba), para el Mac y el diagnóstico.
+    func updateGuidedSkipped(pass: Int, skipped: [Int]) {
+        guard let folder, var manifest, let i = manifest.guided?.passes.firstIndex(where: { $0.id == pass }) else { return }
+        manifest.guided?.passes[i].skippedTargets = skipped.isEmpty ? nil : skipped
+        try? folder.writeManifest(manifest)
+        store(manifest)
+    }
+
     func updateGuidedCenter(pass: Int, center: SIMD3<Double>) {
         guard let folder, var manifest, let i = manifest.guided?.passes.firstIndex(where: { $0.id == pass }) else { return }
         manifest.guided?.passes[i].center = center.vector3

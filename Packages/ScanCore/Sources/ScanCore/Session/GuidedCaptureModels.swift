@@ -43,9 +43,19 @@ public struct GuidedCaptureInfo: Codable, Sendable, Equatable {
         /// Puntos de la cúpula de esta pasada y los ya fotografiados (ids de `CaptureDome`).
         public var targetsTotal: Int
         public var capturedTargets: [Int]
+        /// La pieza se giró a mano sobre la mesa (grados, alrededor de la vertical) antes de esta pasada, para
+        /// fotografiar desde el mismo sitio el lado al que no se llegaba. `nil` = no se movió.
+        public var rotationDegrees: Double?
+        /// Puntos que se saltaron (no se llegaba).
+        public var skippedTargets: [Int]?
+
+        /// La pieza se movió respecto al entorno (volteada o girada): el Mac necesita aislarla en cada foto para unir
+        /// las pasadas.
+        public var movedPart: Bool { flipped || rotationDegrees != nil }
 
         public init(id: Int, flipped: Bool, center: Vector3, radius: Double, height: Double, tableHeight: Double?,
-                    targetsTotal: Int, capturedTargets: [Int] = []) {
+                    targetsTotal: Int, capturedTargets: [Int] = [], rotationDegrees: Double? = nil) {
+            self.rotationDegrees = rotationDegrees
             self.id = id
             self.flipped = flipped
             self.center = center

@@ -251,6 +251,28 @@ struct GuidedProcessingTests {
         #expect(MeshCrop.removeSkirt(flat, positions: &positions, plane: plane, millimetersPerUnit: 1).count == flat.count)
     }
 
+    /// Captura guiada: sin el recorte de RealityKit (infla la superficie), salvo si la pieza se movió entre pasadas
+    /// (volteada o girada para completar el lado al que no se llegaba): entonces hace falta para unirlas.
+    @Test func objectMaskingOnlyWhenThePartMovedBetweenPasses() {
+        var manifest = SessionManifest(name: "guiada", captureMode: .heif48)
+        let pass1 = GuidedCaptureInfo.Pass(id: 1, flipped: false, center: Vector3(x: 0, y: 0, z: 0), radius: 0.05, height: 0.1,
+                                           tableHeight: 0, targetsTotal: 60)
+        manifest.guided = GuidedCaptureInfo(passes: [pass1])
+        #expect(AutoPipeline.settings(for: manifest).objectMasking == false)
+        var turned = pass1
+        turned.id = 2
+        turned.rotationDegrees = 180
+        manifest.guided = GuidedCaptureInfo(passes: [pass1, turned])
+        #expect(AutoPipeline.settings(for: manifest).objectMasking == true)
+        var flipped = pass1
+        flipped.id = 2
+        flipped.flipped = true
+        manifest.guided = GuidedCaptureInfo(passes: [pass1, flipped])
+        #expect(AutoPipeline.settings(for: manifest).objectMasking == true)
+        manifest.guided = nil
+        #expect(AutoPipeline.settings(for: manifest).objectMasking == true, "manual: no hay otra forma de quitar el entorno")
+    }
+
     /// La malla acotada a la pieza: la caja va en el sistema del modelo y contiene el volumen orientado entero (sin
     /// `transform`, que en RealityKit mueve el modelo de salida).
     @Test func partVolumeBoundsContainTheOrientedBoxInModelCoordinates() {
