@@ -2,8 +2,8 @@ import Foundation
 
 /// Cómo se prepara la malla de una sesión para imprimir. Va en `session.json` para que el STL, el 3MF, la estimación
 /// y el asistente usen siempre lo mismo; el modelo reconstruido no se toca.
-public struct PrintPrep: Codable, Sendable, Equatable {
-    public enum Surface: Codable, Sendable, Equatable {
+public struct PrintPrep: Codable, Sendable, Hashable {
+    public enum Surface: Codable, Sendable, Hashable {
         /// Sin compensar.
         case off
         /// Lo que digan las cotas del calibre, si las hay y lo determinan; si no, nada.

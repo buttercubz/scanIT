@@ -336,3 +336,38 @@ asistente lo recibe.
 **Pendiente**: probar en el iPhone la detección de la hoja como mesa; los identificadores de los laminadores no se pudieron comprobar (no hay ninguno
 instalado en este Mac).
 
+## Procesamiento: precisión de la malla (petición del usuario)
+
+**Validación con verdad de terreno** (`scanit compare`: superficie reconstruida − verdad en el sistema de la hoja, con y
+sin la posición; una traslación no cambia ninguna cota):
+
+| Escena sintética | Con el recorte de RealityKit | Sin él, malla acotada a la pieza |
+|---|---|---|
+| Piedra (redondeada, 107 × 93 × 83 mm) | +0,65 mm (laterales +0,91) | **−0,02 mm** (P10 −0,08 · P90 +0,03) |
+| Escuadra (70 × 45 × 12 + Ø10 + Ø16) | −0,02 mm · Ø10,03 | **−0,02 mm · Ø9,98 · Ø16,01 · ejes 35,97** |
+
+El «inflado» que se veía venía del recorte automático de RealityKit (`isObjectMaskingEnabled`): en piezas redondeadas
+y altas ensancha los laterales 0,4–0,9 mm; quitarlo nunca empeora. En la captura del usuario (hub USB‑C, copia en el
+scratchpad) la hoja reconstruida pasó de +1,06 mm a +0,26 mm sobre el papel real.
+
+**Cambios**
+- Capturas guiadas: sin el recorte de RealityKit y la malla **acotada a la pieza** en una segunda fase de la misma sesión
+  (poses → alineación con ARKit → caja del cilindro de recorte, en el sistema del modelo; el `transform` de `Geometry`
+  mueve el modelo de salida, así que no se usa). Sin acotar, los polígonos se iban al entorno (5 150 triángulos para el
+  hub frente a 25 990 acotado). Manual: se mantiene el recorte de RealityKit (no hay otro modo de quitar el entorno).
+- Hoja reconstruida medida (`SurfaceBias`, `scanit bias`): el corte de la base va por encima de esa capa (mediana +
+  3σ + 0,4 mm) y la base baja a ella; las solapas de hoja pegadas al pie se quitan. Hub: de 177 × 177 × 105 mm (con
+  el disco de hoja) a 35,9 × 123,4 × 105 mm; escuadra: de 77,6 × 51,1 a 72,7 × 46,9 (placa 70,1 × 45,2).
+- Pieza con poca textura: si RealityKit alinea menos del 75 % de las fotos, se repite con `featureSensitivity` alta.
+- **Precisión de la pieza** (por escaneo, en `session.json`, Inspector › Exportar): reparar, compensar la superficie
+  (con cotas, no o a mano), ajustar escala y superficie a las cotas del calibre (`DimensionFit`, bayesiano: separa escala
+  de inflado con una cota exterior y un agujero) y enderezar caras planas y agujeros (`FeatureSnap`; un agujero con cota
+  queda exactamente a esa medida). Lo aplican el STL del proceso, el 3MF, la exportación y la estimación; el resumen
+  va a `exports/print_prep.json` y al asistente, que puede proponer estos ajustes.
+- Motores nuevos en ScanCore (agentes en paralelo, fusionados): `SurfaceOffset` (desplazamiento a inglete), `FeatureSnap`,
+  `DimensionFit` (30 tests) y la escuadra sintética `scanit synth --part bracket` (5 tests).
+
+**Pendiente**: comprobar con calibre una pieza real (p. ej. el hub: grosor, ancho y alto del cuerpo) procesada sin el
+recorte de RealityKit; la base queda ~0,2 mm baja en la escuadra (posición de la tapa); el modo manual sigue con el
+recorte de RealityKit (inflado posible: compensar con cotas).
+

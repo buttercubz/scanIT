@@ -127,10 +127,17 @@ public final class ReconRunner: @unchecked Sendable {
             self.extents = extents
         }
 
+        /// Caja alineada con los ejes del modelo que contiene la orientada. Sin `transform`: en `Geometry` esa
+        /// transformación mueve el modelo de salida (y dejaría de casar con las poses), no la caja.
         var geometry: PhotogrammetrySession.Request.Geometry {
             let rotation = simd_quatf(from: [0, 1, 0], to: simd_normalize(up))
-            return .init(bounds: BoundingBox(min: -extents / 2, max: extents / 2),
-                         transform: Transform(scale: .one, rotation: rotation, translation: center))
+            var lo = SIMD3<Float>(repeating: .infinity), hi = -lo
+            for sx in [-0.5, 0.5] as [Float] { for sy in [-0.5, 0.5] as [Float] { for sz in [-0.5, 0.5] as [Float] {
+                let corner = center + rotation.act(extents * SIMD3(sx, sy, sz))
+                lo = simd_min(lo, corner)
+                hi = simd_max(hi, corner)
+            } } }
+            return .init(bounds: BoundingBox(min: lo, max: hi))
         }
     }
 

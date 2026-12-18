@@ -1010,6 +1010,17 @@ public final class StudioModel {
         case .reprocess:
             if let detail = ReconSettings.Detail(rawValue: action.value) { detailOverride[folder.root] = detail }
             process(folder.root)
+        case .setSurfaceCompensation, .setStraighten, .setFitToDimensions:
+            guard let current = selected?.manifest else { return }
+            var prep = current.printPrep ?? PrintPrep()
+            switch action.kind {
+            case .setSurfaceCompensation:
+                prep.surface = action.value == "auto" ? .auto : action.value == "off" ? .off
+                    : Double(action.value.replacingOccurrences(of: ",", with: ".")).map { .manual($0) } ?? prep.surface
+            case .setStraighten: prep.straighten = action.value == "true"
+            default: prep.fitToDimensions = action.value == "true"
+            }
+            setPrintPrep(prep)
         }
     }
 
@@ -1347,9 +1358,13 @@ public final class StudioModel {
         didSet { UserDefaults.standard.set(xyOffsetMillimeters, forKey: "xyOffsetMillimeters") }
     }
 
-    /// Reparar la malla al exportar (huecos pequeños, piezas sueltas, orientación) sin tocar el modelo de la sesión.
-    public var repairForPrint = UserDefaults.standard.object(forKey: "repairForPrint") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(repairForPrint, forKey: "repairForPrint") }
+    /// Preparación para imprimir de la sesión elegida (reparar, compensar la superficie, cotas, enderezar). Se guarda
+    /// en la sesión y rehace el STL: el STL, el 3MF, la estimación y el asistente usan siempre lo mismo.
+    public func setPrintPrep(_ prep: PrintPrep) {
+        guard let s = selected, (s.manifest.printPrep ?? PrintPrep()) != prep,
+              mutateSelected(invalidating: true, { $0.printPrep = prep }),
+              let item = sessions.first(where: { $0.id == s.id }) else { return }
+        rebuildSTL(item, because: "la preparación para imprimir")
     }
     /// Pared mínima que sale sólida (0,8 mm = dos perímetros con boquilla de 0,4).
     public var minWallThickness = UserDefaults.standard.object(forKey: "minWallThickness") as? Double ?? 0.8 {
@@ -1361,14 +1376,16 @@ public final class StudioModel {
         public var check: MeshRepair.PrintCheck
         public var thinPointsInModel: [SIMD3<Float>]
         public var estimate: PrintEstimate.Result?
+        public var prep: PrintPrepReport
     }
     public var printStatus: [URL: PrintStatus] = [:]
 
     /// Calcula la comprobación (reparación + paredes finas) y la estimación con los ajustes de ahora, y deja la
     /// comprobación en `exports/print_check.json` (el asistente la lee).
-    nonisolated static func computePrintStatus(folder: SessionFolder, repair: Bool, minWall: Double, material: PrintMaterial,
+    nonisolated static func computePrintStatus(folder: SessionFolder, minWall: Double, material: PrintMaterial,
                                                adjust: PrintAdjust.Options) throws -> PrintStatus {
-        let part = try PrintPart.load(folder: folder)
+        let prepared = try PrintPart.prepare(folder: folder)
+        let part = prepared.part
         let (repaired, check) = MeshRepair.printCheck(part.mesh, minWallThickness: minWall)
         try? ScanJSON.encoder().encode(check).write(to: folder.exportsDirectory.appending(path: "print_check.json"), options: .atomic)
         let frame = part.frame
@@ -1376,16 +1393,16 @@ public final class StudioModel {
             let q = SIMD3<Double>(r.thinnestPoint.x, r.thinnestPoint.y, r.thinnestPoint.z)
             return SIMD3<Float>(frame.rotation.inverse.act(q - frame.translation) / frame.scale)
         }
-        var mesh = repair ? repaired.mesh : part.mesh
+        var mesh = prepared.report.prep.repair ? repaired.mesh : part.mesh
         if !adjust.isIdentity { mesh = PrintAdjust.apply(mesh, options: adjust) }
         let estimate = PrintEstimate.estimate(mesh: mesh, analysis: MeshAnalyzer.analyze(mesh), material: material)
-        return PrintStatus(check: check, thinPointsInModel: thin, estimate: estimate)
+        return PrintStatus(check: check, thinPointsInModel: thin, estimate: estimate, prep: prepared.report)
     }
 
     public func refreshPrintStatus(_ item: SessionItem) async {
-        let folder = item.folder, repair = repairForPrint, minWall = minWallThickness, material = printMaterial, adjust = printAdjust
+        let folder = item.folder, minWall = minWallThickness, material = printMaterial, adjust = printAdjust
         if let status = try? await Task.detached(priority: .utility, operation: {
-            try Self.computePrintStatus(folder: folder, repair: repair, minWall: minWall, material: material, adjust: adjust)
+            try Self.computePrintStatus(folder: folder, minWall: minWall, material: material, adjust: adjust)
         }).value {
             printStatus[item.id] = status
         } else {
@@ -1401,11 +1418,10 @@ public final class StudioModel {
     public var installedSlicers: [SlicerApps.Installed] { SlicerApps.installed() }
 
     /// Escribe la pieza para imprimir (mm, Z arriba, apoyada), con los ajustes de impresión.
-    nonisolated static func writePrintFile(folder: SessionFolder, format: ExportFormat, adjust: PrintAdjust.Options, repair: Bool,
+    nonisolated static func writePrintFile(folder: SessionFolder, format: ExportFormat, adjust: PrintAdjust.Options,
                                            to url: URL) throws -> (size: SIMD3<Float>, triangles: Int, source: ScaleSource) {
-        let part = try PrintPart.load(folder: folder)
-        let base = repair ? MeshRepair.repair(part.mesh).mesh : part.mesh
-        let mesh = adjust.isIdentity ? base : PrintAdjust.apply(base, options: adjust)
+        let part = try PrintPart.prepare(folder: folder).part
+        let mesh = adjust.isIdentity ? part.mesh : PrintAdjust.apply(part.mesh, options: adjust)
         var lo = SIMD3<Float>(repeating: .infinity), hi = -lo
         for v in mesh.positions { lo = simd_min(lo, v); hi = simd_max(hi, v) }
         switch format {
@@ -1448,8 +1464,7 @@ public final class StudioModel {
         Task {
             defer { exportBusy = false }
             do {
-                let repair = repairForPrint
-                let r = try await Task.detached { try Self.writePrintFile(folder: folder, format: format, adjust: adjust, repair: repair, to: url) }.value
+                let r = try await Task.detached { try Self.writePrintFile(folder: folder, format: format, adjust: adjust, to: url) }.value
                 let size = String(format: "%.1f × %.1f × %.1f mm", r.size.x, r.size.y, r.size.z)
                 log.append(LogLine(kind: .output, text: "«\(url.lastPathComponent)»: \(size) · \(r.triangles) triángulos"))
                 if let then {

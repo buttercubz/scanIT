@@ -38,7 +38,7 @@ public enum PrintPart {
     @discardableResult
     public static func export3MF(folder: SessionFolder, adjust: PrintAdjust.Options = .none, factorOverride: Double? = nil,
                                  bedCenter: SIMD2<Double>? = nil, to destination: URL? = nil) throws -> ThreeMFWriter.Summary {
-        let part = try load(folder: folder, factorOverride: factorOverride)
+        let part = try prepare(folder: folder, factorOverride: factorOverride).part
         let mesh = adjust.isIdentity ? part.mesh : PrintAdjust.apply(part.mesh, options: adjust)
         return try ThreeMFWriter.write(mesh: mesh, name: part.name, to: destination ?? threeMFURL(for: folder), bedCenter: bedCenter)
     }

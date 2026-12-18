@@ -70,6 +70,10 @@ public enum STLExport {
         public var alignedToTable: Bool
         /// Recorte con el volumen de la captura guiada, si se aplicó.
         public var crop: MeshCrop.Report?
+        /// Lo que se hizo para imprimir (reparar, compensar, cotas, enderezar).
+        public var prep: PrintPrepReport
+        /// La malla escrita (mm), para no volver a cargarla.
+        public var mesh: TriangleMesh
     }
 
     /// - Parameter alignToSheet: `nil` = automático (alinear si hay escala por hoja). Si no se alinea,
@@ -78,16 +82,21 @@ public enum STLExport {
     public static func export(folder: SessionFolder, factorOverride: Double? = nil, alignToSheet: Bool? = nil,
                               convertYUpToZUp: Bool = true, placeOnBed: Bool = true,
                               to destination: URL? = nil) throws -> Report {
-        // Misma malla en mm que el 3MF (`PrintPart`): recortada, a escala, Z arriba y apoyada en la cama.
-        let part = try PrintPart.load(folder: folder, factorOverride: factorOverride, alignToSheet: alignToSheet,
-                                      convertYUpToZUp: convertYUpToZUp, placeOnBed: placeOnBed)
+        // Misma malla en mm que el 3MF (`PrintPart`): recortada, a escala, Z arriba, apoyada en la cama y preparada para
+        // imprimir como diga la sesión (reparada, compensada, ajustada a las cotas…).
+        let prepared = try PrintPart.prepare(folder: folder, factorOverride: factorOverride, alignToSheet: alignToSheet,
+                                             convertYUpToZUp: convertYUpToZUp, placeOnBed: placeOnBed)
+        let part = prepared.part
         let frame = part.frame
+        if destination == nil {
+            try? ScanJSON.encoder().encode(prepared.report).write(to: PrintPrepReport.url(for: folder), options: .atomic)
+        }
         var options = STLWriter.Options(scale: 1, convertYUpToZUp: false, placeOnBed: false)
         options.header = "scanIT \(part.name) escala=\(String(format: "%.5f", frame.factor)) (\(frame.source.rawValue)) mm"
             + (frame.alignedToSheet ? " hoja" : frame.alignedToTable ? " mesa" : "") + (part.cropReport != nil ? " recortada" : "")
         let url = destination ?? folder.scaledSTLURL
         let summary = try STLWriter.writeBinary(mesh: part.mesh, to: url, options: options)
         return Report(url: url, summary: summary, factor: frame.factor, source: frame.source, alignedToSheet: frame.alignedToSheet,
-                      alignedToTable: frame.alignedToTable, crop: part.cropReport)
+                      alignedToTable: frame.alignedToTable, crop: part.cropReport, prep: prepared.report, mesh: part.mesh)
     }
 }

@@ -42,6 +42,12 @@ public struct ProposedAction: Codable, Sendable, Equatable, Identifiable {
         case excludePhotos = "exclude_photos"
         /// Volver a procesar con otro detalle (`value`: reduced, medium, full, raw).
         case reprocess
+        /// Compensar la superficie inflada al preparar para imprimir (`value`: auto, off o mm hacia dentro, p. ej. 0.3).
+        case setSurfaceCompensation = "set_surface_compensation"
+        /// Aplanar caras y redondear agujeros/resaltes (`value`: true/false).
+        case setStraighten = "set_straighten"
+        /// Ajustar escala y superficie a las cotas del calibre (`value`: true/false).
+        case setFitToDimensions = "set_fit_to_dimensions"
     }
 
     public var id: String { kind.rawValue + ":" + value }
@@ -141,7 +147,7 @@ public final class AssistantToolbox: @unchecked Sendable {
                                                   "feature_ids": ["type": "array", "items": ["type": "string"]],
                                                   "explanation": ["type": "string"]]]),
             ToolSpec(name: "propose_action",
-                     description: "Propone un cambio que la app puede aplicar con un clic (el usuario decide). kind y value: recalculate_scale_with_sheet (value \"\"), prefer_scale_source (value markers | lidar | caliper | arkit), set_crop (value true | false), set_align_to_sheet (value true | false), exclude_photos (value índices separados por comas, p. ej. \"28,32,33\"), reprocess (value reduced | medium | full | raw). title: frase corta de lo que hará; reason: por qué, citando IDs o datos.",
+                     description: "Propone un cambio que la app puede aplicar con un clic (el usuario decide). kind y value: recalculate_scale_with_sheet (value \"\"), prefer_scale_source (value markers | lidar | caliper | arkit), set_crop (value true | false), set_align_to_sheet (value true | false), exclude_photos (value índices separados por comas, p. ej. \"28,32,33\"), reprocess (value reduced | medium | full | raw), set_surface_compensation (value auto | off | mm hacia dentro, p. ej. \"0.3\"), set_straighten (value true | false: aplanar caras y redondear agujeros al preparar para imprimir), set_fit_to_dimensions (value true | false). title: frase corta de lo que hará; reason: por qué, citando IDs o datos.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["kind", "title", "reason", "value"],
                                    "properties": ["kind": ["type": "string", "enum": .array(ProposedAction.Kind.allCases.map { .string($0.rawValue) })],
                                                   "title": ["type": "string"], "reason": ["type": "string"], "value": ["type": "string"]]]),
@@ -267,6 +273,13 @@ public final class AssistantToolbox: @unchecked Sendable {
                 guard ["reduced", "medium", "full", "raw"].contains(value) else { throw ToolError.badArguments("value: reduced | medium | full | raw") }
             case .recalculateScaleWithSheet:
                 break
+            case .setSurfaceCompensation:
+                let mm = Double(value.replacingOccurrences(of: ",", with: "."))
+                guard ["auto", "off"].contains(value) || mm.map({ abs($0) <= 2 }) == true else {
+                    throw ToolError.badArguments("value: auto | off | mm entre −2 y 2")
+                }
+            case .setStraighten, .setFitToDimensions:
+                guard ["true", "false"].contains(value) else { throw ToolError.badArguments("value: true | false") }
             }
             let action = ProposedAction(kind: kind, title: args["title"]?.string ?? kind.rawValue, reason: args["reason"]?.string ?? "", value: value)
             lock.withLock { if !actions.contains(action) { actions.append(action) } }
@@ -447,6 +460,28 @@ extension AssistantToolbox {
                 lines.append(String(format: "- %@: pared de %.2f mm (mediana %.2f) en (%.0f, %.0f, %.0f) mm, %.0f mm²",
                                     r.id, r.minThickness, r.medianThickness, r.thinnestPoint.x, r.thinnestPoint.y, r.thinnestPoint.z, r.area))
             }
+        }
+        if let prep = PrintPrepReport.load(folder) {
+            lines.append("\n## Preparación para imprimir (lo que lleva el STL)")
+            if let masking = prep.objectMasking {
+                lines.append(masking ? "- Reconstruida CON el recorte automático de RealityKit: la superficie suele salir inflada 0,4–0,8 mm (validado con escenas sintéticas)."
+                                     : "- Reconstruida SIN el recorte de RealityKit (malla acotada a la pieza): superficie ±0,05 mm en escenas sintéticas.")
+            }
+            if let r = prep.repair {
+                lines.append("- Reparada: \(r.holesFilled) huecos tapados, \(r.holesLeft) sin tapar, \(r.floatersRemoved) piezas sueltas fuera, \(r.watertight ? "cerrada" : "abierta")")
+            }
+            if abs(prep.surfaceOffset) >= 0.01 {
+                lines.append(String(format: "- Superficie desplazada %.2f mm hacia dentro (%@)", prep.surfaceOffset, prep.surfaceSource ?? ""))
+            }
+            if let fit = prep.fit {
+                lines.append(String(format: "- Ajuste a cotas: escala %.4f (σ %.4f), inflado %.2f mm (σ %.2f), error RMS %.2f → %.2f mm",
+                                    fit.scale, fit.scaleSigma, fit.offset, fit.offsetSigma, fit.rmsBefore, fit.rmsAfter))
+            }
+            for d in prep.dimensions {
+                lines.append("- Cota \(d.id) «\(d.name)»: nominal \(String(format: "%.2f", d.nominal)) ± \(String(format: "%.2f", d.tolerance)); malla \(d.before.map { String(format: "%.2f", $0) } ?? "—") → STL \(d.after.map { String(format: "%.2f", $0) } ?? "—")")
+            }
+            if let snap = prep.straighten { lines.append("- Enderezado: \(snap.changes.count) rasgos, máx. \(String(format: "%.2f", snap.maxDisplacement)) mm") }
+            lines.append("- Ajustes: reparar \(prep.prep.repair), superficie \(prep.prep.surface), ajustar a cotas \(prep.prep.fitToDimensions), enderezar \(prep.prep.straighten)")
         }
         if !m.knownDimensions.isEmpty {
             lines.append("\n## Cotas que dio el usuario: \(m.knownDimensions.count) (ver check_known_dimensions)")

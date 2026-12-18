@@ -175,17 +175,18 @@ public enum Guide {
                 "Arriba verás la **precisión estimada** en mm sobre tu pieza (también en el aviso «STL listo» y en el iPhone).",
             ]),
         GuideStep(
-            id: "stl", symbol: "printer", title: "Exporta el STL",
-            text: "Con la pieza procesada, **Exportar STL** es el botón principal de la barra (⌘E): eliges dónde guardarlo y sale con el nombre del escaneo, en milímetros.",
+            id: "stl", symbol: "printer", title: "Exporta para imprimir",
+            text: "Con la pieza procesada, **Exportar para imprimir** es el botón principal de la barra (⌘E): STL o 3MF, con el nombre del escaneo, en milímetros.",
             points: [
                 "Inspector › Exportar: «Aislar la pieza» y «Apoyar como estaba sobre la hoja» (plana sobre la cama de la impresora). Al cambiarlos, el STL se rehace solo.",
+                "«Precisión de la pieza»: reparar la malla, compensar la superficie, ajustar a tus cotas de calibre y enderezar caras planas y agujeros. Se guarda en el escaneo y va en el STL, el 3MF y la estimación.",
                 "El proceso automático también deja una copia en la carpeta exports de la sesión («Mostrar el STL»).",
             ]),
         GuideStep(
             id: "diagnostico", symbol: "stethoscope", title: "Diagnóstico y cotas",
             text: "Segmento **Diagnóstico**: huecos, partes sueltas, zonas vistas por pocas cámaras y planos o cilindros detectados.",
             points: [
-                "Si conoces medidas de la pieza, añádelas en «Cotas conocidas» para ver cuánto se desvía el escaneo.",
+                "Si conoces medidas de la pieza, añádelas en «Cotas conocidas»: verás cuánto se desvía el escaneo y, con «Ajustar a mis cotas», el STL se corrige con ellas (una cota exterior y un agujero bastan para separar escala e inflado).",
             ]),
         GuideStep(
             id: "asistente", symbol: "sparkles", title: "Asistente con IA (opcional)",

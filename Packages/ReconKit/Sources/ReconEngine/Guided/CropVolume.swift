@@ -16,6 +16,8 @@ public struct CropVolume: Codable, Sendable, Equatable {
         /// Tras tapar, la base baja esto (unidades del modelo, contra la normal) hasta el papel tal como se reconstruyó:
         /// el corte va por encima de la capa de hoja que deja RealityKit y la pieza conserva su altura.
         public var baseDrop: Double?
+        /// mm por unidad del modelo (con la hoja medida): para quitar las solapas de hoja pegadas al pie.
+        public var millimetersPerUnit: Double?
 
         public var n: SIMD3<Double> { SIMD3(normal[0], normal[1], normal[2]) }
         public func distance(_ p: SIMD3<Double>) -> Double { simd_dot(n, p) - offset }
@@ -106,7 +108,8 @@ public struct CropVolume: Codable, Sendable, Equatable {
                 drop = (cut - paper.millimeters) / k
             }
             planes.append(Plane(pass: guided.passes.first { !$0.flipped }?.id ?? primary.id, normal: [n.x, n.y, n.z],
-                                offset: offsetMM / k + epsilon, capsBase: !multiPass, baseDrop: drop))
+                                offset: offsetMM / k + epsilon, capsBase: !multiPass, baseDrop: drop,
+                                millimetersPerUnit: drop == nil ? nil : k))
             // El cilindro empieza en la hoja (si el iPhone situó la pieza a ojo, su «mesa» supuesta podía quedar
             // por encima de la base real y recortarla).
             let along = simd_dot(n, up)
@@ -163,6 +166,11 @@ public enum MeshCrop {
         // Lateral y altura: por el centro del triángulo (lo de fuera es entorno, lejos de la pieza).
         triangles = triangles.filter { t in
             volume.containsLaterally((positions[Int(t.x)] + positions[Int(t.y)] + positions[Int(t.z)]) / 3)
+        }
+
+        // Solapas de hoja que se quedan pegadas al pie de la pieza (por encima del corte, fuera de su huella).
+        for plane in volume.planes where plane.capsBase && plane.baseDrop != nil {
+            if let k = plane.millimetersPerUnit { triangles = removeSkirt(triangles, positions: &positions, plane: plane, millimetersPerUnit: k) }
         }
 
         let (kept, removed) = dropSmallComponents(triangles, positions: positions, minFraction: minComponentFraction)
@@ -307,6 +315,62 @@ public enum MeshCrop {
 
     /// Bucles de aristas de borde que están en el plano → triangulación por recorte de orejas, orientada hacia fuera
     /// de la pieza (−normal del plano).
+    /// Solapas de hoja pegadas al pie: triángulos que no suben más de 1,5 mm sobre el corte y caen fuera de la huella
+    /// (con 2 mm de margen) de lo que hay a más de 3 mm. Se quitan y el borde que dejan baja al plano del corte para que
+    /// la tapa lo cierre. Si no hay nada por encima (pieza plana y fina), no se toca.
+    static func removeSkirt(_ triangles: [SIMD3<UInt32>], positions: inout [SIMD3<Double>], plane: CropVolume.Plane,
+                            millimetersPerUnit k: Double) -> [SIMD3<UInt32>] {
+        guard k > 0 else { return triangles }
+        let n = simd_normalize(plane.n)
+        let helper: SIMD3<Double> = abs(n.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
+        let u = simd_normalize(simd_cross(helper, n)), v = simd_cross(n, u)
+        let cell = 1 / k, band = 1.5 / k, upper = 3 / k
+        func key(_ p: SIMD3<Double>) -> SIMD2<Int32> {
+            SIMD2(Int32((simd_dot(p, u) / cell).rounded(.down)), Int32((simd_dot(p, v) / cell).rounded(.down)))
+        }
+        // Huella de lo que sube de 3 mm: los triángulos enteros rasterizados (una malla diezmada tiene caras grandes y
+        // pocos vértices; con solo los vértices quedarían huecos en la huella).
+        var footprint = Set<SIMD2<Int32>>()
+        for t in triangles {
+            let a = positions[Int(t.x)], b = positions[Int(t.y)], c = positions[Int(t.z)]
+            guard max(plane.distance(a), plane.distance(b), plane.distance(c)) > upper else { continue }
+            let longest = max(simd_distance(a, b), simd_distance(b, c), simd_distance(c, a))
+            let m = min(200, max(1, Int((longest / (0.5 * cell)).rounded(.up))))
+            for i in 0...m { for j in 0...(m - i) {
+                let wa = Double(i) / Double(m), wb = Double(j) / Double(m)
+                footprint.insert(key(a * wa + b * wb + c * (1 - wa - wb)))
+            } }
+        }
+        guard !footprint.isEmpty else { return triangles }
+        var dilated = footprint
+        for c in footprint {
+            for dx in Int32(-2)...2 { for dy in Int32(-2)...2 where dx * dx + dy * dy <= 4 { dilated.insert(c &+ SIMD2(dx, dy)) } }
+        }
+        var kept: [SIMD3<UInt32>] = []
+        kept.reserveCapacity(triangles.count)
+        var removed = 0
+        for t in triangles {
+            let a = positions[Int(t.x)], b = positions[Int(t.y)], c = positions[Int(t.z)]
+            if max(plane.distance(a), plane.distance(b), plane.distance(c)) < band, !dilated.contains(key((a + b + c) / 3)) {
+                removed += 1
+                continue
+            }
+            kept.append(t)
+        }
+        guard removed > 0 else { return triangles }
+        var directed = Set<UInt64>()
+        for t in kept { for (p, q) in [(t.x, t.y), (t.y, t.z), (t.z, t.x)] { directed.insert(UInt64(p) << 32 | UInt64(q)) } }
+        for e in directed {
+            let p = UInt32(e >> 32), q = UInt32(e & 0xFFFF_FFFF)
+            guard !directed.contains(UInt64(q) << 32 | UInt64(p)) else { continue }
+            for i in [p, q] {
+                let d = plane.distance(positions[Int(i)])
+                if d > 0, d < band * 1.001 { positions[Int(i)] -= d * n }
+            }
+        }
+        return kept
+    }
+
     static func capHoles(_ triangles: [SIMD3<UInt32>], positions: inout [SIMD3<Double>], plane: CropVolume.Plane) -> [SIMD3<UInt32>] {
         // Aristas dirigidas de borde: las que no tienen su gemela inversa.
         var directed = Set<UInt64>()

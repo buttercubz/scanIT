@@ -487,6 +487,61 @@ struct ExportPane: View {
     }
 }
 
+/// Lo que se hizo a la malla para imprimir y cómo quedan las cotas del calibre.
+struct PrepSummary: View {
+    let report: PrintPrepReport
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let fit = report.fit {
+                Text(String(format: "Cotas: escala ×%.4f · superficie %@ mm · error %@ → %@ mm",
+                            report.scaleCorrection, ScalePrecision.mm(fit.offset).replacingOccurrences(of: " mm", with: ""),
+                            ScalePrecision.mm(fit.rmsBefore), ScalePrecision.mm(fit.rmsAfter)))
+            }
+            if abs(report.surfaceOffset) >= 0.01 {
+                Text("Superficie desplazada \(ScalePrecision.mm(report.surfaceOffset)) hacia dentro (\(report.surfaceSource == "cotas" ? "por tus cotas" : "a mano")).")
+            }
+            if let snap = report.straighten {
+                let planes = snap.changes.filter { $0.kind == "plane" }.count, cylinders = snap.changes.filter { $0.kind == "cylinder" }.count
+                Text("Enderezadas \(planes) caras y \(cylinders) cilindros (máx. \(ScalePrecision.mm(snap.maxDisplacement))).")
+            }
+            ForEach(report.dimensions, id: \.id) { d in
+                DimensionLine(dimension: d)
+            }
+            ForEach(report.notes, id: \.self) { note in
+                Label(note, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+    }
+}
+
+private struct DimensionLine: View {
+    let dimension: PrintPrepReport.Dimension
+
+    var body: some View {
+        let d = dimension
+        let ok = d.after.map { abs($0 - d.nominal) <= d.tolerance }
+        HStack(spacing: 4) {
+            Image(systemName: ok == nil ? "questionmark.circle" : ok! ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .foregroundStyle(ok == nil ? Color.secondary : ok! ? Color.green : Color.red)
+            Text(d.name).lineLimit(1)
+            Spacer(minLength: 4)
+            Text(String(format: "%.2f", d.nominal)).monospacedDigit()
+            if let before = d.before {
+                Text("·").foregroundStyle(.tertiary)
+                Text(String(format: "%.2f", before)).monospacedDigit().strikethrough(d.after != nil && abs(d.after! - before) > 0.005)
+            }
+            if let after = d.after, d.before.map({ abs(after - $0) > 0.005 }) ?? true {
+                Image(systemName: "arrow.right").imageScale(.small)
+                Text(String(format: "%.2f", after)).monospacedDigit().foregroundStyle(ok == true ? .primary : .secondary)
+            }
+        }
+        .help("Nominal · medida en la malla reconstruida → medida en la malla preparada (tolerancia ±\(String(format: "%.2f", d.tolerance)) mm)")
+    }
+}
+
 /// Del escaneo a la impresora: formato, material, ajustes, comprobación, estimación, exportar y abrir en el laminador.
 struct PrintSection: View {
     @Environment(StudioModel.self) private var model
@@ -498,11 +553,75 @@ struct PrintSection: View {
         var stamp: Date?
         var material: PrintMaterial
         var shrinkXY, shrinkZ, offset, minWall: Double
-        var repair: Bool
+        var prep: PrintPrep
+    }
+
+    private var prep: PrintPrep { item.manifest.printPrep ?? PrintPrep() }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<PrintPrep, T>) -> Binding<T> {
+        Binding(get: { prep[keyPath: keyPath] }, set: { value in
+            var p = prep
+            p[keyPath: keyPath] = value
+            model.setPrintPrep(p)
+        })
+    }
+
+    private enum SurfaceMode: Hashable { case auto, off, manual }
+    private var surfaceMode: Binding<SurfaceMode> {
+        Binding(get: {
+            switch prep.surface { case .auto: .auto; case .off: .off; case .manual: .manual }
+        }, set: { mode in
+            var p = prep
+            switch mode {
+            case .auto: p.surface = .auto
+            case .off: p.surface = .off
+            case .manual:
+                // Punto de partida: lo que dijeron las cotas, o lo típico con el recorte de RealityKit.
+                let suggested = model.printStatus[item.id]?.prep.fit?.offset ?? 0.3
+                p.surface = .manual((suggested * 100).rounded() / 100)
+            }
+            model.setPrintPrep(p)
+        })
+    }
+    private var manualOffset: Binding<Double> {
+        Binding(get: { if case .manual(let v) = prep.surface { v } else { 0 } },
+                set: { v in var p = prep; p.surface = .manual(v); model.setPrintPrep(p) })
     }
 
     var body: some View {
         @Bindable var model = model
+        Section {
+            Toggle("Reparar la malla", isOn: binding(\.repair))
+                .help("Cierra huecos de hasta 30 mm de perímetro, quita piezas sueltas y orienta las caras. Lo inventado al tapar se marca en la comprobación.")
+            Picker("Compensar superficie", selection: surfaceMode) {
+                Text("Con mis cotas").tag(SurfaceMode.auto)
+                Text("No").tag(SurfaceMode.off)
+                Text("A mano").tag(SurfaceMode.manual)
+            }
+            .help("La fotogrametría puede dejar la superficie algo «inflada»: las cotas exteriores salen grandes y los agujeros pequeños. «Con mis cotas» lo calcula con las medidas de calibre que des en Diagnóstico.")
+            if case .manual = prep.surface {
+                LabeledContent("Hacia dentro") {
+                    TextField("0,3", value: manualOffset, format: .number.precision(.fractionLength(0...2)))
+                        .multilineTextAlignment(.trailing).frame(width: 60)
+                    Text("mm").foregroundStyle(.secondary)
+                }
+            }
+            Toggle("Ajustar a mis cotas", isOn: binding(\.fitToDimensions))
+                .disabled(item.manifest.knownDimensions.isEmpty)
+                .help(item.manifest.knownDimensions.isEmpty
+                      ? "Añade medidas de calibre en Diagnóstico › Cotas conocidas."
+                      : "Corrige escala y superficie con las medidas de calibre (solo si lo determinan y es creíble).")
+            Toggle("Enderezar caras y agujeros", isOn: binding(\.straighten))
+                .help("Aplana las caras planas y redondea agujeros y resaltes detectados (piezas mecánicas). Un agujero con cota de diámetro queda exactamente a esa medida.")
+            if let report = model.printStatus[item.id]?.prep {
+                PrepSummary(report: report)
+            }
+        } header: {
+            Text("Precisión de la pieza")
+        } footer: {
+            Text("Se guarda en el escaneo y se aplica al STL, al 3MF y a la estimación; la reconstrucción no cambia.")
+        }
+
         Section {
             Picker("Formato", selection: $model.exportFormat) {
                 ForEach(StudioModel.ExportFormat.allCases) { Text($0.title).tag($0) }
@@ -511,8 +630,6 @@ struct PrintSection: View {
             Picker("Material", selection: $model.printMaterial) {
                 ForEach(PrintMaterial.allCases) { Text($0.displayName).tag($0) }
             }
-            Toggle("Reparar para imprimir", isOn: $model.repairForPrint)
-                .help("Cierra huecos de hasta 30 mm de perímetro, quita piezas sueltas y orienta las caras. Lo inventado al tapar se marca en la comprobación.")
             LabeledContent("Contracción XY") {
                 TextField("0", value: $model.shrinkXYPercent, format: .number.precision(.fractionLength(0...2)))
                     .multilineTextAlignment(.trailing).frame(width: 60)
@@ -576,8 +693,8 @@ struct PrintSection: View {
                 LabeledContent("Capas", value: "\(e.layerCount)")
                 Text(PrintEstimate.disclaimer).font(.caption).foregroundStyle(.secondary)
             } else if model.printStatus[item.id] != nil {
-                Text(model.repairForPrint ? "La malla sigue abierta tras repararla (huecos grandes): sin volumen no se puede estimar."
-                                          : "La malla no está cerrada: activa «Reparar para imprimir» para estimar.")
+                Text(prep.repair ? "La malla sigue abierta tras repararla (huecos grandes): sin volumen no se puede estimar."
+                                 : "La malla no está cerrada: activa «Reparar la malla» para estimar.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         } header: {
@@ -585,7 +702,7 @@ struct PrintSection: View {
         }
         .task(id: StatusKey(session: item.id, stamp: item.autoReport?.finishedAt ?? item.meshStamp, material: model.printMaterial,
                             shrinkXY: model.shrinkXYPercent, shrinkZ: model.shrinkZPercent, offset: model.xyOffsetMillimeters,
-                            minWall: model.minWallThickness, repair: model.repairForPrint)) {
+                            minWall: model.minWallThickness, prep: prep)) {
             guard item.hasModel else { return }
             computing = true
             await model.refreshPrintStatus(item)

@@ -1,6 +1,7 @@
 import Foundation
 import simd
 import Testing
+import RealityKit
 @testable import ReconEngine
 @testable import ScanCore
 
@@ -183,6 +184,45 @@ struct GuidedProcessingTests {
         #expect(abs(minY - 0.001) < 1e-5, "base al nivel de la hoja reconstruida: \(minY)")
         #expect(after.positions.contains { $0.y > 0.039 })
         #expect(MeshAnalyzer.analyze(after).boundaryEdges == 0, "cerrada tras bajar la base")
+    }
+
+    /// Una solapa de hoja pegada al pie (escuadra sintética: +7 mm de largo en el STL) se quita; la pieza, no.
+    @Test func skirtOfPaperAtTheFootIsRemoved() {
+        // Unidades = mm (k = 1). Caja de 40 mm apoyada en el corte (y = 0) y una solapa de 1 mm de alto a su lado.
+        let (boxPositions, boxIndices) = Self.box(min: [-20, 0, -20], max: [20, 40, 20], offset: 0)
+        var positions = boxPositions.map { SIMD3<Double>($0) }
+        var triangles: [SIMD3<UInt32>] = stride(from: 0, to: boxIndices.count, by: 3).map {
+            SIMD3(boxIndices[$0], boxIndices[$0 + 1], boxIndices[$0 + 2])
+        }
+        let boxCount = triangles.count
+        let base = UInt32(positions.count)
+        for i in 0...10 { for j in 0...10 { positions.append([23 + Double(i), 0.5 + 0.05 * Double(j), -5 + Double(j)]) } }
+        for i in 0..<10 { for j in 0..<10 {
+            let a = base + UInt32(i * 11 + j), b = a + 1, c = a + 11, d = c + 1
+            triangles += [SIMD3(a, b, d), SIMD3(a, d, c)]
+        } }
+        let plane = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0, capsBase: true, baseDrop: 0.5, millimetersPerUnit: 1)
+        let kept = MeshCrop.removeSkirt(triangles, positions: &positions, plane: plane, millimetersPerUnit: 1)
+        #expect(kept.count == boxCount, "solo queda la caja")
+        // Sin nada por encima (pieza plana y fina), no se toca nada.
+        let flat = Array(triangles[boxCount...])
+        #expect(MeshCrop.removeSkirt(flat, positions: &positions, plane: plane, millimetersPerUnit: 1).count == flat.count)
+    }
+
+    /// La malla acotada a la pieza: la caja va en el sistema del modelo y contiene el volumen orientado entero (sin
+    /// `transform`, que en RealityKit mueve el modelo de salida).
+    @Test func partVolumeBoundsContainTheOrientedBoxInModelCoordinates() {
+        let up = simd_normalize(SIMD3<Float>(0.2, 1, 0.1))
+        let volume = ReconRunner.PartVolume(center: [0.5, -0.2, 1.0], up: up, extents: [0.2, 0.3, 0.2])
+        let geometry = volume.geometry
+        #expect(geometry.transform == Transform.identity)
+        let box = geometry.bounds
+        let rotation = simd_quatf(from: [0, 1, 0], to: up)
+        for sx in [-0.5, 0.5] as [Float] { for sy in [-0.5, 0.5] as [Float] { for sz in [-0.5, 0.5] as [Float] {
+            let corner = volume.center + rotation.act(volume.extents * SIMD3(sx, sy, sz))
+            #expect(all(corner .>= box.min - 1e-5) && all(corner .<= box.max + 1e-5))
+        } } }
+        #expect(abs(simd_length(box.center - volume.center)) < 1e-5)
     }
 
     /// El visor dibuja la cama (cada 10 mm) bajo la pieza y su caja, en el mismo sistema que el STL.

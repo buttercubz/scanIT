@@ -228,7 +228,10 @@ struct FusionPipelineTests {
         #expect(abs(stl.summary.size.x - 160) < 2)
         #expect(abs(stl.summary.size.z - 160) < 2)
         #expect(abs(stl.summary.boundsMin.z) < 1e-3)
-        #expect(try STLReader.readBinary(url: stl.url).triangles.count == modelMesh.triangleCount)
+        // Sale reparada por defecto (preparación para imprimir): fuera los triángulos degenerados de los polos.
+        let written = try STLReader.readBinary(url: stl.url).triangles.count
+        #expect(written <= modelMesh.triangleCount && written >= modelMesh.triangleCount * 90 / 100, "\(written) de \(modelMesh.triangleCount)")
+        #expect(stl.prep.repair?.watertight == true)
 
         // Verificación con calibre: 2 puntos del modelo en polos opuestos, medidos a 160.4 mm.
         try folder.updateManifest {

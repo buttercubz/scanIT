@@ -1,0 +1,168 @@
+import Foundation
+import simd
+import ScanCore
+
+/// Lo que se hizo a la malla para imprimir. Se guarda en `exports/print_prep.json` junto al STL; lo leen la interfaz y
+/// el asistente.
+public struct PrintPrepReport: Codable, Sendable, Equatable {
+    public struct Repair: Codable, Sendable, Equatable {
+        public var holesFilled: Int
+        public var holesLeft: Int
+        public var floatersRemoved: Int
+        public var flippedTriangles: Int
+        public var watertight: Bool
+    }
+
+    /// Una cota conocida antes y después de preparar la malla (medidas reales sobre cada malla, no previsiones).
+    public struct Dimension: Codable, Sendable, Equatable {
+        public var id: String
+        public var name: String
+        public var nominal: Double
+        public var tolerance: Double
+        public var before: Double?
+        public var after: Double?
+    }
+
+    public var prep: PrintPrep
+    public var repair: Repair?
+    /// Superficie desplazada hacia dentro (mm; positivo = se quitó inflado) y de dónde salió ("cotas", "manual").
+    public var surfaceOffset: Double
+    public var surfaceSource: String?
+    /// Ajuste a las cotas del calibre (escala y superficie), si había cotas resueltas.
+    public var fit: DimensionFit.Result?
+    /// Escala aplicada por las cotas (1 = ninguna).
+    public var scaleCorrection: Double
+    public var straighten: FeatureSnap.Report?
+    public var dimensions: [Dimension]
+    /// RealityKit recortó la pieza con su propia máscara (infla la superficie 0,4–0,8 mm).
+    public var objectMasking: Bool?
+    public var notes: [String]
+
+    public static func url(for folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "print_prep.json") }
+
+    public static func load(_ folder: SessionFolder) -> PrintPrepReport? {
+        guard let data = try? Data(contentsOf: url(for: folder)) else { return nil }
+        return try? ScanJSON.decoder().decode(PrintPrepReport.self, from: data)
+    }
+}
+
+extension PrintPart {
+    public struct Prepared: Sendable {
+        /// La pieza ya preparada (malla en mm, sistema del STL).
+        public var part: Loaded
+        public var report: PrintPrepReport
+    }
+
+    /// Carga la pieza y la prepara para imprimir según `prep` (por defecto, la de la sesión): reparar, compensar la
+    /// superficie, ajustar escala y superficie a las cotas del calibre y, si se pide, aplanar caras y redondear agujeros.
+    public static func prepare(folder: SessionFolder, prep override: PrintPrep? = nil, factorOverride: Double? = nil,
+                               alignToSheet: Bool? = nil, convertYUpToZUp: Bool = true, placeOnBed: Bool = true) throws -> Prepared {
+        var part = try load(folder: folder, factorOverride: factorOverride, alignToSheet: alignToSheet,
+                            convertYUpToZUp: convertYUpToZUp, placeOnBed: placeOnBed)
+        let manifest = try folder.readManifest()
+        let prep = override ?? manifest.printPrep ?? PrintPrep()
+        let masking = ReconSettings.load(from: folder.exportsDirectory.appending(path: "recon_settings.json"))?.objectMasking
+        var report = PrintPrepReport(prep: prep, repair: nil, surfaceOffset: 0, surfaceSource: nil, fit: nil, scaleCorrection: 1,
+                                     straighten: nil, dimensions: [], objectMasking: masking, notes: [])
+        var mesh = part.mesh
+
+        if prep.repair {
+            let r = MeshRepair.repair(mesh)
+            mesh = r.mesh
+            report.repair = .init(holesFilled: r.report.filledHoles.count, holesLeft: r.report.holesLeft.count,
+                                  floatersRemoved: r.report.removedFloaters.count, flippedTriangles: r.report.flippedTriangles,
+                                  watertight: r.report.isWatertight)
+        }
+
+        // Cotas conocidas medidas sobre esta malla (mismo sistema que el STL).
+        let dimensions = manifest.knownDimensions
+        func measure(_ m: TriangleMesh) -> (results: [KnownDimensionResult], features: MeshFeatures) {
+            let features = FeatureExtractor.extract(m)
+            let analysis = MeshAnalyzer.analyze(m)
+            let main = analysis.components.first
+            let bounds = (min: main?.boundsMin.simd ?? analysis.boundsMin.simd, max: main?.boundsMax.simd ?? analysis.boundsMax.simd)
+            let results = KnownDimensionChecker.evaluate(dimensions, features: features, toPart: part.frame.apply,
+                                                         mmPerModelUnit: part.frame.scale, partBounds: bounds)
+            return (results, features)
+        }
+        var before: [KnownDimensionResult] = []
+        if !dimensions.isEmpty {
+            let (results, features) = measure(mesh)
+            before = results
+            let observations = results.compactMap { r -> DimensionFit.Observation? in
+                guard let m = r.measuredMillimeters else { return nil }
+                return DimensionFit.Observation(id: r.id, measured: m, nominal: r.nominalMillimeters,
+                                                sigma: max(0.02, r.toleranceMillimeters / 2),
+                                                surfaceSign: DimensionFit.surfaceSign(for: r, features: features))
+            }
+            if prep.fitToDimensions, !observations.isEmpty {
+                // Lo que se sabe antes de mirar las cotas: la escala viene de la hoja/LiDAR (±0,3 %) y la superficie,
+                // según cómo se reconstruyó (con la máscara de RealityKit sale inflada).
+                let offsetPrior = masking == false ? DimensionFit.Prior(mean: 0, sigma: 0.15) : DimensionFit.Prior(mean: 0.5, sigma: 0.4)
+                report.fit = DimensionFit.solve(observations, scalePrior: .init(mean: 1, sigma: 0.003), offsetPrior: offsetPrior)
+            }
+        }
+
+        // Superficie: hacia dentro lo que esté inflada.
+        switch prep.surface {
+        case .off: break
+        case .manual(let v):
+            report.surfaceOffset = v
+            report.surfaceSource = "manual"
+        case .auto:
+            if let fit = report.fit, fit.offsetConstrained, abs(fit.offset) >= 0.02 {
+                report.surfaceOffset = fit.offset
+                report.surfaceSource = "cotas"
+            }
+        }
+        if abs(report.surfaceOffset) >= 0.01 {
+            mesh = SurfaceOffset.apply(mesh, distance: -report.surfaceOffset).mesh
+        }
+        // Escala de las cotas, solo si la determinan y es creíble (una cota mal marcada no debe deformar la pieza).
+        if let fit = report.fit, fit.scaleConstrained, abs(fit.scale - 1) > 1e-4 {
+            if abs(fit.scale - 1) < 0.03 {
+                report.scaleCorrection = 1 / fit.scale
+                let b = mesh.bounds
+                let pivot = SIMD3<Float>((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2, b.min.z)
+                let k = Float(report.scaleCorrection)
+                mesh.positions = mesh.positions.map { pivot + ($0 - pivot) * k }
+            } else {
+                report.notes.append(String(format: "Las cotas piden cambiar la escala un %.1f %%: demasiado; revisa que estén bien marcadas.",
+                                           (fit.scale - 1) * 100))
+            }
+        }
+        if prep.straighten {
+            let (features, labels) = FeatureExtractor.extractLabeled(mesh)
+            // Agujeros y resaltes con cota de diámetro: exactamente al valor del calibre.
+            var targets: [String: Double] = [:]
+            if !dimensions.isEmpty {
+                let results = KnownDimensionChecker.evaluate(dimensions.filter { $0.kind == .diameter }, features: features,
+                                                             toPart: { part.frame.apply($0) }, mmPerModelUnit: part.frame.scale,
+                                                             partBounds: (min: .zero, max: .zero))
+                for r in results { if let id = r.featureIDs.first { targets[id] = r.nominalMillimeters } }
+            }
+            let snapped = FeatureSnap.apply(mesh, features: features, labels: labels, diameterTargets: targets)
+            mesh = snapped.mesh
+            report.straighten = snapped.report
+        }
+        if placeOnBed, let minZ = mesh.positions.map(\.z).min(), abs(minZ) > 1e-6 {
+            mesh.positions = mesh.positions.map { SIMD3($0.x, $0.y, $0.z - minZ) }
+        }
+        if !dimensions.isEmpty {
+            let after = measure(mesh).results
+            report.dimensions = dimensions.map { d in
+                PrintPrepReport.Dimension(id: d.id, name: d.name, nominal: d.nominalMillimeters, tolerance: d.toleranceMillimeters,
+                                          before: before.first { $0.id == d.id }?.measuredMillimeters,
+                                          // La distancia entre puntos marcados sale de los puntos, no de la malla: solo le afecta la escala.
+                                          after: d.kind == .distance
+                                            ? before.first { $0.id == d.id }?.measuredMillimeters.map { $0 * report.scaleCorrection }
+                                            : after.first { $0.id == d.id }?.measuredMillimeters)
+            }
+        }
+        if masking == true, report.surfaceSource == nil {
+            report.notes.append("Reconstruida con el recorte de RealityKit, que infla la superficie 0,4–0,8 mm: mide una cota con calibre para compensarlo, o vuelve a procesar (las capturas guiadas ya se procesan sin él).")
+        }
+        part.mesh = mesh
+        return Prepared(part: part, report: report)
+    }
+}

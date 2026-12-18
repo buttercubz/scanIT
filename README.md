@@ -215,7 +215,9 @@ Hoja de calibración, **sin LiDAR** (caso iPhone 15 Plus): pieza de 107,6 × 93,
 | Escala vs. verdad | −0,28 % con focal estimada · +0,12 % con focal conocida |
 | Superficie (`full`) | +0,3 / +0,4 mm en la zona bien vista; ≈ +1 mm en la mitad inferior (vista rasante) y base sin capturar (no hubo pasada volteada) |
 
-Lo que queda es geometría de la malla de RealityKit (ligeramente inflada), no calibración.
+Lo que queda era geometría de la malla de RealityKit, no calibración: el inflado venía de su recorte automático.
+Sin él y con la malla acotada a la pieza (capturas guiadas, desde dic. 2026), la superficie queda a **−0,02 mm** de la
+verdad (P10 −0,08 · P90 +0,03) en la piedra y la escuadra sintéticas, con agujero Ø10 → 9,98 y resalte Ø16 → 16,01.
 
 Enlace en vivo (dic. 2026, simulador de iOS ↔ este Mac): 37 fotos con profundidad capturadas con el disparo automático,
 todas recibidas y verificadas; vistas previas 3D en 3–7 s con 12–28 fotos; la cobertura subió de 61 % a 76 % al añadir el
