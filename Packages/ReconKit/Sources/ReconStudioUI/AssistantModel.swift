@@ -138,6 +138,9 @@ public final class AssistantModel {
 
     public func isApplied(_ action: ProposedAction) -> Bool { current.appliedActions.contains(action.id) }
 
+    /// El contexto de la sesión tal como se le manda al modelo (necesita el diagnóstico calculado).
+    public var contextPreview: String? { current.diagnostics.map { AssistantToolbox.sessionBrief($0) } }
+
     public func apply(_ action: ProposedAction, folder: SessionFolder) {
         mutate(folder.root) { state in
             state.appliedActions.insert(action.id)

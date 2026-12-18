@@ -265,6 +265,21 @@ struct AssistantTab: View {
                     if let error = assistant.error {
                         Label(error, systemImage: "xmark.octagon").foregroundStyle(.red).font(.caption).textSelection(.enabled)
                     }
+                    DisclosureGroup {
+                        if let brief = assistant.contextPreview {
+                            Text(brief)
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                        } else {
+                            Text("Se prepara al revisar: diagnóstico, captura (pasadas, ISO, fotos excluidas), escala con sus incertidumbres, proceso automático y recorte, más vistas renderizadas\(assistant.photosAllowed ? " y las fotos que pida" : "").")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } label: {
+                        Label("Qué recibe el asistente", systemImage: "doc.text.magnifyingglass").font(.callout)
+                    }
                     if assistant.isStale, !assistant.running {
                         VStack(alignment: .leading, spacing: 6) {
                             Label("Esta revisión se hizo con los datos de antes: la escala, el recorte, las cotas o la malla cambiaron después. Sigue a la vista; «Revisar de nuevo» la pone al día.",

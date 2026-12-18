@@ -49,9 +49,11 @@ public enum Guide {
                 id: "preparar", symbol: "lightbulb", title: "Prepara la pieza y la luz",
                 text: "La fotogrametría necesita luz uniforme y una superficie con textura.",
                 points: [
-                    "Luz difusa: junto a una ventana sin sol directo, o dos lámparas a los lados. Sin flash.",
-                    "Piezas brillantes, negras lisas o transparentes: una capa fina de spray mate (o talco).",
-                    "Pon la pieza sobre una mesa que puedas rodear, con espacio libre alrededor.",
+                    "Luz difusa: junto a una ventana sin sol directo, o dos lámparas a los lados. Sin flash: se mueve con el teléfono y cada foto sale iluminada distinta (brillos que cambian de sitio).",
+                    "Si la app avisa «Poca luz (ISO …)», busca más luz: con ISO alto la textura sale con ruido y cuesta separar la pieza del fondo (no la escanees a la sombra del monitor).",
+                    "Piezas brillantes, negras lisas o transparentes: una capa fina de spray mate (o talco). Desconecta los cables.",
+                    "Pon la pieza sobre una mesa que puedas rodear, con espacio libre y fondo despejado.",
+                    "Piezas pequeñas o lisas: el modo manual a 48 MP (Ajustes) saca más detalle que la captura guiada (12 MP).",
                     "Para la máxima precisión (±0,2 %), apóyala en la hoja de calibración: Ajustes › Hoja de calibración te guía para imprimirla y medir A–B y C–D con el calibre (una sola vez).",
                 ]),
             GuideStep(
