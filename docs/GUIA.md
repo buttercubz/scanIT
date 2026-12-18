@@ -69,6 +69,7 @@ Con el enlace activo, la tarjeta de abajo a la derecha muestra cuántas fotos ti
 
 - **✕** descarta el escaneo: borra las fotos del iPhone (y las manda a la Papelera del Mac).
 - Sin enlace: bandeja (arriba) › elige el escaneo › elige tu Mac, o «Compartir carpeta (AirDrop)».
+- Para borrar escaneos del iPhone: bandeja › desliza uno a la izquierda, o «Seleccionar» para varios. La copia del Mac no se toca.
 - Piezas difíciles: en Ajustes está el **modo manual**, foto a foto a 48 MP o RAW.
 
 > Puedes volver a esta guía con el botón «?» de arriba.
@@ -81,7 +82,7 @@ El iPhone captura. Cuando pulsas «Terminar» en el iPhone, ReconStudio lo hace 
 
 - Antes de la primera pieza, Archivo › Hoja de calibración… (⇧⌘K) te guía para imprimirla a tamaño real y medirla.
 - Cualquier escaneo (también uno importado con ⌘I) se procesa con el botón principal de la barra: **Procesar** (⇧⌘P).
-- La barra lateral lista los escaneos con su estado (procesando, STL listo…).
+- La barra lateral lista los escaneos con su estado (procesando, STL listo…). Para quitar uno: ⌘⌫ o clic derecho › Mover a la Papelera (con «Deshacer»).
 
 > Vuelve a esta guía cuando quieras: botón «?» de la barra o Ayuda › Guía de ReconStudio (⌘?).
 

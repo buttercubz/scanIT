@@ -191,3 +191,24 @@ sobre una sesión sintética con ARKit un 2,5 % desviado: 32 s, STL 110,0 × 95,
 - Ver en la app del Mac el STL rehaciéndose al cambiar «Preferir» (el usuario estaba usando el ratón; cubierto por el
   test del motor).
 
+## Borrar escaneos (petición del usuario)
+
+«No puedo borrar escaneos en las apps»:
+
+- **iPhone**: solo se podía deslizando una fila a la izquierda en la bandeja, sin ninguna pista y sin confirmar.
+  Ahora además: «Seleccionar» para borrar varios, mantener pulsado, y «Borrar escaneo» dentro de cada escaneo; siempre
+  con confirmación que dice qué se pierde (las fotos del iPhone, para siempre; la copia del Mac no se toca) y avisa si
+  aún no ha terminado de subirse al Mac. Borrar el escaneo abierto lo cierra como «Nuevo escaneo»; si se estaba
+  enviando a mano, se cancela el envío.
+- **Mac**: no había forma de borrar un escaneo. Ahora «Mover a la Papelera» en el clic derecho de la barra lateral, en
+  Sesión (⌘⌫) y con la tecla ⌫ en la lista, con «Deshacer» en el aviso; se elige el siguiente de la lista. No se deja
+  mientras se procesa (ofrece «Cancelar proceso») ni mientras llega del iPhone.
+- Guías actualizadas en las dos apps.
+
+**Verificado**: tests y las tres compilaciones sin avisos; en el simulador, borrar dos con «Seleccionar» (confirmación y
+lista al día) y el deslizamiento; en la copia de pruebas del Mac, Sesión › Mover a la Papelera y «Deshacer» con dos
+escaneos de prueba.
+
+**Pendiente**: si se borra en el Mac un escaneo que el iPhone aún tiene en su cola de subida, al reconectar el iPhone
+lo vuelve a subir.
+

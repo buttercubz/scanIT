@@ -44,6 +44,10 @@ public struct ReconStudioScene: SwiftUI.Scene {
                     .keyboardShortcut("e")
                     .disabled(model.selected?.hasModel != true)
                 Divider()
+                Button("Mover a la Papelera") { model.trashSession() }
+                    .keyboardShortcut(.delete, modifiers: .command)
+                    .disabled(model.selected == nil || model.showLive)
+                Divider()
                 Button("Actualizar biblioteca") { model.reload() }
                     .keyboardShortcut("r")
                 Button(model.showInspector ? "Ocultar inspector" : "Mostrar inspector") { model.showInspector.toggle() }
@@ -239,11 +243,15 @@ struct SessionSidebar: View {
                             Button("Procesar") { model.process(item.id) }
                             Button("Mostrar en el Finder") { model.reveal(item.folder.root) }
                             if item.hasSTL { Button("Mostrar el STL") { model.reveal(item.folder.scaledSTLURL) } }
+                            Divider()
+                            Button("Mover a la Papelera", systemImage: "trash", role: .destructive) { model.trashSession(item.id) }
                         }
                 }
             }
         }
         .listStyle(.sidebar)
+        // Tecla ⌫ (y Edición › Eliminar) sobre el escaneo elegido, como en el Finder.
+        .onDeleteCommand { if !model.showLive { model.trashSession() } }
         .safeAreaInset(edge: .bottom) {
             ReceiverCard()
                 .padding(10)

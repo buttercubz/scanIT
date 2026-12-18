@@ -1112,33 +1112,91 @@ struct MacLinkForm: View {
 struct SessionsView: View {
     @Environment(CaptureModel.self) private var model
     @State private var sessions: [(SessionFolder, SessionManifest)] = []
+    @State private var selection = Set<URL>()
+    @State private var editMode = EditMode.inactive
+    /// Escaneos a borrar, pendientes de confirmar.
+    @State private var toDelete: [SessionFolder] = []
 
     var body: some View {
         NavigationStack {
-            List {
+            List(selection: $selection) {
                 if sessions.isEmpty {
                     ContentUnavailableView("Aún no hay escaneos", systemImage: "cube.transparent",
                                            description: Text("Los escaneos aparecen aquí para enviarlos al Mac o compartirlos."))
                 }
                 ForEach(sessions, id: \.0.root) { folder, manifest in
                     NavigationLink {
-                        SendView(folder: folder, manifest: manifest)
+                        SendView(folder: folder, manifest: manifest) { reload() }
                     } label: {
                         SessionRow(manifest: manifest, isCurrent: folder == model.folder)
                     }
                     .swipeActions {
-                        Button("Borrar", systemImage: "trash", role: .destructive) {
-                            model.delete(folder)
-                            sessions = model.savedSessions()
-                        }
+                        Button("Borrar", systemImage: "trash", role: .destructive) { toDelete = [folder] }
+                    }
+                    .contextMenu {
+                        Button("Borrar", systemImage: "trash", role: .destructive) { toDelete = [folder] }
                     }
                 }
             }
+            .environment(\.editMode, $editMode)
             .navigationTitle("Escaneos")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { CloseButton() }
-            .onAppear { sessions = model.savedSessions() }
+            .toolbar {
+                if !sessions.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button(editMode.isEditing ? "OK" : "Seleccionar") {
+                            withAnimation { editMode = editMode.isEditing ? .inactive : .active }
+                            selection = []
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) { CloseButton() }
+                if editMode.isEditing {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button(role: .destructive) {
+                            toDelete = sessions.map(\.0).filter { selection.contains($0.root) }
+                        } label: {
+                            // Con texto: en la barra inferior un icono solo no dice cuántos se van a borrar.
+                            Text(selection.isEmpty ? "Borrar" : "Borrar \(selection.count)")
+                        }
+                        .disabled(selection.isEmpty)
+                    }
+                }
+            }
+            .confirmationDialog(deleteTitle, isPresented: Binding(get: { !toDelete.isEmpty }, set: { if !$0 { toDelete = [] } }),
+                                titleVisibility: .visible) {
+                Button(toDelete.count == 1 ? "Borrar escaneo" : "Borrar \(toDelete.count) escaneos", role: .destructive) {
+                    model.delete(toDelete)
+                    toDelete = []
+                    selection = []
+                    editMode = .inactive
+                    reload()
+                }
+            } message: {
+                Text(deleteMessage)
+            }
+            .onAppear { reload() }
         }
+    }
+
+    private func reload() { sessions = model.savedSessions() }
+
+    private var deleteTitle: String {
+        guard toDelete.count == 1, let name = sessions.first(where: { $0.0 == toDelete[0] })?.1.name else {
+            return "¿Borrar \(toDelete.count) escaneos del iPhone?"
+        }
+        return "¿Borrar «\(name)» del iPhone?"
+    }
+
+    private var deleteMessage: String {
+        var text = "Las fotos se borran del iPhone para siempre. La copia que haya en el Mac no se toca."
+        if toDelete.contains(where: model.isPendingUpload) {
+            text += " Ojo: aún no ha terminado de subirse al Mac; lo que falte se perderá."
+        }
+        if toDelete.contains(where: { $0 == model.folder }) {
+            text += " Incluye el escaneo abierto: se cerrará."
+        }
+        return text
     }
 }
 
@@ -1177,8 +1235,11 @@ struct SessionRow: View {
 
 struct SendView: View {
     @Environment(CaptureModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
     let folder: SessionFolder
     let manifest: SessionManifest
+    var onDeleted: () -> Void = {}
+    @State private var confirmDelete = false
 
     var body: some View {
         Form {
@@ -1202,6 +1263,19 @@ struct SendView: View {
             } footer: {
                 Text("También está en Archivos › En mi iPhone › scanIT › Sessions.")
             }
+            Section {
+                Button("Borrar escaneo", systemImage: "trash", role: .destructive) { confirmDelete = true }
+            }
+        }
+        .confirmationDialog("¿Borrar «\(manifest.name)» del iPhone?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Borrar escaneo", role: .destructive) {
+                model.delete(folder)
+                onDeleted()
+                dismiss()
+            }
+        } message: {
+            Text("Las fotos se borran del iPhone para siempre. La copia que haya en el Mac no se toca."
+                 + (model.isPendingUpload(folder) ? " Ojo: aún no ha terminado de subirse al Mac; lo que falte se perderá." : ""))
         }
         .navigationTitle(manifest.name)
         .navigationBarTitleDisplayMode(.inline)

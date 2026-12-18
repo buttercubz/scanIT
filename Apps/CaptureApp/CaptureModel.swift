@@ -257,6 +257,7 @@ final class CaptureModel {
     var sendProgress: TransferProgress?
     var sendStatus: String?
     var isSending = false
+    private var sendingFolder: SessionFolder?
     private var browser: NWBrowser?
     private var browsingForSheet = false
     private var link: LiveLink?
@@ -1077,6 +1078,7 @@ final class CaptureModel {
             return
         }
         isSending = true
+        sendingFolder = folder
         sendStatus = "Conectando con \(Self.name(of: result))…"
         sendProgress = nil
         UIApplication.shared.isIdleTimerDisabled = true
@@ -1119,9 +1121,23 @@ final class CaptureModel {
         .sorted { $0.1.createdAt > $1.1.createdAt }
     }
 
+    /// Borra el escaneo del iPhone (las fotos, para siempre). La copia del Mac no se toca.
+    /// Si es el abierto, se cierra como con «Nuevo escaneo», también a mitad de captura.
     func delete(_ folder: SessionFolder) {
+        if isSending, sendingFolder == folder { cancelSend() }
         syncQueue.remove(folder)
-        if self.folder == folder { closeSession() }
+        if self.folder == folder {
+            closeSession()
+            guided.reset()
+        }
+        if lastFinished?.id == (try? folder.readManifest())?.sessionID { lastFinished = nil; processingNote = nil }
         try? FileManager.default.removeItem(at: folder.root)
     }
+
+    func delete(_ folders: some Sequence<SessionFolder>) {
+        for f in folders { delete(f) }
+    }
+
+    /// Aún no está entero en el Mac (el enlace en vivo lo tiene en cola): borrarlo ahora perdería lo que falta.
+    func isPendingUpload(_ folder: SessionFolder) -> Bool { syncQueue.contains(folder) }
 }

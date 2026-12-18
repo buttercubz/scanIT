@@ -71,6 +71,9 @@ public final class StudioModel {
         case openSession(URL)
         case showLive
         case reveal(URL)
+        /// Devolver de la Papelera un escaneo recién movido allí (en la Papelera, a su sitio).
+        case restoreFromTrash(trashed: URL, original: URL)
+        case cancelProcessing(URL)
     }
 
     /// Lo que se ve en el centro de la ventana para la sesión elegida.
@@ -423,8 +426,63 @@ public final class StudioModel {
         case .openSession(let id): select(id)
         case .showLive: showLive = true
         case .reveal(let url): reveal(url)
+        case .restoreFromTrash(let trashed, let original): restoreFromTrash(trashed, to: original)
+        case .cancelProcessing(let id): cancelProcessing(id)
         }
         banner = nil
+    }
+
+    // MARK: - Borrar escaneos
+
+    /// Mueve el escaneo a la Papelera: se recupera con «Deshacer» o desde el Finder. No se puede mientras se procesa
+    /// (la reconstrucción seguiría escribiendo en él) ni mientras llega del iPhone.
+    public func trashSession(_ id: URL? = nil) {
+        guard let id = id ?? selectedID, let item = sessions.first(where: { $0.id == id }) else { return }
+        let name = item.manifest.name
+        if runningSessionID == id {
+            say("«\(name)» se está procesando: cancélalo antes de moverlo a la Papelera",
+                actionTitle: "Cancelar proceso", action: .cancelProcessing(id))
+            return
+        }
+        if live?.isConnected == true, live?.sessionRoot == id, live?.state?.cancelled != true {
+            say("«\(name)» está llegando del iPhone ahora mismo: termina o cancela la captura antes")
+            return
+        }
+        autoQueue.removeAll { $0 == id }
+        queue.removeAll { $0 == id }
+        let wasSelected = selectedID == id
+        var trashed: NSURL?
+        do {
+            try FileManager.default.trashItem(at: id, resultingItemURL: &trashed)
+        } catch {
+            say("No se pudo mover «\(name)» a la Papelera: \(error.localizedDescription)")
+            return
+        }
+        assistant.invalidate(folder: item.folder)
+        if wasSelected {
+            // El siguiente de la lista (o el anterior si era el último), no el primero: como en el Finder o Fotos.
+            let index = sessions.firstIndex { $0.id == id } ?? 0
+            let rest = sessions.filter { $0.id != id }
+            selectedID = nil
+            select(rest.isEmpty ? nil : rest[min(index, rest.count - 1)].id)
+        }
+        refresh(id)
+        if let trashed = trashed as URL? {
+            say("«\(name)» está en la Papelera", actionTitle: "Deshacer", action: .restoreFromTrash(trashed: trashed, original: id))
+        } else {
+            say("«\(name)» está en la Papelera")
+        }
+    }
+
+    private func restoreFromTrash(_ trashed: URL, to original: URL) {
+        do {
+            try FileManager.default.moveItem(at: trashed, to: original)
+            refresh(original)
+            select(original)
+        } catch {
+            say("No se pudo recuperar de la Papelera: \(error.localizedDescription). Está en la Papelera del Finder.",
+                actionTitle: "Mostrar", action: .reveal(trashed))
+        }
     }
 
     // MARK: - Transferencias incompletas
