@@ -317,9 +317,16 @@ public final class StudioModel {
     /// solo en un segundo. Antes «Mostrar el STL» daba el archivo con la escala vieja mientras el inspector ya
     /// enseñaba la nueva, y solo ⌘E lo corregía.
     private func refreshSTLIfScaleChanged(_ item: SessionItem) {
-        guard item.hasSTL, AutoPipeline.stlScaleIsStale(item.autoReport, manifest: item.manifest),
-              !refreshingSTL.contains(item.id), !isQueuedOrProcessing(item.id), runningSessionID != item.id,
+        guard AutoPipeline.stlScaleIsStale(item.autoReport, manifest: item.manifest),
               failedSTLRefresh[item.id] != item.manifest.effectiveScale.factor else { return }
+        rebuildSTL(item, because: "la escala nueva")
+    }
+
+    /// Rehace el STL del proceso (sin reconstruir, en un segundo) cuando cambia algo que lo define: la escala, el
+    /// recorte de la pieza o cómo se apoya. Si no, «Mostrar el STL» daría el archivo de antes.
+    private func rebuildSTL(_ item: SessionItem, because reason: String) {
+        guard item.hasSTL, item.autoReport?.succeeded == true, !refreshingSTL.contains(item.id),
+              !isQueuedOrProcessing(item.id), runningSessionID != item.id else { return }
         refreshingSTL.insert(item.id)
         let factor = item.manifest.effectiveScale.factor
         let folder = item.folder, id = item.id, sessionID = item.manifest.sessionID, shots = item.manifest.shots.count
@@ -327,20 +334,21 @@ public final class StudioModel {
             defer { refreshingSTL.remove(id) }
             do {
                 let report = try await Task.detached { try AutoPipeline.refreshSTL(folder: folder) }.value
+                failedSTLRefresh[id] = nil
                 refresh(id)
                 guard let stl = report.stl, let current = sessions.first(where: { $0.id == id }) else { return }
                 let size = String(format: "%.1f × %.1f × %.1f mm", stl.sizeMillimeters[0], stl.sizeMillimeters[1], stl.sizeMillimeters[2])
                 let tolerance = ScalePrecision.estimate(current.manifest)
                     .map { "±" + ScalePrecision.mm($0.millimeters(over: stl.sizeMillimeters.max() ?? 0)) }
-                log.append(LogLine(kind: .output, text: "STL rehecho con la escala nueva: \(size)" + (tolerance.map { " (\($0))" } ?? "")))
-                say("STL actualizado a la escala nueva: \(size)")
+                log.append(LogLine(kind: .output, text: "STL rehecho con \(reason): \(size)" + (tolerance.map { " (\($0))" } ?? "")))
+                say("STL actualizado con \(reason): \(size)")
                 // Si el iPhone sigue mirando este escaneo, que vea la medida buena.
                 server?.sendFeedback(LiveFeedback(sessionID: sessionID, receivedShots: shots,
                                                   status: "STL listo en el Mac · \(size)" + (tolerance.map { " · \($0)" } ?? ""),
                                                   hints: [], sizeMillimeters: stl.sizeMillimeters))
             } catch {
                 failedSTLRefresh[id] = factor
-                log.append(LogLine(kind: .warning, text: "No se pudo rehacer el STL con la escala nueva: \(error.localizedDescription). Usa Exportar STL (⌘E)."))
+                log.append(LogLine(kind: .warning, text: "No se pudo rehacer el STL con \(reason): \(error.localizedDescription). Usa Exportar STL (⌘E)."))
             }
         }
     }
@@ -1090,6 +1098,9 @@ public final class StudioModel {
             assistant.invalidate(folder: s.folder)
             refresh(s.id)
             cropRevision += 1
+            if let item = sessions.first(where: { $0.id == s.id }) {
+                rebuildSTL(item, because: enabled ? "la pieza aislada" : "la malla entera")
+            }
         } catch {
             say("No se pudo guardar el recorte: \(error.localizedDescription)")
         }
@@ -1230,27 +1241,55 @@ public final class StudioModel {
 
     /// Orientar la pieza como estaba sobre la hoja (se guarda en la sesión: STL y diagnóstico usan lo mismo).
     public func setAlignToSheet(_ align: Bool) {
-        mutateSelected(invalidating: true) { $0.alignToSheet = align }
+        guard mutateSelected(invalidating: true, { $0.alignToSheet = align }),
+              let item = selected else { return }
+        rebuildSTL(item, because: align ? "la pieza apoyada como sobre la hoja" : "la orientación del modelo")
     }
 
+    /// Guarda el STL donde elija el usuario, con el nombre del escaneo (antes se escribía en la carpeta interna de la
+    /// sesión, dentro de Application Support, y había que ir a buscarlo).
     public func exportSTL() {
         guard let s = selected, !exportBusy else { return }
         guard !selectedIsReconstructing else { say("Espera a que termine la reconstrucción para exportar"); return }
-        exportBusy = true
+        let panel = NSSavePanel()
+        panel.title = "Exportar STL"
+        panel.prompt = "Exportar"
+        panel.allowedContentTypes = [UTType(filenameExtension: "stl") ?? .data]
+        panel.nameFieldStringValue = Self.fileName(for: s.manifest.name) + ".stl"
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.message = s.manifest.effectiveScale.source == .none
+            ? "Sin escala métrica: las medidas del STL no serán milímetros reales. Usa la hoja, el LiDAR o el calibre."
+            : "En milímetros, Z arriba y apoyado en la cama (escala: \(Self.scaleName(s.manifest.effectiveScale.source).lowercased()))."
         let folder = s.folder
+        panel.begin { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in self?.writeSTL(folder: folder, to: url) }
+        }
+    }
+
+    private func writeSTL(folder: SessionFolder, to url: URL) {
+        exportBusy = true
         Task {
             defer { exportBusy = false }
             do {
-                let r = try await Task.detached { try STLExport.export(folder: folder) }.value
-                let size = String(format: "STL %.1f × %.1f × %.1f mm", r.summary.size.x, r.summary.size.y, r.summary.size.z)
+                let r = try await Task.detached { try STLExport.export(folder: folder, to: url) }.value
+                let size = String(format: "%.1f × %.1f × %.1f mm", r.summary.size.x, r.summary.size.y, r.summary.size.z)
                 say(r.source == .none
-                    ? "\(size) — SIN escala métrica: las medidas no son milímetros reales. Usa la hoja, el LiDAR o el calibre."
-                    : "\(size) (escala: \(Self.scaleName(r.source).lowercased()))")
-                reveal(r.url)
+                    ? "«\(url.lastPathComponent)» guardado (\(size)) — SIN escala métrica: las medidas no son milímetros reales."
+                    : "«\(url.lastPathComponent)» guardado: \(size)",
+                    actionTitle: "Mostrar", action: .reveal(url))
             } catch {
-                say("STL: \(error.localizedDescription)")
+                say("No se pudo guardar el STL: \(error.localizedDescription)")
             }
         }
+    }
+
+    /// Nombre de archivo a partir del nombre del escaneo (sin «/» ni «:», que el Finder no admite).
+    static func fileName(for name: String) -> String {
+        let cleaned = name.map { "/:\\".contains($0) ? "-" : $0 }
+        let text = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? "pieza" : text
     }
 }
 

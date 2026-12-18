@@ -61,6 +61,10 @@ struct CalibrationFlowTests {
         #expect(p.source == .caliper && abs(p.relative - 0.01) < 1e-9)
         #expect(p.sourcesDisagree, "ARKit difiere un 4,8 % del calibre")
 
+        // Lo esperable entre calibre de 50 mm (±1 %) y ARKit (±1,5 %): 2σ = 3,6 %.
+        let expected = ScalePrecision.expectedDifference(.caliper, .arkit, in: m) ?? 0
+        #expect(abs(expected - 2 * (0.01 * 0.01 + 0.015 * 0.015).squareRoot()) < 1e-9)
+
         // Calibre de 50 mm (±1 %) frente a ARKit (±1,5 %) un 1,2 % aparte: dentro de lo esperable.
         m.calibration?.factor = 1.012
         #expect(ScalePrecision.estimate(m)?.sourcesDisagree == false)

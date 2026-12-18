@@ -323,8 +323,13 @@ struct ScalePane: View {
                     }
                     ForEach(available.filter { $0.source != s.source }, id: \.source) { other in
                         let d = manifest.scaleDifference(other.source, s.source) ?? 0
-                        LabeledContent(StudioModel.scaleName(other.source), value: String(format: "×%.5f · %.2f %%", other.factor, d * 100))
-                            .foregroundStyle(d < 0.005 ? .green : d < 0.02 ? .orange : .red)
+                        // Verde si cabe en lo que explican las dos fuentes (2σ); naranja hasta 3σ; rojo más allá.
+                        // (Antes 0,5 % / 2 % fijos: ARKit a un 2,5 % de la hoja salía en rojo y es normal.)
+                        let expected = ScalePrecision.expectedDifference(other.source, s.source, in: manifest) ?? 0.02
+                        LabeledContent(StudioModel.scaleName(other.source),
+                                       value: String(format: "×%.5f · ", other.factor) + ScalePrecision.percent(d))
+                            .foregroundStyle(d <= expected ? .green : d <= expected * 1.5 ? .orange : .red)
+                            .help("Dentro de lo esperable entre estas dos fuentes: hasta \(ScalePrecision.percent(expected))")
                     }
                 }
             }

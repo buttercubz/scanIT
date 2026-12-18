@@ -103,6 +103,13 @@ public struct ScalePrecision: Sendable, Equatable {
         return ScalePrecision(source: source, relative: relative, basis: basis, disagreement: disagreement, sourcesDisagree: disagree)
     }
 
+    /// Hasta dónde pueden diferir dos fuentes sin que nada esté mal: 2σ de las dos juntas (ARKit ±1,5 % y la hoja
+    /// ±0,2 % pueden diferir un 3 %; la hoja y el LiDAR, un 1,1 %).
+    public static func expectedDifference(_ a: ScaleSource, _ b: ScaleSource, in m: SessionManifest) -> Double? {
+        guard let ra = uncertainty(of: a, in: m)?.relative, let rb = uncertainty(of: b, in: m)?.relative else { return nil }
+        return 2 * (ra * ra + rb * rb).squareRoot()
+    }
+
     /// Incertidumbre relativa típica de una fuente de escala y en qué se basa.
     public static func uncertainty(of source: ScaleSource, in m: SessionManifest) -> (relative: Double, basis: String)? {
         switch source {

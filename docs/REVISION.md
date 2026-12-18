@@ -256,3 +256,23 @@ en su superficie y las flechas giran el modelo con el marcador encima.
 
 **Pendiente**: las teclas + y − no se pudieron probar con la app en segundo plano (limitación de la herramienta).
 
+## Vuelta 6 — inspector: escala y exportación (Mac)
+
+Revisado: `ScalePane`, `SheetSection`, `ExportPane` y `exportSTL`.
+
+- **Las otras fuentes de escala se pintaban con umbrales fijos (0,5 % / 2 %)**: ARKit a un 2,5 % de la hoja salía en
+  rojo, y es normal para ARKit. Ahora el color sale de lo esperable entre las dos fuentes
+  (`ScalePrecision.expectedDifference`, 2σ: verde dentro, naranja hasta 3σ, rojo más allá), con el porcentaje con
+  coma y una ayuda que dice hasta cuánto es normal. Con test.
+- **Cambiar «Aislar la pieza» o «Apoyar como estaba sobre la hoja» no rehacía el STL guardado**: la vuelta 4 solo
+  cubría la escala. Ahora los dos interruptores rehacen el STL en un segundo (`rebuildSTL`, compartido con la escala)
+  y lo anotan en `auto.json`.
+- **«Exportar STL» no preguntaba dónde guardar**: escribía `part_scaled_mm.stl` dentro de Application Support y lo
+  enseñaba en el Finder. Ahora abre el panel de guardar con el nombre del escaneo (`Pieza 2026-12-18 10.36.stl`), dice
+  si tiene escala métrica y ofrece «Mostrar» al terminar. La copia del proceso sigue en `exports/`.
+- Guía del Mac actualizada.
+
+**Verificado**: tests y las tres compilaciones sin avisos; en la copia de pruebas, ARKit a un 2,5 % de la hoja en
+verde, «Aislar la pieza» apagado → «STL actualizado con la malla entera» y `auto.json` con `cropped: false`, y el panel
+de exportar con el nombre del escaneo (cancelado, sin guardar nada).
+

@@ -141,10 +141,10 @@ Inspector › **Escala**. Se usan todas las fuentes que haya y se comparan entre
 
 ### 8. Exporta el STL
 
-Con la pieza procesada, **Exportar STL** es el botón principal de la barra (⌘E).
+Con la pieza procesada, **Exportar STL** es el botón principal de la barra (⌘E): eliges dónde guardarlo y sale con el nombre del escaneo, en milímetros.
 
-- Inspector › Exportar: «Aislar la pieza» y «Apoyar como estaba sobre la hoja» (plana sobre la cama de la impresora).
-- El archivo queda en la carpeta exports de la sesión («Mostrar el STL»).
+- Inspector › Exportar: «Aislar la pieza» y «Apoyar como estaba sobre la hoja» (plana sobre la cama de la impresora). Al cambiarlos, el STL se rehace solo.
+- El proceso automático también deja una copia en la carpeta exports de la sesión («Mostrar el STL»).
 
 ### 9. Diagnóstico y cotas
 
