@@ -38,6 +38,9 @@ public final class SyntheticScene: @unchecked Sendable {
     }
 
     public let options: Options
+    /// Altura del papel de la hoja (m): un poco por debajo de y = 0 para que no parpadee con la base de la piedra.
+    public static let sheetY: Float = -0.0002
+
     /// Malla real de la pieza en metros (Y arriba), en el mismo sistema que las poses.
     public let mesh: TriangleMesh
     /// Punto al que miran las cámaras en órbita.
@@ -69,8 +72,10 @@ public final class SyntheticScene: @unchecked Sendable {
             geometry = Self.scnGeometry(rock)
             texture = Self.makeTexture(size: 2048, rng: &rng)
         case .bracket:
-            // Con hoja, apoyada en y = 0 y centrada como la piedra (lejos de los marcadores); sin hoja, centrada en el origen.
-            let surface = o.bracket.surface(bottomY: o.withSheet ? 0 : -o.bracket.totalHeight / 2)
+            // Con hoja, apoyada SOBRE el papel (que está en y = −0,2 mm para que no parpadee con la base de la piedra) y
+            // centrada como la piedra; sin hoja, centrada en el origen. Antes flotaba 0,2 mm sobre el papel y la base del
+            // STL, puesta en el papel reconstruido, salía 0,2 mm «baja» respecto a la verdad.
+            let surface = o.bracket.surface(bottomY: o.withSheet ? Double(Self.sheetY) * 1000 : -o.bracket.totalHeight / 2)
             mesh = surface.closedMesh
             // Con hoja, la misma órbita que la piedra (la que ve los marcadores); sin hoja, más cerca: es más pequeña.
             orbitDistance = o.withSheet ? 0.33 : 0.16
@@ -123,7 +128,7 @@ public final class SyntheticScene: @unchecked Sendable {
             plane.materials = [sheetMaterial]
             let sheetNode = SCNNode(geometry: plane)
             sheetNode.eulerAngles.x = -.pi / 2 // hoja: x → x, y (arriba de la página) → −z, normal → +y
-            sheetNode.simdPosition = [0, -0.0002, 0]
+            sheetNode.simdPosition = [0, Self.sheetY, 0]
             scene.rootNode.addChildNode(sheetNode)
         }
         let camera = SCNCamera()

@@ -244,6 +244,7 @@ struct ReconSettingsSections: View {
                 Text("Secuencial").tag(ReconSettings.Ordering.sequential)
             }
             Toggle("Recorte automático de RealityKit", isOn: $model.settings.objectMasking)
+                .help("Solo para «Reconstruir» a mano. Infla la superficie 0,4–0,8 mm en piezas redondeadas: el proceso automático lo desactiva en las capturas guiadas (recorta él, con la malla acotada a la pieza) y lo usa en las manuales.")
             Toggle("Máscaras de Vision del iPhone", isOn: $model.settings.useCaptureMasks)
                 .disabled(!item.manifest.shots.contains { $0.maskFile != nil })
                 .help("Aísla la pieza del fondo en cada foto (las genera el iPhone)")

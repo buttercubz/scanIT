@@ -367,7 +367,18 @@ scratchpad) la hoja reconstruida pasó de +1,06 mm a +0,26 mm sobre el papel rea
 - Motores nuevos en ScanCore (agentes en paralelo, fusionados): `SurfaceOffset` (desplazamiento a inglete), `FeatureSnap`,
   `DimensionFit` (30 tests) y la escuadra sintética `scanit synth --part bracket` (5 tests).
 
-**Pendiente**: comprobar con calibre una pieza real (p. ej. el hub: grosor, ancho y alto del cuerpo) procesada sin el
-recorte de RealityKit; la base queda ~0,2 mm baja en la escuadra (posición de la tapa); el modo manual sigue con el
-recorte de RealityKit (inflado posible: compensar con cotas).
+**Seguimiento (petición del usuario)**
+- Hub del usuario vuelto a procesar en su biblioteca: 182 s, sin el recorte de RealityKit y acotado; STL 36,2 × 122,7 ×
+  104,2 mm, 25 490 triángulos, sin el disco de hoja.
+- «Base 0,2 mm baja»: no era el proceso sino la escena sintética, donde el papel estaba 0,2 mm por debajo de la pieza
+  (para que no parpadee con la piedra). La escuadra se apoya ahora en el papel: grosor de placa 11,99 mm (nominal 12).
+- Tapa de la base reescrita: polígonos con agujeros (un bucle dentro de otro es un agujero pasante y no se tapa; antes se
+  cerraba por abajo), bucles que se tocan en un vértice separados y fuera los triángulos tumbados en el plano del corte.
+  El hub pasó de 4 huecos sin tapar y 8 aristas compartidas por más de dos caras (todos en la base) a malla cerrada.
+- Hallazgo: en la escuadra, RealityKit cierra el agujero Ø10 a 4,6 mm de la base (desde arriba no se ve el fondo de un
+  agujero de 12 mm). Para un agujero pasante completo hace falta la pasada con la pieza volteada.
+
+**Pendiente**: comprobar con calibre una pieza real (el hub: grosor, ancho y alto del cuerpo); avisar en el diagnóstico de
+agujeros que no llegan a la base (posible pasante sin fotografiar); el modo manual sigue con el recorte de RealityKit
+(inflado posible: compensar con cotas).
 

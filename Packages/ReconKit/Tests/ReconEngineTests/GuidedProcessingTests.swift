@@ -186,6 +186,45 @@ struct GuidedProcessingTests {
         #expect(MeshAnalyzer.analyze(after).boundaryEdges == 0, "cerrada tras bajar la base")
     }
 
+    /// Un agujero pasante que llega a la base sigue pasante: antes la tapa lo cerraba por abajo (escuadra sintética) y
+    /// dejaba capas dobles en la base (aristas compartidas por más de dos caras en el hub del usuario).
+    @Test func baseCapKeepsThroughHolesOpenAndTheMeshClosed() throws {
+        // Tubo cuadrado de 40 mm con agujero de 10 mm, de y = −3 a y = 40 (unidades = mm), cortado en y = 0.
+        let outer: [SIMD2<Float>] = [[-20, -20], [20, -20], [20, 20], [-20, 20]]
+        let inner: [SIMD2<Float>] = [[-5, -5], [5, -5], [5, 5], [-5, 5]]
+        var positions: [SIMD3<Float>] = []
+        for y in [Float(-3), 40] { for c in outer { positions.append([c.x, y, c.y]) } }   // 0–3 abajo, 4–7 arriba
+        for y in [Float(-3), 40] { for c in inner { positions.append([c.x, y, c.y]) } }   // 8–11 abajo, 12–15 arriba
+        var indices: [UInt32] = []
+        func quad(_ a: Int, _ b: Int, _ c: Int, _ d: Int) { indices += [a, b, c, a, c, d].map(UInt32.init) }
+        for k in 0..<4 {
+            let k1 = (k + 1) % 4
+            quad(k, k1, 4 + k1, 4 + k)                 // pared exterior
+            quad(8 + k1, 8 + k, 12 + k, 12 + k1)       // pared del agujero
+            quad(4 + k, 4 + k1, 12 + k1, 12 + k)       // cara de arriba
+            quad(k1, k, 8 + k, 8 + k1)                 // cara de abajo
+        }
+        let mesh = TriangleMesh(positions: positions, indices: indices)
+        #expect(MeshAnalyzer.analyze(mesh).boundaryEdges == 0)
+        let volume = CropVolume(enabled: true, axisPoint: [0, 0, 0], axisDirection: [0, 1, 0], radius: 100, bottom: -100, top: 100,
+                                planes: [.init(pass: 1, normal: [0, 1, 0], offset: 0, capsBase: true)], builtAt: Date())
+        let (cut, report) = MeshCrop.apply(volume, to: mesh, minComponentFraction: 0)
+        #expect(report.capTriangles > 0)
+        func covered(_ x: Float, _ z: Float) -> Int {
+            stride(from: 0, to: cut.indices.count, by: 3).filter { i in
+                let t = (0..<3).map { cut.positions[Int(cut.indices[i + $0])] }
+                guard t.allSatisfy({ abs($0.y) < 1e-5 }) else { return false }
+                func s(_ p: SIMD3<Float>, _ q: SIMD3<Float>) -> Float { (x - q.x) * (p.z - q.z) - (p.x - q.x) * (z - q.z) }
+                let d1 = s(t[0], t[1]), d2 = s(t[1], t[2]), d3 = s(t[2], t[0])
+                return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0))
+            }.count
+        }
+        #expect(covered(0, 0) == 0, "el agujero sigue pasante")
+        #expect(covered(12, 0) >= 1 && covered(-15, 15) >= 1, "la base está tapada alrededor")
+        let analysis = MeshAnalyzer.analyze(cut)
+        #expect(analysis.boundaryEdges == 0 && analysis.nonManifoldEdges == 0, "cerrada y sin capas dobles")
+    }
+
     /// Una solapa de hoja pegada al pie (escuadra sintética: +7 mm de largo en el STL) se quita; la pieza, no.
     @Test func skirtOfPaperAtTheFootIsRemoved() {
         // Unidades = mm (k = 1). Caja de 40 mm apoyada en el corte (y = 0) y una solapa de 1 mm de alto a su lado.

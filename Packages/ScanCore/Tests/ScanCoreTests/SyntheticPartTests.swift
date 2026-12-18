@@ -116,7 +116,7 @@ struct SyntheticPartTests {
         let size = SIMD3<Double>(b.max - b.min) * 1000
         #expect(abs(size.x - k.plateLength) < 1e-3 && abs(size.y - k.totalHeight) < 1e-3 && abs(size.z - k.plateWidth) < 1e-3,
                 "tamaño \(size)")
-        #expect(abs(b.min.y) < 1e-7)
+        #expect(abs(b.min.y - SyntheticScene.sheetY) < 1e-6, "apoyada en el papel, sin hueco: \(b.min.y)")
         #expect(simd_length(SIMD2(b.min.x + b.max.x, b.min.z + b.max.z)) < 1e-7)
 
         // Huella dentro del recuadro libre y lejos de los marcadores (hoja: x = x, arriba de la página = −z).

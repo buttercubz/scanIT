@@ -176,6 +176,15 @@ public enum MeshCrop {
         let (kept, removed) = dropSmallComponents(triangles, positions: positions, minFraction: minComponentFraction)
         triangles = kept
 
+        // Triángulos que quedaron tumbados en el plano del corte: los cubre la tapa (si no, capas dobles en la base).
+        for plane in volume.planes where plane.capsBase {
+            let tolerance = planeTolerance(plane)
+            triangles.removeAll { t in
+                abs(plane.distance(positions[Int(t.x)])) <= tolerance && abs(plane.distance(positions[Int(t.y)])) <= tolerance
+                    && abs(plane.distance(positions[Int(t.z)])) <= tolerance
+            }
+        }
+
         var capTriangles = 0
         for plane in volume.planes where plane.capsBase {
             let cap = capHoles(triangles, positions: &positions, plane: plane)
@@ -371,63 +380,139 @@ public enum MeshCrop {
         return kept
     }
 
+    /// Tapa la base: los bordes que deja el corte sobre el plano, como polígonos con agujeros. Un bucle dentro de otro es
+    /// un agujero pasante (no se tapa: antes la base cerraba los agujeros por abajo y quedaban ciegos); dentro de un
+    /// agujero, otra isla vuelve a ser tapa. Los bucles que se tocan en un vértice se separan.
     static func capHoles(_ triangles: [SIMD3<UInt32>], positions: inout [SIMD3<Double>], plane: CropVolume.Plane) -> [SIMD3<UInt32>] {
         // Aristas dirigidas de borde: las que no tienen su gemela inversa.
         var directed = Set<UInt64>()
         for t in triangles {
             for (a, b) in [(t.x, t.y), (t.y, t.z), (t.z, t.x)] { directed.insert(UInt64(a) << 32 | UInt64(b)) }
         }
-        let scale = max(1e-9, positions.isEmpty ? 1 : plane.offset.magnitude + 1)
-        let tolerance = 1e-6 * scale
-        var next: [UInt32: UInt32] = [:]
-        for key in directed {
+        let tolerance = Self.planeTolerance(plane)
+        var outgoing: [UInt32: [UInt32]] = [:]
+        for key in directed.sorted() {
             let a = UInt32(key >> 32), b = UInt32(key & 0xFFFF_FFFF)
             guard !directed.contains(UInt64(b) << 32 | UInt64(a)) else { continue }
             guard abs(plane.distance(positions[Int(a)])) <= tolerance, abs(plane.distance(positions[Int(b)])) <= tolerance else { continue }
-            next[a] = b
+            outgoing[a, default: []].append(b)
         }
         // Base del plano para pasar a 2D.
         let n = simd_normalize(plane.n)
         let helper: SIMD3<Double> = abs(n.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
         let u = simd_normalize(simd_cross(helper, n)), v = simd_cross(n, u)
 
-        var out: [SIMD3<UInt32>] = []
-        var visited = Set<UInt32>()
-        for start in next.keys.sorted() where !visited.contains(start) {
-            var loop: [UInt32] = []
-            var cur = start
-            while !visited.contains(cur), let nxt = next[cur] {
-                visited.insert(cur)
-                loop.append(cur)
-                cur = nxt
-            }
-            guard cur == start, loop.count >= 3 else { continue }
-            let pts = loop.map { SIMD2(simd_dot(positions[Int($0)], u), simd_dot(positions[Int($0)], v)) }
-            // Bordes enormes (mallas raw de millones de caras): abanico desde un vértice central, lineal en vez de cúbico.
-            if loop.count > 6000 {
-                var centroid = SIMD3<Double>.zero
-                for i in loop { centroid += positions[Int(i)] }
-                let c = UInt32(positions.count)
-                positions.append(centroid / Double(loop.count))
-                let ccw = signedArea(pts) > 0
-                for k in 0..<loop.count {
-                    let a = loop[k], b = loop[(k + 1) % loop.count]
-                    out.append(ccw ? SIMD3(c, b, a) : SIMD3(c, a, b))
+        // Recorridos cerrados por aristas sin usar, partidos en ciclos simples donde repiten vértice.
+        var loops: [[UInt32]] = []
+        for start in outgoing.keys.sorted() {
+            while let first = outgoing[start]?.popLast() {
+                var walk: [UInt32] = [start]
+                var cur = first
+                var steps = 0
+                while cur != start, steps < 5_000_000, let nxt = outgoing[cur]?.popLast() {
+                    walk.append(cur)
+                    cur = nxt
+                    steps += 1
                 }
+                guard cur == start else { continue } // cadena abierta: no se puede tapar
+                var stack: [UInt32] = []
+                var at: [UInt32: Int] = [:]
+                for w in walk {
+                    if let i = at[w] {
+                        if stack.count - i >= 3 { loops.append(Array(stack[i...])) }
+                        for x in stack[(i + 1)...] { at[x] = nil }
+                        stack.removeSubrange((i + 1)...)
+                    } else {
+                        at[w] = stack.count
+                        stack.append(w)
+                    }
+                }
+                if stack.count >= 3 { loops.append(stack) }
+            }
+        }
+        let polys = loops.map { $0.map { SIMD2(simd_dot(positions[Int($0)], u), simd_dot(positions[Int($0)], v)) } }
+        let areas = polys.map { abs(signedArea($0)) }
+
+        // Anidamiento: cuántos bucles mayores contienen a cada uno (par = tapa, impar = agujero) y cuál es su padre.
+        var depth = [Int](repeating: 0, count: loops.count)
+        var parent = [Int?](repeating: nil, count: loops.count)
+        for i in loops.indices where areas[i] > 0 {
+            let q = (polys[i][0] + polys[i][1]) / 2
+            let containing = loops.indices.filter { $0 != i && areas[$0] > areas[i] && Self.contains(polys[$0], q) }
+            depth[i] = containing.count
+            parent[i] = containing.min { areas[$0] < areas[$1] }
+        }
+
+        var out: [SIMD3<UInt32>] = []
+        for o in loops.indices where depth[o] % 2 == 0 && areas[o] > 0 {
+            var ringIdx = loops[o], ringPts = polys[o]
+            if signedArea(ringPts) < 0 { ringIdx.reverse(); ringPts.reverse() }
+            let holes = loops.indices.filter { depth[$0] % 2 == 1 && parent[$0] == o && areas[$0] > 0 }
+            // Bordes enormes sin agujeros (mallas raw de millones de caras): abanico desde el centro, lineal.
+            if holes.isEmpty, ringIdx.count > 6000 {
+                var centroid = SIMD3<Double>.zero
+                for i in ringIdx { centroid += positions[Int(i)] }
+                let c = UInt32(positions.count)
+                positions.append(centroid / Double(ringIdx.count))
+                for k in 0..<ringIdx.count { out.append(SIMD3(c, ringIdx[(k + 1) % ringIdx.count], ringIdx[k])) }
                 continue
             }
-            // Las aristas de borde van en el sentido de sus triángulos (normal +n hacia el lado que se conserva…
-            // o no, según la malla): se triangula en CCW y luego se orienta la tapa hacia −n.
-            var order = Array(0..<loop.count)
-            if signedArea(pts) < 0 { order.reverse() }
-            let ears = earClip(order.map { pts[$0] })
-            for e in ears {
-                let a = loop[order[e.0]], b = loop[order[e.1]], c = loop[order[e.2]]
+            // Cada agujero se une al contorno con un «puente» desde su vértice más a la derecha al vértice del contorno
+            // más cercano que se vea sin cruzar ningún borde; queda un único polígono que el recorte de orejas acepta.
+            var pending = holes.map { h -> (idx: [UInt32], pts: [SIMD2<Double>]) in
+                var idx = loops[h], pts = polys[h]
+                if signedArea(pts) > 0 { idx.reverse(); pts.reverse() }
+                return (idx, pts)
+            }
+            pending.sort { ($0.pts.map(\.x).max() ?? 0) > ($1.pts.map(\.x).max() ?? 0) }
+            for (h, hole) in pending.enumerated() {
+                guard let m = hole.pts.indices.max(by: { hole.pts[$0].x < hole.pts[$1].x }) else { continue }
+                let mp = hole.pts[m]
+                let others = pending[(h + 1)...].map(\.pts)
+                let candidates = ringPts.indices.sorted { simd_distance_squared(ringPts[$0], mp) < simd_distance_squared(ringPts[$1], mp) }
+                guard let k = candidates.prefix(500).first(where: {
+                    Self.segmentIsClear(mp, ringPts[$0], rings: [ringPts, hole.pts] + others)
+                }) else { continue } // sin puente posible: el agujero queda tapado (como antes)
+                let hIdx = Array(hole.idx[m...] + hole.idx[..<m]), hPts = Array(hole.pts[m...] + hole.pts[..<m])
+                ringIdx = Array(ringIdx[...k]) + hIdx + [hole.idx[m], ringIdx[k]] + Array(ringIdx[(k + 1)...])
+                ringPts = Array(ringPts[...k]) + hPts + [mp, ringPts[k]] + Array(ringPts[(k + 1)...])
+            }
+            for e in earClip(ringPts) {
                 // CCW en (u, v) es normal +n; la tapa mira hacia −n (fuera de la pieza, hacia la mesa).
-                out.append(SIMD3(a, c, b))
+                out.append(SIMD3(ringIdx[e.0], ringIdx[e.2], ringIdx[e.1]))
             }
         }
         return out
+    }
+
+    static func planeTolerance(_ plane: CropVolume.Plane) -> Double { 1e-6 * max(1e-9, plane.offset.magnitude + 1) }
+
+    /// Punto dentro de un polígono (regla par-impar).
+    static func contains(_ poly: [SIMD2<Double>], _ q: SIMD2<Double>) -> Bool {
+        var inside = false
+        var j = poly.count - 1
+        for i in 0..<poly.count {
+            let a = poly[i], b = poly[j]
+            if (a.y > q.y) != (b.y > q.y), q.x < (b.x - a.x) * (q.y - a.y) / (b.y - a.y) + a.x { inside.toggle() }
+            j = i
+        }
+        return inside
+    }
+
+    /// El segmento a–b no cruza ningún borde (los que tocan a o b en un extremo no cuentan).
+    static func segmentIsClear(_ a: SIMD2<Double>, _ b: SIMD2<Double>, rings: [[SIMD2<Double>]]) -> Bool {
+        func orient(_ p: SIMD2<Double>, _ q: SIMD2<Double>, _ r: SIMD2<Double>) -> Double {
+            (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+        }
+        for ring in rings {
+            for i in 0..<ring.count {
+                let c = ring[i], d = ring[(i + 1) % ring.count]
+                if c == a || c == b || d == a || d == b { continue }
+                let o1 = orient(a, b, c), o2 = orient(a, b, d), o3 = orient(c, d, a), o4 = orient(c, d, b)
+                if (o1 > 0) != (o2 > 0), (o3 > 0) != (o4 > 0), o1 != 0, o2 != 0, o3 != 0, o4 != 0 { return false }
+            }
+        }
+        return true
     }
 
     static func signedArea(_ p: [SIMD2<Double>]) -> Double {
