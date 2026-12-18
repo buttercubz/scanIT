@@ -147,12 +147,25 @@ public enum AutoPipeline {
         return true
     }
 
-    /// Volumen de la pieza en el modelo a partir de las poses recién calculadas: alineación con ARKit y el cilindro de
-    /// la captura guiada (el mismo del recorte), con un 15 % de margen. `nil` si no se puede alinear.
-    static func partVolume(manifest: SessionManifest, poses: PoseFile) -> ReconRunner.PartVolume? {
+    /// Volumen a reconstruir, recién calculadas las poses: el cilindro de la captura guiada (el mismo del recorte) con
+    /// margen. Se probó acotar a la pieza medida en la nube dispersa más una franja de hoja: en el hub del usuario la
+    /// nube casi no tenía puntos en el cable (fino y liso) y la caja lo cortaba. Con el cilindro la pieza sale entera.
+    static func partVolume(folder: SessionFolder, manifest: SessionManifest, posesURL: URL,
+                           points: [SIMD3<Float>]) async -> ReconRunner.PartVolume? {
+        guard let data = try? Data(contentsOf: posesURL), let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data),
+              let crop = arkitCrop(manifest: manifest, poses: poses) else { return nil }
+        return arkitVolume(crop)
+    }
+
+    /// Cilindro de la captura guiada (el mismo del recorte), alineado con ARKit con las poses recién calculadas.
+    static func arkitCrop(manifest: SessionManifest, poses: PoseFile) -> CropVolume? {
         guard let guided = manifest.guided, let result = try? ARKitScale.estimate(manifest: manifest, poses: poses) else { return nil }
         let file = ARKitAlignmentFile(passes: result.alignments, posesFingerprint: "", estimatedAt: Date())
-        guard let crop = CropVolume.make(guided: guided, alignments: file) else { return nil }
+        return CropVolume.make(guided: guided, alignments: file)
+    }
+
+    /// Ese cilindro con un 15 % de margen.
+    static func arkitVolume(_ crop: CropVolume) -> ReconRunner.PartVolume? {
         let up = crop.axisD
         let center = crop.axisP + up * (crop.bottom + crop.top) / 2
         let margin = 1.15
@@ -281,7 +294,10 @@ public enum AutoPipeline {
                         try attempt.save(to: settingsURL)
                         let runner = ReconRunner(folder: folder, settings: attempt, label: manifest.name)
                         if !attempt.objectMasking, manifest.guided != nil {
-                            runner.partVolume = { poses in AutoPipeline.partVolume(manifest: manifest, poses: poses) }
+                            let sessionFolder = folder
+                            runner.partVolume = { posesURL, points in
+                                await AutoPipeline.partVolume(folder: sessionFolder, manifest: manifest, posesURL: posesURL, points: points)
+                            }
                         }
                         lock.withLock { self.runner = runner }
                         try checkCancelled()

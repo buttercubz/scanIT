@@ -31,7 +31,9 @@ struct ModelStage: View {
     let item: StudioModel.SessionItem
 
     @AppStorage("layerSurface") private var surfaceRaw = SurfaceLayer.texture.rawValue
-    @AppStorage("layerIsolated") private var isolated = true
+    /// La pieza aislada (sin la hoja ni la mesa) es lo que se ve siempre al abrir un escaneo; la malla entera se puede
+    /// mirar un momento desactivándola, pero no se recuerda.
+    @State private var isolated = true
     @AppStorage("layerCameras") private var showCameras = false
     @AppStorage("layerARKit") private var showARKit = false
     @AppStorage("layerCrop") private var showCrop = false

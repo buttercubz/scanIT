@@ -386,6 +386,13 @@ grosor, alto, Ø del agujero, Ø del resalte y distancia entre ejes con los rasg
 69,87 · 44,94 · 11,99 · 25,94 · Ø9,99 · Ø16,03 · 35,89 → error medio 0,06 mm. El resultado real incluye el error de la
 impresora (≈ 0,1–0,2 mm).
 
+**Que la hoja no se vea (petición del usuario)**: el visor abre siempre con la pieza aislada (el interruptor ya no se
+recuerda). Se probó reconstruir solo la pieza más una franja de hoja (caja medida en la nube dispersa sobre el papel):
+la escuadra salía igual de bien, pero el hub del usuario salía cortado (26,5 × 65 × 91,8 mm en vez de 35,6 × 122,8 × 105:
+la nube casi no tiene puntos en el cable), así que la caja sigue siendo el cilindro de la captura guiada. De esa prueba
+quedan: la base baja al plano de los códigos cuando el papel no se puede medir (antes se quedaba 0,6 mm alta; escuadra:
+grosor 12,07) y el papel se mide lejos del borde deshilachado de la malla.
+
 **Pendiente**: escanear la pieza de referencia impresa (validación real); avisar en el diagnóstico de
 agujeros que no llegan a la base (posible pasante sin fotografiar); el modo manual sigue con el recorte de RealityKit
 (inflado posible: compensar con cotas).

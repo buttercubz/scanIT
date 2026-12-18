@@ -31,6 +31,8 @@ public enum SurfaceBias {
         public var maxTiltDegrees = 25.0
         /// Margen alrededor de la huella de la pieza (mm): el pie de la pieza se funde con la hoja.
         public var footprintMargin = 6.0
+        /// Margen junto al borde de la malla (mm): donde RealityKit corta la caja a reconstruir, el papel se deshilacha.
+        public var edgeMargin = 6.0
         /// Altura sobre el papel a partir de la cual un vértice es «pieza» (mm).
         public var partHeight = 1.5
         /// Mínimo de área medida para fiarse (mm²): ~4 × 4 cm.
@@ -63,6 +65,21 @@ public enum SurfaceBias {
         footprint.reserveCapacity(part.count * Int((2 * r + 1) * (2 * r + 1)))
         for c in part {
             for dx in -r...r { for dy in -r...r where dx * dx + dy * dy <= r * r { footprint.insert(c &+ SIMD2(dx, dy)) } }
+        }
+
+        // Borde de la malla (aristas de un solo triángulo), con margen.
+        var edgeCount: [UInt64: UInt8] = [:]
+        for tIndex in 0..<mesh.triangleCount {
+            let i = mesh.indices[3 * tIndex], j = mesh.indices[3 * tIndex + 1], l = mesh.indices[3 * tIndex + 2]
+            for (a, b) in [(i, j), (j, l), (l, i)] {
+                let edge = UInt64(min(a, b)) << 32 | UInt64(max(a, b))
+                edgeCount[edge, default: 0] &+= 1
+            }
+        }
+        let er = Int32((options.edgeMargin / cell).rounded(.up))
+        for (edge, count) in edgeCount where count == 1 {
+            let c = key(toSheet(mesh.positions[Int(edge >> 32)]))
+            for dx in -er...er { for dy in -er...er where dx * dx + dy * dy <= er * er { footprint.insert(c &+ SIMD2(dx, dy)) } }
         }
 
         // Dentro del papel (lo común a A4 y Carta: 210 × 279 mm, con margen) y fuera de la huella.

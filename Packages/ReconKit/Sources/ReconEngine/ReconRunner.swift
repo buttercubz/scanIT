@@ -114,29 +114,43 @@ public final class ReconRunner: @unchecked Sendable {
     /// la reconstrucción va en dos fases dentro de la misma sesión: primero las poses y, con ellas, la malla solo dentro
     /// de ese volumen. Así, sin el recorte automático de RealityKit (que infla la superficie), los polígonos no se
     /// gastan en la mesa y la habitación.
-    public var partVolume: (@Sendable (PoseFile) -> PartVolume?)?
+    /// Recibe las poses recién calculadas (archivo provisional) y la nube de puntos dispersa de RealityKit.
+    public var partVolume: (@Sendable (_ posesURL: URL, _ sparsePoints: [SIMD3<Float>]) async -> PartVolume?)?
 
-    /// Caja orientada en el sistema del modelo: centro, eje vertical y medidas (ancho, alto, fondo).
+    /// Volumen a reconstruir, en el sistema del modelo: las esquinas de una caja (orientada como sea).
     public struct PartVolume: Sendable, Equatable {
-        public var center: SIMD3<Float>
-        public var up: SIMD3<Float>
-        public var extents: SIMD3<Float>
-        public init(center: SIMD3<Float>, up: SIMD3<Float>, extents: SIMD3<Float>) {
-            self.center = center
-            self.up = up
-            self.extents = extents
+        public var corners: [SIMD3<Float>]
+        /// "hoja" (pieza medida en la nube de puntos sobre el papel) o "arkit" (cilindro de la captura guiada).
+        public var source: String
+
+        public init(corners: [SIMD3<Float>], source: String) {
+            self.corners = corners
+            self.source = source
         }
 
-        /// Caja alineada con los ejes del modelo que contiene la orientada. Sin `transform`: en `Geometry` esa
+        /// Caja orientada: centro, eje vertical y medidas (ancho, alto, fondo).
+        public init(center: SIMD3<Float>, up: SIMD3<Float>, extents: SIMD3<Float>, source: String = "arkit") {
+            let rotation = simd_quatf(from: [0, 1, 0], to: simd_normalize(up))
+            var corners: [SIMD3<Float>] = []
+            for sx in [-0.5, 0.5] as [Float] { for sy in [-0.5, 0.5] as [Float] { for sz in [-0.5, 0.5] as [Float] {
+                corners.append(center + rotation.act(extents * SIMD3(sx, sy, sz)))
+            } } }
+            self.init(corners: corners, source: source)
+        }
+
+        public var center: SIMD3<Float> { corners.reduce(.zero, +) / Float(max(1, corners.count)) }
+        public var extents: SIMD3<Float> {
+            corners.reduce(SIMD3(repeating: -Float.infinity), simd_max) - corners.reduce(SIMD3(repeating: Float.infinity), simd_min)
+        }
+
+        /// Caja alineada con los ejes del modelo que contiene las esquinas. Sin `transform`: en `Geometry` esa
         /// transformación mueve el modelo de salida (y dejaría de casar con las poses), no la caja.
         var geometry: PhotogrammetrySession.Request.Geometry {
-            let rotation = simd_quatf(from: [0, 1, 0], to: simd_normalize(up))
             var lo = SIMD3<Float>(repeating: .infinity), hi = -lo
-            for sx in [-0.5, 0.5] as [Float] { for sy in [-0.5, 0.5] as [Float] { for sz in [-0.5, 0.5] as [Float] {
-                let corner = center + rotation.act(extents * SIMD3(sx, sy, sz))
-                lo = simd_min(lo, corner)
-                hi = simd_max(hi, corner)
-            } } }
+            for c in corners {
+                lo = simd_min(lo, c)
+                hi = simd_max(hi, c)
+            }
             return .init(bounds: BoundingBox(min: lo, max: hi))
         }
     }
@@ -329,12 +343,16 @@ public final class ReconRunner: @unchecked Sendable {
         if settings.outputs.pointCloud { requests.append(.pointCloud) }
         if settings.outputs.poses { requests.append(.poses) }
         var modelsDone = 0
+        var sparsePoints: [SIMD3<Float>]?
+        var posesDone = false
         func issueModels(_ volume: PartVolume?) throws {
             guard deferredModels else { return }
             deferredModels = false
             if let volume {
-                emit(.log(String(format: "Malla acotada a la pieza: %.3f × %.3f × %.3f", volume.extents.x, volume.extents.y, volume.extents.z)))
-                log.write("partVolume", ["extents": [volume.extents.x, volume.extents.y, volume.extents.z].map(Double.init)])
+                emit(.log(String(format: "Malla acotada a la pieza (%@): %.3f × %.3f × %.3f", volume.source,
+                                 volume.extents.x, volume.extents.y, volume.extents.z)))
+                log.write("partVolume", ["source": volume.source,
+                                         "extents": [volume.extents.x, volume.extents.y, volume.extents.z].map(Double.init)])
             }
             try session.process(requests: modelRequests(volume?.geometry))
         }
@@ -395,10 +413,13 @@ public final class ReconRunner: @unchecked Sendable {
                     errors.append(error.localizedDescription)
                     emit(.requestFailed(error.localizedDescription))
                 }
-                if deferredModels, case .poses = result, let volumeProvider {
-                    let poses = (try? Data(contentsOf: staging.appending(path: "poses.json")))
-                        .flatMap { try? ScanJSON.decoder().decode(PoseFile.self, from: $0) }
-                    do { try issueModels(poses.flatMap(volumeProvider)) } catch let e as PhotogrammetrySession.Error {
+                if case .pointCloud(let cloud) = result { sparsePoints = cloud.points.map(\.position) }
+                if case .poses = result { posesDone = true }
+                // Con las poses (y la nube de puntos, si se pidió) se sabe dónde está la pieza: se pide la malla acotada.
+                if deferredModels, posesDone, sparsePoints != nil || !settings.outputs.pointCloud, let volumeProvider {
+                    emit(.progress(fraction: overall(), stage: "Localizando la pieza", remaining: nil))
+                    let volume = await volumeProvider(staging.appending(path: "poses.json"), sparsePoints ?? [])
+                    do { try issueModels(volume) } catch let e as PhotogrammetrySession.Error {
                         throw ReconError.photogrammetry(Self.describe(e))
                     }
                 }

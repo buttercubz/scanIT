@@ -106,6 +106,11 @@ public struct CropVolume: Codable, Sendable, Equatable {
                 let cut = max(paper.millimeters + 3 * paper.spreadMillimeters + 0.4, 0.6)
                 epsilon = cut / k
                 drop = (cut - paper.millimeters) / k
+            } else if !multiPass {
+                // Sin una medida fiable del papel (poca hoja reconstruida, o lisa y ruidosa junto a la pieza): corte a 1 mm
+                // y base en el plano de los códigos. Sin bajarla, la pieza perdía ese milímetro de altura.
+                epsilon = 1.0 / k
+                drop = 1.0 / k
             }
             planes.append(Plane(pass: guided.passes.first { !$0.flipped }?.id ?? primary.id, normal: [n.x, n.y, n.z],
                                 offset: offsetMM / k + epsilon, capsBase: !multiPass, baseDrop: drop,

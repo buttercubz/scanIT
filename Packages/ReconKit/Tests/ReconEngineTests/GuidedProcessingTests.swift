@@ -131,13 +131,15 @@ struct GuidedProcessingTests {
         let (withSheetInside, _) = MeshCrop.apply(try #require(CropVolume.make(guided: lower, alignments: Self.identityAlignment())), to: mesh)
         #expect(withSheetInside.positions.contains { abs($0.y) < 1e-6 && abs($0.x) > 0.05 }, "antes, la hoja se quedaba")
         let (fixedLower, _) = MeshCrop.apply(try #require(CropVolume.make(guided: lower, alignments: Self.identityAlignment(), sheet: sheet)), to: mesh)
-        #expect(fixedLower.positions.allSatisfy { $0.y >= 0.0005 }, "con el plano de la hoja, fuera")
+        // Sin medida del papel: corte a 1 mm y la base baja al plano de los códigos (y = 0); la hoja, fuera.
+        #expect(fixedLower.positions.allSatisfy { $0.y >= -1e-6 && abs($0.x) < 0.05 }, "con el plano de la hoja, fuera")
 
         let volume = try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment(), sheet: sheet))
         #expect(volume.planes.count == 1)
         let (cropped, report) = MeshCrop.apply(volume, to: mesh)
         #expect(report.capTriangles > 0)
-        #expect(cropped.positions.allSatisfy { $0.y >= 0.0005 && abs($0.x) < 0.05 && abs($0.z) < 0.05 }, "sin hoja")
+        #expect(cropped.positions.allSatisfy { $0.y >= -1e-6 && abs($0.x) < 0.05 && abs($0.z) < 0.05 }, "sin hoja")
+        #expect(abs((cropped.positions.map(\.y).min() ?? 1)) < 1e-6, "base en el plano de los códigos")
         #expect(cropped.positions.contains { $0.y > 0.039 }, "la pieza sigue entera por arriba")
     }
 
@@ -145,11 +147,11 @@ struct GuidedProcessingTests {
     /// 0,6 mm la dejaba entera en el STL. Con la altura medida, se corta por encima de esa capa y la base baja a ella.
     @Test func cropRemovesTheReconstructedPaperLayerAndKeepsTheHeight() throws {
         var (positions, indices) = Self.box(min: [-0.02, -0.003, -0.02], max: [0.02, 0.04, 0.02], offset: 0)
-        // Hoja reconstruida a +1 mm (y = 0,001), rejilla de 20 × 20 celdas en 20 cm.
+        // Hoja reconstruida a +1,2 mm (y = 0,0012), rejilla de 20 × 20 celdas en 20 cm.
         let n = 20, side = 0.2
         let base = UInt32(positions.count)
         for i in 0...n { for j in 0...n {
-            positions.append([Float(-side / 2 + side * Double(i) / Double(n)), 0.001, Float(-side / 2 + side * Double(j) / Double(n))])
+            positions.append([Float(-side / 2 + side * Double(i) / Double(n)), 0.0012, Float(-side / 2 + side * Double(j) / Double(n))])
         } }
         for i in 0..<n { for j in 0..<n {
             let a = base + UInt32(i * (n + 1) + j), b = a + 1, c = a + UInt32(n + 1), d = c + 1
@@ -169,19 +171,20 @@ struct GuidedProcessingTests {
         let sheet = try ScanJSON.decoder().decode(MarkerScaleEstimate.self, from: Data(json.utf8))
 
         let paper = try #require(SurfaceBias.fromSheet(mesh: mesh, estimate: sheet))
-        #expect(abs(paper.millimeters - 1) < 0.01, "la hoja reconstruida está 1 mm por encima del papel")
+        #expect(abs(paper.millimeters - 1.2) < 0.01, "la hoja reconstruida está 1,2 mm por encima del papel")
         #expect(paper.areaSquareMillimeters > 30_000, "sin la huella de la pieza")
 
-        // Antes (sin medir la hoja): corte a 0,6 mm → la capa de hoja se quedaba.
-        let (before, _) = MeshCrop.apply(try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment(), sheet: sheet)), to: mesh)
-        #expect(before.positions.contains { abs($0.x) > 0.05 }, "antes, la hoja se quedaba")
+        // Sin medir la hoja: corte fijo a 1 mm; la capa a 1,2 mm cae como solapa y la base va al plano de los códigos.
+        let (unmeasured, _) = MeshCrop.apply(try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment(), sheet: sheet)), to: mesh)
+        #expect(unmeasured.positions.allSatisfy { abs($0.x) < 0.021 && abs($0.z) < 0.021 }, "sin hoja también sin medirla")
+        #expect(abs(unmeasured.positions.map(\.y).min() ?? 1) < 1e-5, "base en el plano de los códigos")
         // Ahora: sin hoja, la base al nivel del papel reconstruido y la pieza entera por arriba.
         let volume = try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment(), sheet: sheet, paper: paper))
         let (after, report) = MeshCrop.apply(volume, to: mesh)
         #expect(report.capTriangles > 0)
         #expect(after.positions.allSatisfy { abs($0.x) < 0.021 && abs($0.z) < 0.021 }, "sin hoja")
         let minY = after.positions.map(\.y).min() ?? 0
-        #expect(abs(minY - 0.001) < 1e-5, "base al nivel de la hoja reconstruida: \(minY)")
+        #expect(abs(minY - 0.0012) < 1e-5, "base al nivel de la hoja reconstruida: \(minY)")
         #expect(after.positions.contains { $0.y > 0.039 })
         #expect(MeshAnalyzer.analyze(after).boundaryEdges == 0, "cerrada tras bajar la base")
     }
@@ -252,16 +255,17 @@ struct GuidedProcessingTests {
     /// `transform`, que en RealityKit mueve el modelo de salida).
     @Test func partVolumeBoundsContainTheOrientedBoxInModelCoordinates() {
         let up = simd_normalize(SIMD3<Float>(0.2, 1, 0.1))
-        let volume = ReconRunner.PartVolume(center: [0.5, -0.2, 1.0], up: up, extents: [0.2, 0.3, 0.2])
+        let extents: SIMD3<Float> = [0.2, 0.3, 0.2], center: SIMD3<Float> = [0.5, -0.2, 1.0]
+        let volume = ReconRunner.PartVolume(center: center, up: up, extents: extents)
         let geometry = volume.geometry
         #expect(geometry.transform == Transform.identity)
         let box = geometry.bounds
         let rotation = simd_quatf(from: [0, 1, 0], to: up)
         for sx in [-0.5, 0.5] as [Float] { for sy in [-0.5, 0.5] as [Float] { for sz in [-0.5, 0.5] as [Float] {
-            let corner = volume.center + rotation.act(volume.extents * SIMD3(sx, sy, sz))
+            let corner = center + rotation.act(extents * SIMD3(sx, sy, sz))
             #expect(all(corner .>= box.min - 1e-5) && all(corner .<= box.max + 1e-5))
         } } }
-        #expect(abs(simd_length(box.center - volume.center)) < 1e-5)
+        #expect(abs(simd_length(box.center - center)) < 1e-5)
     }
 
     /// El visor dibuja la cama (cada 10 mm) bajo la pieza y su caja, en el mismo sistema que el STL.
