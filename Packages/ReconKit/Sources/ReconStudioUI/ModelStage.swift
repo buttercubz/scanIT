@@ -46,6 +46,8 @@ struct ModelStage: View {
     @ViewState private var isolatedEntity: ModelEntityBox?
     /// Centro y radio de la pieza aislada: con esa capa, la cámara encuadra la pieza y no la malla entera (mesa incluida).
     @ViewState private var isolatedFrame: SIMD4<Float>?
+    /// Para elegir puntos sobre la pieza aislada (la que se ve), no sobre la malla entera.
+    @ViewState private var isolatedRays: RayMesh?
     @ViewState private var layers: ViewerLayerData?
     @ViewState private var overlay: EntityBox?
     @ViewState private var loadError: String?
@@ -90,11 +92,15 @@ struct ModelStage: View {
                 ProcessingCard(item: item)
             } else if let loaded {
                 ModelViewer(model: loaded, entity: shownEntity, markers: model.pickedPoints, overlay: overlay?.entity,
-                            reframeToken: reframe, frame: showingIsolated ? isolatedFrame : nil) { p in
+                            reframeToken: reframe, frame: showingIsolated ? isolatedFrame : nil,
+                            pickRays: showingIsolated ? isolatedRays : nil) { p in
                     guard let p else { return }
                     model.pickedPoints = model.pickedPoints.count >= 2 ? [p] : model.pickedPoints + [p]
                 }
                 .ignoresSafeArea()
+                .accessibilityElement()
+                .accessibilityLabel("Modelo 3D de «\(item.manifest.name)»")
+                .accessibilityHint("Arrastra para girar, Opción y arrastrar para desplazar, rueda para acercar, clic para marcar un punto. Con el teclado: flechas y más o menos.")
             } else if let loadError {
                 ContentUnavailableView("No se pudo cargar el modelo", systemImage: "exclamationmark.triangle", description: Text(loadError))
             } else if !item.hasModel {
@@ -174,7 +180,7 @@ struct ModelStage: View {
 
     private func loadMesh() async {
         // La malla anterior, y los puntos marcados sobre ella, no valen para la nueva.
-        loaded = nil; render = nil; textured = nil; shaded = nil; coverage = nil; isolatedEntity = nil; loadError = nil
+        loaded = nil; render = nil; textured = nil; shaded = nil; coverage = nil; isolatedEntity = nil; isolatedRays = nil; loadError = nil
         model.pickedPoints = []
         guard item.hasModel, let url = ReconOutputs.objURL(for: item.folder) else { return }
         do {
@@ -196,11 +202,15 @@ struct ModelStage: View {
         layers = data
         isolatedEntity = nil
         isolatedFrame = nil
+        isolatedRays = nil
         if data.crop?.enabled == true,
-           let mesh = await Task.detached(priority: .userInitiated, operation: { ViewerLayers.croppedMesh(folder: folder) }).value,
+           let (mesh, rays) = await Task.detached(priority: .userInitiated, operation: {
+               ViewerLayers.croppedMesh(folder: folder).map { ($0, RayMesh(mesh: $0)) }
+           }).value,
            let entity = try? await MeshEntityBuilder.isolated(mesh), !Task.isCancelled {
             let b = mesh.bounds
             isolatedFrame = SIMD4((b.min + b.max) / 2, max(1e-4, simd_length(b.max - b.min) / 2))
+            isolatedRays = rays
             isolatedEntity = ModelEntityBox(entity: entity)
         }
     }

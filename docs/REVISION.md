@@ -236,3 +236,23 @@ inspector abiertos, al centro le quedaban ~470–550 px:
 Asistente (Revisión y Conversación) y En vivo sin cortes ni barra lateral/inspector empujados, y a 1512 px las dos
 columnas y el selector con títulos.
 
+## Vuelta 5 — visor 3D y capas del Mac
+
+Revisado: `ModelViewer` (`OrbitARView`, construcción de entidades) y `ModelStage` (capas, carga, puntos).
+
+- **Con «Pieza aislada» (la capa por defecto) los puntos se elegían sobre la malla entera**, mesa incluida: un clic en
+  el hueco donde estaba la mesa marcaba un punto en la mesa invisible y la medida A–B salía mal. Ahora se eligen sobre
+  la malla que se ve (`pickRays`, la pieza aislada, en las mismas coordenadas).
+- **Los marcadores se rehacían en cada redibujado** (`setMarkers` en cada `updateNSView`, que durante el proceso llega
+  muchas veces por segundo): ahora solo si cambian.
+- **Desplazar la vista**: ⌥ + arrastrar, o botón derecho; antes solo se podía girar alrededor del centro. «Encuadrar»
+  vuelve al centro.
+- **Teclado y VoiceOver**: flechas para girar (⌥ + flechas desplaza), + y − para acercar; el visor se anuncia como
+  «Modelo 3D de …» con cómo se maneja.
+- **Modo claro/oscuro**: el fondo se fijaba al abrir; ahora sigue al cambio de apariencia.
+
+**Verificado**: tests y las tres compilaciones sin avisos; en la copia de pruebas, un punto sobre la pieza aislada cae
+en su superficie y las flechas giran el modelo con el marcador encima.
+
+**Pendiente**: las teclas + y − no se pudieron probar con la app en segundo plano (limitación de la herramienta).
+

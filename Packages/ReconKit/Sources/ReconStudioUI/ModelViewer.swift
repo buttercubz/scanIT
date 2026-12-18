@@ -161,7 +161,9 @@ enum MeshEntityBuilder {
     }
 }
 
-/// `ARView` sin AR con cámara orbital: arrastrar para girar, rueda o pellizco para acercar, clic para elegir un punto.
+/// `ARView` sin AR con cámara orbital: arrastrar para girar, ⌥ + arrastrar (o botón derecho) para desplazar, rueda o
+/// pellizco para acercar, clic para elegir un punto. Con el teclado: flechas para girar (⌥ + flechas desplaza), + y −
+/// para acercar y alejar.
 final class OrbitARView: ARView {
     var onPick: ((SIMD3<Float>?) -> Void)?
     var rays: RayMesh?
@@ -179,13 +181,19 @@ final class OrbitARView: ARView {
     /// Por debajo de este recorrido (puntos) un gesto cuenta como clic, no como giro.
     private let clickTolerance: CGFloat = 4
     private var markerEntities: [ModelEntity] = []
+    /// Lo que muestran los marcadores: `updateNSView` llega muchas veces por segundo (p. ej. con el progreso) y no hay
+    /// que rehacer las esferas si no cambiaron.
+    private var shownMarkers: [SIMD3<Float>] = []
+    private var shownMarkerRadius: Float = 0
+    /// Centro encuadrado: «Encuadrar» vuelve aquí aunque se haya desplazado la vista.
+    private var framedCenter: SIMD3<Float> = .zero
     private var modelEntity: Entity?
     private var overlayEntity: Entity?
     private var framed = false
 
     required init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        environment.background = .color(.windowBackgroundColor)
+        applyBackground()
         light.light.intensity = 2500
         rig.addChild(cameraEntity)
         rig.addChild(light)
@@ -205,6 +213,7 @@ final class OrbitARView: ARView {
         guard !framed || simd_distance(center, target) > radius * 0.5 || abs(radius - modelRadius) > radius * 0.2 else { return }
         framed = true
         target = center
+        framedCenter = center
         modelRadius = radius
         distance = radius * 3
         cameraEntity.camera.near = radius * 0.01
@@ -220,6 +229,7 @@ final class OrbitARView: ARView {
 
     /// Vuelve a encuadrar la pieza.
     func reframe() {
+        target = framedCenter
         yaw = .pi / 5
         pitch = 0.35
         distance = modelRadius * 3
@@ -227,6 +237,9 @@ final class OrbitARView: ARView {
     }
 
     func setMarkers(_ points: [SIMD3<Float>], radius: Float) {
+        guard points != shownMarkers || radius != shownMarkerRadius else { return }
+        shownMarkers = points
+        shownMarkerRadius = radius
         markerEntities.forEach { $0.removeFromParent() }
         let colors: [NSColor] = [.systemRed, .systemBlue]
         markerEntities = points.enumerated().map { i, p in
@@ -245,14 +258,67 @@ final class OrbitARView: ARView {
         light.look(at: target, from: target + offset + SIMD3(0, distance, 0), relativeTo: nil)
     }
 
-    override func mouseDown(with event: NSEvent) { dragDistance = 0 }
+    /// El fondo sigue al modo claro u oscuro (un color dinámico se resuelve al asignarlo).
+    private func applyBackground() {
+        var color = NSColor.windowBackgroundColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            color = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? .gray
+        }
+        environment.background = .color(color)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyBackground()
+    }
+
+    /// Desplaza el punto de mira en el plano de la pantalla (en puntos de pantalla).
+    private func pan(dx: CGFloat, dy: CGFloat) {
+        let forward = simd_normalize(target - cameraEntity.position(relativeTo: nil))
+        let right = simd_normalize(simd_cross(forward, [0, 1, 0]))
+        let up = simd_cross(right, forward)
+        let perPoint = distance * 0.0015
+        target += (-right * Float(dx) + up * Float(dy)) * perPoint
+        updateCamera()
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        dragDistance = 0
+        window?.makeFirstResponder(self)
+    }
 
     override func mouseDragged(with event: NSEvent) {
         dragDistance += hypot(event.deltaX, event.deltaY)
         guard dragDistance > clickTolerance else { return }
+        if event.modifierFlags.contains(.option) {
+            pan(dx: event.deltaX, dy: event.deltaY)
+            return
+        }
         yaw -= Float(event.deltaX) * 0.01
         pitch += Float(event.deltaY) * 0.01
         updateCamera()
+    }
+
+    override func rightMouseDragged(with event: NSEvent) { pan(dx: event.deltaX, dy: event.deltaY) }
+    override func otherMouseDragged(with event: NSEvent) { pan(dx: event.deltaX, dy: event.deltaY) }
+
+    override func keyDown(with event: NSEvent) {
+        let step: Float = .pi / 18 // 10°
+        let panning = event.modifierFlags.contains(.option)
+        switch event.specialKey {
+        case .leftArrow?: panning ? pan(dx: -40, dy: 0) : { yaw += step; updateCamera() }()
+        case .rightArrow?: panning ? pan(dx: 40, dy: 0) : { yaw -= step; updateCamera() }()
+        case .upArrow?: panning ? pan(dx: 0, dy: -40) : { pitch -= step; updateCamera() }()
+        case .downArrow?: panning ? pan(dx: 0, dy: 40) : { pitch += step; updateCamera() }()
+        default:
+            switch event.charactersIgnoringModifiers {
+            case "+", "=": distance /= 1.2; updateCamera()
+            case "-": distance *= 1.2; updateCamera()
+            default: super.keyDown(with: event)
+            }
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -283,6 +349,9 @@ struct ModelViewer: NSViewRepresentable {
     var reframeToken = 0
     /// Encuadre (centro xyz, radio w) si no es el de la malla entera (p. ej. la pieza aislada).
     var frame: SIMD4<Float>? = nil
+    /// Malla contra la que se eligen los puntos si no es la entera: la que se ve (pieza aislada). Si no, un clic en el
+    /// hueco donde estaba la mesa marcaba un punto en la mesa invisible.
+    var pickRays: RayMesh? = nil
     var onPick: (SIMD3<Float>?) -> Void
 
     final class Coordinator {
@@ -297,7 +366,7 @@ struct ModelViewer: NSViewRepresentable {
 
     func updateNSView(_ view: OrbitARView, context: Context) {
         view.onPick = onPick
-        view.rays = model?.rays
+        view.rays = pickRays ?? model?.rays
         if let entity, let model, context.coordinator.shownEntity != ObjectIdentifier(entity) {
             let center = frame.map { SIMD3($0.x, $0.y, $0.z) } ?? model.center
             view.show(entity, center: center, radius: frame?.w ?? model.radius)
