@@ -463,3 +463,32 @@ Causas y arreglos:
 - Probado en el simulador: 18 puntos saltados de un lado, lado accesible completo con 42 fotos, pasada girada con esos
   18 puntos. Sin probar en el iPhone real ni procesado en el Mac con una pieza girada de verdad.
 
+
+## Contorno y segmentación de la pieza (petición del usuario)
+
+«¿Podemos mejorar la detección de contorno y la segmentación?»
+- **Diagnóstico**: con la pieza sobre la hoja de calibración, Vision (primer plano genérico) devolvía hoja y pieza como
+  una sola instancia: el contorno en vivo del iPhone y las máscaras de cada foto recortaban **la hoja entera** (todas
+  las fotos del hub). Sin hoja (el aerosol) ya iban bien.
+- **`PartSegmenter`** (ScanCore): Vision sobre un recorte alrededor de donde está la pieza; la hoja se sale del recorte
+  y queda como fondo. Descarta lo que se comporta como apoyo (contiene ≥ 2 códigos de la hoja o, en un recorte, ocupa
+  tres lados o casi todo), se queda con lo que cae en la región esperada (o bajo el punto de enfoque y lo que lo toca) y,
+  si la pieza se sale por un lado interior (un cable), agranda el recorte una vez. `ShotCamera` proyecta el cilindro
+  de la pieza con la pose de ARKit de cada foto (convención comprobada con los códigos del hub: 5–41 px de error de
+  reproyección en fotos de 4032 px, frente a cientos con la otra).
+- **iPhone**: el contorno en vivo mira alrededor del cilindro de la pieza ya fijada o de la última silueta; mientras se
+  apunta, los códigos de la hoja leídos hace < 1,5 s marcan el fondo. Las máscaras de cada foto usan el cilindro de la
+  pasada y los códigos que se lean en la foto, y se guardan como `masks/NNNN_part.tif`.
+- **Mac**: `PartMasks` (y `scanit masks`) recalcula las máscaras de la pieza: alrededor de la pieza reconstruida si
+  la hay, si no del cilindro del iPhone. El proceso automático lo hace solo antes de reconstruir en capturas guiadas o
+  sobre la hoja que no tengan máscaras `_part` (las antiguas no se borran). Fotos › «Aislar la pieza» lo hace a mano.
+  Al pasarlas a RealityKit se agrandan un 0,5 % del lado (que no se coma un cable).
+- **Medido**: hub del usuario (copia): 43/43 fotos con la pieza y el cable aislados en 3 s (con la malla; 39/43 solo
+  con el cilindro del iPhone). Reconstruido con ellas: 43/43 alineadas, 35,6 × 123,2 × 104,5 mm (antes
+  35,6 × 123,8 × 104,5), estanca, base algo más limpia y **134 s frente a 168 s**. Escuadra sintética con máscaras
+  exactas: misma precisión (±0,02 mm) y STL de 70,4 × 45,4 mm (nominal 70 × 45). Se corrigió que el proceso decidiera
+  si usar máscaras antes de recalcularlas.
+- **Pendiente**: a veces queda un trozo suelto de hoja pegado a la base (pasa también sin máscaras: 81,8 mm de largo
+  de placa en una escuadra sintética); se puede quitar con las máscaras y las poses (lo que se proyecta fuera de la
+  pieza en la mayoría de las fotos). El contorno en vivo con Vision no se puede probar en el simulador (usa la escena):
+  sin probar en el iPhone real.

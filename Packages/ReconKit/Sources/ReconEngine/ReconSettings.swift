@@ -50,7 +50,8 @@ public struct ReconSettings: Codable, Sendable, Equatable {
     public var sampleOrdering: Ordering = .unordered
     /// `isObjectMaskingEnabled` de RealityKit (su propio recorte automático).
     public var objectMasking = true
-    /// Pasar `masks/NNNN_mask.tif` de Vision como `objectMask`. Interruptor aparte: máscaras malas rompen la alineación.
+    /// Pasar las máscaras de cada foto (`masks/NNNN_part.tif`, o `_mask.tif` en capturas antiguas) como `objectMask`.
+    /// Interruptor aparte: máscaras malas rompen la alineación.
     public var useCaptureMasks = false
     public var useGravity = true
     /// Fusión LiDAR: pasar `depth/` como `depthDataMap` (solo sesiones con profundidad).
@@ -167,7 +168,7 @@ public struct ReconSettings: Codable, Sendable, Equatable {
         if featureSensitivity == .high { parts.append("sensibilidad alta") }
         if sampleOrdering == .sequential { parts.append("secuencial") }
         parts.append(objectMasking ? "masking RK" : "sin masking RK")
-        if useCaptureMasks { parts.append("máscaras Vision") }
+        if useCaptureMasks { parts.append("máscaras de la pieza") }
         if useLiDARDepth { parts.append("LiDAR") }
         if meshPrimitive == .quad { parts.append("quads") }
         return parts.joined(separator: " · ")

@@ -241,7 +241,7 @@ public enum AutoPipeline {
             let manifest = try folder.readManifest()
             try FileManager.default.createDirectory(at: folder.exportsDirectory, withIntermediateDirectories: true)
             let settingsURL = folder.exportsDirectory.appending(path: "recon_settings.json")
-            let settings = AutoPipeline.settings(for: manifest, base: nil, detail: options.detail, objectMasking: options.objectMasking)
+            var settings = AutoPipeline.settings(for: manifest, base: nil, detail: options.detail, objectMasking: options.objectMasking)
             var report = AutoReport(fingerprint: AutoPipeline.fingerprint(manifest), startedAt: Date(), settings: settings.summary,
                                     steps: [], warnings: [], succeeded: false)
             func save() { try? ScanJSON.encoder().encode(report).write(to: AutoPipeline.reportURL(folder), options: .atomic) }
@@ -286,10 +286,30 @@ public enum AutoPipeline {
                     if skipped > 0 {
                         report.warnings.append("La poda automática quería descartar \(skipped) fotos; se usan todas (revísalas en Fotos)")
                     }
-                    return "se quedan \(kept) de \(total) fotos"
+                    // Capturas sobre la hoja sin máscaras de la pieza (las del iPhone anterior recortaban la hoja entera):
+                    // se recalculan antes de reconstruir. RealityKit sale igual de preciso, sin restos de hoja pegados y
+                    // más rápido. Si falla, se reconstruye con lo que hubiera.
+                    var masks = ""
+                    if let current = try? folder.readManifest(), PartMasks.shouldRegenerate(current) {
+                        progress(Progress(stage: .quality, fraction: span.upperBound, detail: "Aislando la pieza en cada foto"))
+                        do {
+                            let r = try await PartMasks.regenerate(folder: folder)
+                            masks = " · pieza aislada en \(r.shots.count) de \(r.shots.count + r.failed.count) fotos"
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            report.warnings.append("No se pudieron recalcular las máscaras de la pieza (\(error.localizedDescription)); se usan las del iPhone")
+                        }
+                    }
+                    return "se quedan \(kept) de \(total) fotos" + masks
                 }
 
                 try await step(.reconstruct) {
+                    // Las máscaras pudieron recalcularse al revisar las fotos (o aparecer donde no había).
+                    if let current = try? folder.readManifest() {
+                        settings.useCaptureMasks = current.activeShots.contains { $0.maskFile != nil }
+                        report.settings = settings.summary
+                    }
                     var attempt = settings
                     var retried: (before: Int, total: Int)?
                     while true {

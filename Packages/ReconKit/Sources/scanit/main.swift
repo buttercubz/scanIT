@@ -24,6 +24,9 @@ USO
   scanit bench <sesión> --presets full,raw,custom [--masks on,off] [opciones]
   scanit reference [--out pieza.stl] | <sesión>  pieza de referencia: STL para imprimir, o comparar su escaneo con el diseño
   scanit bias <sesión>                        superficie inflada medida sobre la hoja (solo lectura)
+  scanit masks <sesión> [--no-mesh] [--out <carpeta>]
+                                              recalcula las máscaras de la pieza (no de la hoja); con --out
+                                              las deja en esa carpeta sin tocar la sesión
   scanit compare <sesión sintética>           superficie reconstruida frente a la verdad (escena de `synth --sheet [--part bracket]`)
   scanit diagnose <sesión> [--no-images]       diagnóstico: huecos, cobertura, rasgos, cotas → exports/diagnostics.json
   scanit dims <sesión> list | clear | add --name N --kind distance|diameter|thickness|overall --nominal MM
@@ -442,6 +445,10 @@ func main() async throws {
         if let v = rest.options["views"].flatMap(Int.init) { o.views = v }
         if rest.flags.contains("no-depth") { o.withDepth = false }
         if rest.flags.contains("sheet") { o.withSheet = true }
+        if let m = rest.options["masks"] {
+            guard let kind = Synth.MaskKind(rawValue: m) else { throw CLIError.invalid("--masks part|sheet") }
+            o.masks = kind
+        }
         if rest.flags.contains("arkit") { o.arkit = true }
         if let e = rest.options["arkit-scale-error"] {
             guard let v = Double(e), abs(v) < 0.5 else { throw CLIError.invalid("--arkit-scale-error no válido: \(e) (p. ej. 0.015)") }
@@ -669,6 +676,18 @@ func main() async throws {
             if let e = r.meanAbsoluteError { say(String(format: "Error medio: %.2f mm", e)) }
             r.notes.forEach { say("  · " + $0) }
         }
+
+    case "masks":
+        let folder = SessionFolder(root: try rest.url(0))
+        let out = rest.options["out"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let report = try await PartMasks.regenerate(folder: folder, useMesh: !rest.flags.contains("no-mesh"), outputDirectory: out) { done, total in
+            if done % 10 == 0 || done == total { say("  \(done)/\(total)") }
+        }
+        let methods = Dictionary(grouping: report.shots, by: \.method).mapValues(\.count)
+        say(String(format: "Máscaras de la pieza: %d de %d fotos (%@) · región: %@ · %.0f s", report.shots.count,
+                   report.shots.count + report.failed.count, methods.map { "\($0.key) \($0.value)" }.sorted().joined(separator: ", "),
+                   report.regionSource, report.seconds))
+        if !report.failed.isEmpty { say("  Sin máscara de la pieza: \(report.failed.map(String.init).joined(separator: ", "))") }
 
     case "bias":
         // Solo lectura: no escribe nada en la sesión (vale para la biblioteca real).

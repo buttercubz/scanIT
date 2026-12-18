@@ -230,6 +230,29 @@ public final class SyntheticScene: @unchecked Sendable {
         return depth
     }
 
+    /// Máscara exacta de la pieza (255 = pieza) en el encuadre de `pose`; con `includeSheet`, también la hoja (lo que
+    /// entrega hoy un segmentador genérico de primer plano cuando la pieza está sobre la hoja).
+    public func objectMask(pose: CameraPose, width: Int, height: Int, includeSheet: Bool = false) -> [UInt8] {
+        let k = intrinsics(width: width, height: height)
+        var mask = [UInt8](repeating: 0, count: width * height)
+        let q = pose.quaternion
+        let paper = CalibrationSheet.Paper.a4.sizeMillimeters
+        let halfW = Float(paper.width * options.printScale.x / 2000), halfH = Float(paper.height * options.printScale.y / 2000)
+        for v in 0..<height {
+            for u in 0..<width {
+                let dir = q.act(SIMD3<Float>(Float((Double(u) + 0.5 - k.cx) / k.fx), -Float((Double(v) + 0.5 - k.cy) / k.fy), -1))
+                if rays.intersect(origin: pose.translation, direction: dir) != nil {
+                    mask[v * width + u] = 255
+                } else if includeSheet, options.withSheet, abs(dir.y) > 1e-6 {
+                    let t = (Self.sheetY - pose.translation.y) / dir.y
+                    let p = pose.translation + dir * t
+                    if t > 0, abs(p.x) <= halfW, abs(p.z) <= halfH { mask[v * width + u] = 255 }
+                }
+            }
+        }
+        return mask
+    }
+
     // MARK: - Objeto
 
     /// Esfera deformada (tipo canto rodado) con UV esféricas; radio nominal `radius`.

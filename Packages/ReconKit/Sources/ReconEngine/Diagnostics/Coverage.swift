@@ -12,6 +12,19 @@ public struct PartCamera: Sendable {
     public var width: Double, height: Double
     public var convention: CameraAxisConvention
 
+    /// Píxel de un punto de la pieza aunque caiga fuera del encuadre; `nil` solo si queda detrás de la cámara.
+    func pixel(_ x: SIMD3<Double>) -> SIMD2<Double>? {
+        let c = rotation.transpose * (x - center)
+        switch convention {
+        case .openGL:
+            guard -c.z > 1e-9 else { return nil }
+            return SIMD2(cx + fx * c.x / -c.z, cy - fy * c.y / -c.z)
+        case .openCV:
+            guard c.z > 1e-9 else { return nil }
+            return SIMD2(cx + fx * c.x / c.z, cy + fy * c.y / c.z)
+        }
+    }
+
     /// Proyecta un punto de la pieza; `nil` si queda detrás o fuera del encuadre.
     func project(_ x: SIMD3<Double>) -> SIMD2<Double>? {
         let c = rotation.transpose * (x - center)

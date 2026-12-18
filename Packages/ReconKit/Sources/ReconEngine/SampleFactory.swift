@@ -58,6 +58,11 @@ public final class SampleFactory: @unchecked Sendable {
                                   device, nil, &textureCache)
     }
 
+    /// Margen que se añade a cada máscara (fracción del lado largo, ~20 px en una foto de 12 MP): que se cuele un poco
+    /// de hoja alrededor no importa; que la máscara se coma un cable o un canto, sí (RealityKit no reconstruye lo que
+    /// queda fuera).
+    public static let maskDilation = 0.005
+
     public func makeSample(for shot: ShotRecord) throws -> PhotogrammetrySample {
         lock.lock()
         defer {
@@ -78,7 +83,8 @@ public final class SampleFactory: @unchecked Sendable {
         // Una máscara o un mapa de profundidad ilegibles no descartan la foto: se usa sin ellos.
         if options.useMasks, let mask = shot.maskFile {
             do {
-                sample.objectMask = try AuxiliaryImageIO.readMaskPixelBuffer(from: try folder.resolve(mask), size: target, context: ciContext)
+                sample.objectMask = try AuxiliaryImageIO.readMaskPixelBuffer(from: try folder.resolve(mask), size: target, context: ciContext,
+                                                                             dilate: Self.maskDilation)
             } catch {
                 onAuxiliaryFailure?(shot.index, "máscara ilegible (\(error.localizedDescription))")
             }

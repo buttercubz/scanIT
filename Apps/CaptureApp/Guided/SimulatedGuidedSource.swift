@@ -174,7 +174,7 @@ final class SimulatedGuidedSource: GuidedSource {
 
     // MARK: Pieza
 
-    func detectObject(focus: CGPoint) async -> LiveObjectMask? {
+    func detectObject(focus: CGPoint, expected: ObjectLocator.Estimate?, previous: CGRect?) async -> LiveObjectMask? {
         guard let scene else { return nil }
         let pose = currentPose(scene)
         let (w, h) = (90, 120)

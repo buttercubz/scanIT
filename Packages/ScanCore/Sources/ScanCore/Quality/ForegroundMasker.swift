@@ -4,7 +4,8 @@ import Foundation
 import ImageIO
 import Vision
 
-/// Máscara de primer plano con Vision (`GenerateForegroundInstanceMaskRequest`, Neural Engine).
+/// Máscara de primer plano con Vision (`GenerateForegroundInstanceMaskRequest`, Neural Engine). `partMask` aísla la
+/// pieza aunque esté sobre la hoja de calibración (ver `PartSegmenter`).
 /// Se guarda aparte (`masks/NNNN_mask.tif`) y nunca se aplica sobre la foto original:
 /// un recorte agresivo en bordes finos puede romper la alineación, así que el Mac decide si usarla.
 public enum ForegroundMasker {
@@ -21,6 +22,29 @@ public enum ForegroundMasker {
               ] as CFDictionary)
         else { throw ScanCoreError.imageDecodingFailed(url.lastPathComponent) }
         return try await mask(for: image)
+    }
+
+    /// Máscara de la pieza (no de la hoja): Vision sobre un recorte alrededor de `hint.region` (donde la estimó la
+    /// captura guiada). Con `findSheet`, los códigos de la hoja que se lean en la foto marcan el fondo y, si no se sabe
+    /// dónde está la pieza, el centro del recuadro. Mismo tamaño y orientación que `mask(forImageAt:)`.
+    public static func partMask(forImageAt url: URL, hint: PartSegmenter.Hint, findSheet: Bool) async throws -> LiveObjectMask? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maskLongSide,
+              ] as CFDictionary)
+        else { throw ScanCoreError.imageDecodingFailed(url.lastPathComponent) }
+        var hint = hint
+        if findSheet, let sightings = try? await MarkerDetector.detect(in: image), !sightings.isEmpty {
+            let w = Double(image.width), h = Double(image.height)
+            hint.background = sightings.map { CGPoint(x: $0.center[0] / w, y: $0.center[1] / h) }
+            if hint.region == nil, hint.focus == nil, hint.background.count >= 2 {
+                let n = Double(hint.background.count)
+                hint.focus = CGPoint(x: hint.background.map(\.x).reduce(0, +) / n, y: hint.background.map(\.y).reduce(0, +) / n)
+            }
+        }
+        return try await PartSegmenter.segment(image, hint: hint)?.mask
     }
 
     /// `image` debe estar ya en orientación vertical: la máscara queda en el mismo marco que el Mac usa para las fotos.

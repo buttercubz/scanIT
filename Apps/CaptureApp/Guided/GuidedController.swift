@@ -75,6 +75,8 @@ final class GuidedController {
     /// − / + si la estimación salió grande o pequeña.
     private(set) var objectRadius = 0.05
     private(set) var objectHeight = 0.1
+    /// Altura de la mesa de la pasada (para situar la base de la pieza al buscar su silueta).
+    @ObservationIgnored private var tableHeight: Double?
     @ObservationIgnored private var sizeAtGestureStart: (radius: Double, height: Double)?
 
     /// Durante el pellizco: escala respecto al tamaño al empezar el gesto.
@@ -216,7 +218,16 @@ final class GuidedController {
                 let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
                 let interval = (self.phase == .scanning ? 500 : 300) * (hot ? 3 : 1)
                 if self.layers.outline || self.phase == .aiming {
-                    let mask = await source.detectObject(focus: self.focus)
+                    // Con la pieza fijada se mira alrededor de su cilindro; mientras se apunta, alrededor de la última
+                    // silueta si sigue bajo el punto de enfoque (si no, se busca de nuevo en toda la imagen).
+                    let expected = self.shutter.map {
+                        ObjectLocator.Estimate(center: $0.center, radius: self.objectRadius, height: self.objectHeight, tableHeight: self.tableHeight)
+                    }
+                    let previous = self.mask?.boundingBox.flatMap { box in
+                        PartSegmenter.contains(box, focus: self.focus) ? box : nil
+                    }
+                    let mask = await source.detectObject(focus: self.focus, expected: self.phase == .aiming ? nil : expected,
+                                                         previous: previous)
                     self.mask = mask
                     self.maskImage = mask?.overlayImage(red: 0.25, green: 0.7, blue: 1)
                 }
@@ -302,6 +313,7 @@ final class GuidedController {
         }
         objectRadius = estimate.radius
         objectHeight = estimate.height
+        tableHeight = estimate.tableHeight
         // Tras girar la pieza: solo lo que faltó, girado media vuelta (se fotografía desde el mismo lado).
         let rotation = pendingRotation
         pendingRotation = nil

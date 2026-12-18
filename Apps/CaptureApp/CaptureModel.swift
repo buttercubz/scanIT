@@ -40,7 +40,7 @@ final class MotionSampler: @unchecked Sendable {
     }
 }
 
-/// Máscaras de Vision de una en una: dos fotos de 48 MP decodificándose a la vez bastan para que iOS
+/// Máscaras de la pieza de una en una: dos fotos de 48 MP decodificándose a la vez bastan para que iOS
 /// cierre la app por memoria en un iPhone de 6 GB.
 final class MaskWorker: Sendable {
     struct Job: Sendable {
@@ -50,6 +50,9 @@ final class MaskWorker: Sendable {
         var frameSHA: String
         var frameURL: URL
         var maskPath: String
+        /// Dónde se espera la pieza en la foto (captura guiada) y si hay que buscar la hoja.
+        var hint = PartSegmenter.Hint()
+        var findSheet = false
     }
 
     private let continuation: AsyncStream<Job>.Continuation
@@ -60,12 +63,13 @@ final class MaskWorker: Sendable {
         Task.detached(priority: .utility) {
             for await job in stream {
                 do {
-                    guard let mask = try await ForegroundMasker.mask(forImageAt: job.frameURL) else {
+                    guard let mask = try await ForegroundMasker.partMask(forImageAt: job.frameURL, hint: job.hint,
+                                                                         findSheet: job.findSheet) else {
                         await onDone(job, .success(nil))
                         continue
                     }
                     let url = try job.folder.resolve(job.maskPath)
-                    try ForegroundMasker.writeMask(mask, to: url)
+                    try AuxiliaryImageIO.writeMaskTIFF(values: mask.values, width: mask.width, height: mask.height, to: url)
                     await onDone(job, .success(try FileHasher.sha256Hex(of: url)))
                 } catch {
                     await onDone(job, .failure(error))
@@ -796,8 +800,16 @@ final class CaptureModel {
                 await self?.maskFinished(job, result)
             }
         }
+        // En la captura guiada se sabe dónde está la pieza (el cilindro que se midió al empezar, visto desde la pose de
+        // ARKit de esta foto): Vision mira solo alrededor y la hoja queda como fondo.
+        var hint = PartSegmenter.Hint()
+        if let pose = shot.arkit, let pass = manifest?.guided?.passes.first(where: { $0.id == pose.pass }) {
+            hint.region = ShotCamera(shot: shot)?.region(for: pass)
+        }
+        let findSheet = manifest?.calibrationSheet != nil || manifest?.guided != nil
         maskWorker?.enqueue(.init(sessionID: sessionID, folder: folder, index: shot.index, frameSHA: shot.sha256,
-                                  frameURL: frameURL, maskPath: SessionFolder.maskFileName(index: shot.index)))
+                                  frameURL: frameURL, maskPath: SessionFolder.partMaskFileName(index: shot.index),
+                                  hint: hint, findSheet: findSheet))
     }
 
     private func maskFinished(_ job: MaskWorker.Job, _ result: Result<String?, any Error>) {

@@ -6,7 +6,7 @@ import UniformTypeIdentifiers
 /// ```
 /// session.json
 /// frames/0001.heic | .dng      foto original sin recomprimir
-/// masks/0001_mask.tif          máscara de primer plano (vertical)
+/// masks/0001_part.tif          máscara de la pieza (vertical; `_mask.tif` en capturas antiguas: todo el primer plano)
 /// depth/0001_depth.tif         profundidad LiDAR float32 en metros (vertical, opcional)
 /// meta/0001.json               métricas de calidad MPS
 /// exports/                     salidas de reconstrucción
@@ -43,6 +43,9 @@ public struct SessionFolder: Sendable, Hashable {
     }
 
     public static func maskFileName(index: Int) -> String { "masks/\(padded(index))_mask.tif" }
+    /// Máscara de la pieza sola (no de la hoja), de `PartSegmenter`: la escriben el iPhone desde esta versión y el Mac
+    /// al recalcular las antiguas.
+    public static func partMaskFileName(index: Int) -> String { "masks/\(padded(index))_part.tif" }
     public static func depthFileName(index: Int) -> String { "depth/\(padded(index))_depth.tif" }
     public static func metaFileName(index: Int) -> String { "meta/\(padded(index)).json" }
 

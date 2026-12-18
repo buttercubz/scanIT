@@ -560,14 +560,17 @@ struct PhotosView: View {
                             .help("Solo analizar: mide la nitidez y la exposición sin excluir nada")
                         Button { model.includeAll() } label: { Label("Incluir todas", systemImage: "checkmark.circle") }
                             .help("Incluir todas: vuelve a usar las fotos excluidas")
+                        Button { model.regeneratePartMasks() } label: { Label("Aislar la pieza", systemImage: "person.crop.rectangle.badge.plus") }
+                            .help("Aislar la pieza: recalcula en cada foto la máscara de la pieza sola (sin la hoja ni la mesa). Se usa al volver a procesar: sale igual de precisa, sin restos de hoja y más rápido")
+                            .disabled(model.partMasksProgress != nil)
                     }
                     .labelStyle(AdaptiveLabelStyle(compact: compact))
-                    if let p = model.qaProgress { ProgressView(value: p).frame(width: compact ? 60 : 120) }
+                    if let p = model.qaProgress ?? model.partMasksProgress { ProgressView(value: p).frame(width: compact ? 60 : 120) }
                     Spacer()
                     if hasMasks {
                         Toggle(isOn: $showMasks) { Label("Máscaras", systemImage: "person.crop.rectangle") }
                             .toggleStyle(.button)
-                            .help("Resalta lo que la máscara de Vision del iPhone considera la pieza")
+                            .help("Resalta lo que la máscara considera la pieza (en las capturas antiguas, la hoja entera: pulsa «Aislar la pieza»)")
                     }
                     Slider(value: $size, in: 100...260).frame(width: 100).help("Tamaño de las miniaturas")
                     let active = item.manifest.activeShots.count, excluded = item.manifest.shots.filter(\.excluded).count

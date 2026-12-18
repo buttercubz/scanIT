@@ -4,8 +4,8 @@ import Foundation
 import ImageIO
 import Vision
 
-/// Silueta de la pieza en la vista previa, a baja resolución y en vertical: se dibuja como contorno sobre la cámara
-/// y sirve para localizar la pieza en 3D (qué puntos de ARKit caen dentro).
+/// Silueta de la pieza, a baja resolución y en vertical: en vivo se dibuja como contorno sobre la cámara y sirve para
+/// localizar la pieza en 3D (qué puntos de ARKit caen dentro); a tamaño de foto es la máscara que va al Mac.
 public struct LiveObjectMask: Sendable, Equatable {
     public let width: Int
     public let height: Int
@@ -77,32 +77,7 @@ public struct LiveObjectMask: Sendable, Equatable {
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
-    // MARK: - Con Vision
-
-    /// Silueta de la pieza en un fotograma de la cámara. `focus` (normalizado, origen arriba a la izquierda, en la imagen
-    /// ya girada) elige el objeto si hay varios; si cae en el fondo, se toma el objeto más cercano a ese punto.
-    /// `orientation` gira el búfer a vertical (`.right` para la cámara trasera de un iPhone en vertical).
-    public static func detect(in pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation, focus: CGPoint,
-                              maxSide: Int = 192) async throws -> LiveObjectMask? {
-        let request = GenerateForegroundInstanceMaskRequest()
-        guard let observation = try await request.perform(on: pixelBuffer, orientation: orientation),
-              !observation.allInstances.isEmpty else { return nil }
-        var chosen = observation.instanceAtPoint(NormalizedPoint(x: focus.x, y: 1 - focus.y))
-        let all = try observation.generateMask(for: observation.allInstances)
-        if chosen.isEmpty || chosen.contains(0) {
-            // Sin objeto bajo el punto: el que tenga su centro más cerca.
-            var best: (Int, Double)?
-            for instance in observation.allInstances {
-                let m = try observation.generateMask(for: IndexSet(integer: instance))
-                guard let c = Self(buffer: m, maxSide: 64)?.centroid else { continue }
-                let d = hypot(c.x - focus.x, c.y - focus.y)
-                if best == nil || d < best!.1 { best = (instance, d) }
-            }
-            chosen = best.map { IndexSet(integer: $0.0) } ?? observation.allInstances
-        }
-        let buffer = chosen == observation.allInstances ? all : try observation.generateMask(for: chosen)
-        return Self(buffer: buffer, maxSide: maxSide)
-    }
+    // MARK: - Con Vision (la silueta la calcula `PartSegmenter`)
 
     /// Reduce una máscara de Vision (float 0…1 u 8 bits) a ≤ `maxSide` px.
     public init?(buffer: CVPixelBuffer, maxSide: Int) {

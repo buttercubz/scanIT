@@ -273,6 +273,29 @@ struct GuidedProcessingTests {
         #expect(AutoPipeline.settings(for: manifest).objectMasking == true, "manual: no hay otra forma de quitar el entorno")
     }
 
+    /// Las máscaras antiguas (la hoja entera) o su ausencia se recalculan antes de reconstruir, solo en capturas guiadas
+    /// o sobre la hoja; las de la pieza (`_part.tif`) se respetan.
+    @Test func partMasksAreRecomputedOnlyWhereTheyAreMissingOrOld() {
+        func shot(_ i: Int, mask: String?) -> ShotRecord {
+            var s = ShotRecord(index: i, frameFile: "frames/\(SessionFolder.padded(i)).heic", sha256: "x\(i)", byteCount: 1,
+                               imageSize: PixelSize(width: 3024, height: 4032), ring: .mid)
+            s.maskFile = mask
+            return s
+        }
+        var manifest = SessionManifest(name: "guiada", captureMode: .heif48)
+        manifest.shots = [shot(1, mask: SessionFolder.maskFileName(index: 1)), shot(2, mask: SessionFolder.partMaskFileName(index: 2))]
+        #expect(!PartMasks.shouldRegenerate(manifest), "manual sin hoja: la foto entera ya aísla la pieza")
+        manifest.guided = GuidedCaptureInfo(passes: [])
+        #expect(PartMasks.shouldRegenerate(manifest))
+        #expect(manifest.shots[1].hasPartMask && !manifest.shots[0].hasPartMask)
+        manifest.shots[0].maskFile = SessionFolder.partMaskFileName(index: 1)
+        #expect(!PartMasks.shouldRegenerate(manifest))
+        manifest.shots.append(shot(3, mask: nil))
+        #expect(PartMasks.shouldRegenerate(manifest), "sin máscara también")
+        manifest.shots[2].excluded = true
+        #expect(!PartMasks.shouldRegenerate(manifest), "las excluidas no cuentan")
+    }
+
     /// La malla acotada a la pieza: la caja va en el sistema del modelo y contiene el volumen orientado entero (sin
     /// `transform`, que en RealityKit mueve el modelo de salida).
     @Test func partVolumeBoundsContainTheOrientedBoxInModelCoordinates() {

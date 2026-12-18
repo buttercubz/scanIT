@@ -30,7 +30,11 @@ enum Synth {
         var arkit = false
         var arkitScaleError = 0.0
         var arkitNoiseMeters = 0.0015
+        /// Máscaras por foto (`masks/`): exactas de la pieza o de pieza + hoja (como el segmentador genérico).
+        var masks: MaskKind?
     }
+
+    enum MaskKind: String { case part, sheet }
 
     /// Generador determinista (mismas poses en cada ejecución).
     struct RNG {
@@ -155,6 +159,15 @@ enum Synth {
                         shot.domeTarget = hit.target.id
                         if hit.degrees < 9 { capturedTargets.insert(hit.target.id) }
                     }
+                }
+                if let kind = o.masks {
+                    let pose = scene.pose(azimuth: azimuth, elevationDegrees: elevation)
+                    let w = o.width / 2, h = o.height / 2
+                    let mask = scene.objectMask(pose: pose, width: w, height: h, includeSheet: kind == .sheet)
+                    let maskPath = SessionFolder.maskFileName(index: index)
+                    try AuxiliaryImageIO.writeMaskTIFF(values: mask, width: w, height: h, to: try folder.resolve(maskPath))
+                    shot.maskFile = maskPath
+                    shot.maskSHA256 = try FileHasher.sha256Hex(of: try folder.resolve(maskPath))
                 }
                 if o.withDepth {
                     let pose = scene.pose(azimuth: azimuth, elevationDegrees: elevation)

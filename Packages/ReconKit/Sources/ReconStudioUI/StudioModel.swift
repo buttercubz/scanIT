@@ -206,6 +206,8 @@ public final class StudioModel {
 
     public var quality: [Int: FrameQuality] = [:]
     public var qaProgress: Double?
+    /// Recalculando las máscaras de la pieza (0…1).
+    public var partMasksProgress: Double?
 
     // MARK: Reconstrucción
 
@@ -812,6 +814,42 @@ public final class StudioModel {
                 say("QA falló: \(error.localizedDescription)")
             }
             qaProgress = nil
+        }
+    }
+
+    // MARK: - Máscaras de la pieza
+
+    /// Recalcula la máscara de la pieza de cada foto (no la de la hoja entera). Con una reconstrucción ya hecha, mira
+    /// alrededor de la pieza reconstruida; si no, alrededor de lo que midió el iPhone. Se usan al volver a procesar.
+    public func regeneratePartMasks() {
+        guard let s = selected, partMasksProgress == nil, qaProgress == nil else { return }
+        // La reconstrucción lee las máscaras foto a foto: cambiarlas a mitad mezclaría unas y otras.
+        if case .running = phase {
+            say("Espera a que termine el proceso en curso para aislar la pieza")
+            return
+        }
+        partMasksProgress = 0
+        let folder = s.folder, id = s.id
+        let report: @Sendable (Int, Int) -> Void = { [weak self] done, total in
+            Task { @MainActor in
+                guard let self, self.partMasksProgress != nil else { return }
+                self.partMasksProgress = Double(done) / Double(max(1, total))
+            }
+        }
+        Task {
+            do {
+                let r = try await Task.detached(priority: .userInitiated) {
+                    try await PartMasks.regenerate(folder: folder, progress: report)
+                }.value
+                let total = r.shots.count + r.failed.count
+                say(r.failed.isEmpty
+                    ? "Pieza aislada en las \(total) fotos. Se usará al volver a procesar"
+                    : "Pieza aislada en \(r.shots.count) de \(total) fotos (las demás conservan su máscara). Se usará al volver a procesar")
+                refresh(id)
+            } catch {
+                say("No se pudieron recalcular las máscaras: \(error.localizedDescription)")
+            }
+            partMasksProgress = nil
         }
     }
 

@@ -52,8 +52,9 @@ protocol GuidedSource: AnyObject {
     func stop()
     /// Nueva pasada (pieza volteada): ARKit empieza un mundo nuevo.
     func resetWorld()
-    /// Silueta de la pieza en el fotograma actual; `focus` normalizado en la imagen vertical.
-    func detectObject(focus: CGPoint) async -> LiveObjectMask?
+    /// Silueta de la pieza en el fotograma actual; `focus` normalizado en la imagen vertical. `expected` (la pieza ya
+    /// fijada) o `previous` (la caja de la última silueta) dicen dónde mirar, para no tomar la hoja por la pieza.
+    func detectObject(focus: CGPoint, expected: ObjectLocator.Estimate?, previous: CGRect?) async -> LiveObjectMask?
     /// Marcadores de la hoja de calibración a la vista (ids), para confirmar la hoja antes de empezar.
     func detectSheet() async -> Set<Int>
     /// Centro y tamaño de la pieza en el mundo de ARKit a partir de su silueta.

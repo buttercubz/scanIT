@@ -245,9 +245,9 @@ struct ReconSettingsSections: View {
             }
             Toggle("Recorte automático de RealityKit", isOn: $model.settings.objectMasking)
                 .help("Solo para «Reconstruir» a mano. Infla la superficie 0,4–0,8 mm en piezas redondeadas: el proceso automático lo desactiva en las capturas guiadas (recorta él, con la malla acotada a la pieza) y lo usa en las manuales.")
-            Toggle("Máscaras de Vision del iPhone", isOn: $model.settings.useCaptureMasks)
+            Toggle("Máscaras de la pieza", isOn: $model.settings.useCaptureMasks)
                 .disabled(!item.manifest.shots.contains { $0.maskFile != nil })
-                .help("Aísla la pieza del fondo en cada foto (las genera el iPhone)")
+                .help("Aísla la pieza en cada foto (las genera el iPhone; en Fotos › «Aislar la pieza» se recalculan). Con la pieza sola, la reconstrucción sale sin restos de hoja y más rápida")
             Toggle("Gravedad", isOn: $model.settings.useGravity)
             Toggle("Profundidad LiDAR", isOn: $model.settings.useLiDARDepth).disabled(!item.manifest.hasDepth)
             Toggle("Ignorar caja delimitadora", isOn: $model.settings.ignoreBoundingBox)

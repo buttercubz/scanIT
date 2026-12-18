@@ -68,9 +68,9 @@ public enum Guide {
                 note: "Todo viaja cifrado con el código y solo por tu red local. Sin Mac también puedes escanear y enviar la pieza más tarde."),
             GuideStep(
                 id: "apuntar", symbol: "viewfinder", title: "Apunta y empieza",
-                text: "Centra la pieza en la mirilla: la app la reconoce y la contornea en azul, ignorando la mesa y lo que haya alrededor.",
+                text: "Centra la pieza en la mirilla: la app la reconoce y la contornea en azul, ignorando la mesa, la hoja de calibración y lo que haya alrededor.",
                 points: [
-                    "Si hay varios objetos, toca el que quieres escanear.",
+                    "Si hay varios objetos, toca el que quieres escanear. Si el contorno abraza la hoja entera, acércate un poco: en cuanto la app lee los códigos de la hoja, la separa de la pieza.",
                     "Con la pieza sobre la hoja verás «Hoja de calibración detectada»; si aún no la mediste, tócalo para medirla.",
                     "Toca **Empezar**: la app mide la pieza y fija el enfoque y la exposición para todas las fotos.",
                 ]),
@@ -148,7 +148,8 @@ public enum Guide {
             points: [
                 "«Procesar solo al terminar la captura» lo activa o desactiva.",
                 "Debajo están los ajustes de reconstrucción (detalle, máscaras…); «Volver a procesar» lo rehace con ellos.",
-                "Las máscaras del iPhone y el volumen de la pieza dejan fuera la mesa, el suelo y lo que haya alrededor.",
+                "Las máscaras de la pieza y su volumen dejan fuera la hoja, la mesa, el suelo y lo que haya alrededor.",
+                "En capturas sobre la hoja hechas con una versión anterior del iPhone, el proceso recalcula antes las máscaras de la pieza (las antiguas abrazaban la hoja entera).",
             ]),
         GuideStep(
             id: "fotos", symbol: "photo.on.rectangle", title: "Revisa las fotos",
@@ -156,6 +157,7 @@ public enum Guide {
             points: [
                 "«Analizar y podar» descarta fotos movidas, quemadas o repetidas.",
                 "«Máscaras» superpone a cada foto el recorte de la pieza.",
+                "«Aislar la pieza» recalcula esas máscaras para que recorten solo la pieza (sin hoja ni mesa), mirando alrededor de la pieza ya reconstruida. Se usan al volver a procesar: igual de precisa, sin restos de hoja y más rápido.",
                 "Haz clic en una foto para excluirla o volver a incluirla: lo que decidas a mano se respeta.",
             ]),
         GuideStep(

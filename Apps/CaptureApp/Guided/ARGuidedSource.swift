@@ -129,9 +129,34 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
 
     // MARK: Pieza
 
-    func detectObject(focus: CGPoint) async -> LiveObjectMask? {
-        guard let buffer = session.currentFrame?.capturedImage else { return nil }
-        return try? await LiveObjectMask.detect(in: buffer, orientation: .right, focus: focus)
+    func detectObject(focus: CGPoint, expected: ObjectLocator.Estimate?, previous: CGRect?) async -> LiveObjectMask? {
+        guard let frame = session.currentFrame else { return nil }
+        var hint = PartSegmenter.Hint(focus: focus)
+        if let expected {
+            // Pieza ya fijada: su cilindro visto desde donde está ahora la cámara.
+            let camera = Self.uprightCamera(frame.camera)
+            let bottom = min(expected.center.y - expected.height / 2, expected.tableHeight ?? .infinity)
+            hint.region = camera.region(center: expected.center, radius: expected.radius, bottom: bottom,
+                                        top: expected.center.y + expected.height / 2)
+        } else {
+            hint.region = previous
+        }
+        // Los códigos de la hoja vistos hace poco: lo que los contenga es la hoja, no la pieza.
+        if let sheet = lastSheet, frame.timestamp - sheet.time < 1.5 { hint.background = Array(sheet.centers.values) }
+        let buffer = PixelBufferBox(frame.capturedImage)
+        return try? await PartSegmenter.segment(buffer.buffer, orientation: .right, hint: hint, context: context)?.mask
+    }
+
+    /// La cámara de ARKit como la de una foto guiada (vertical), para proyectar con `ShotCamera`.
+    nonisolated static func uprightCamera(_ camera: ARCamera) -> ShotCamera {
+        let k = camera.intrinsics, res = camera.imageResolution
+        let w = Int(res.width), h = Int(res.height)
+        let intrinsics = CameraIntrinsics(fx: Double(k[1][1]), fy: Double(k[0][0]), cx: Double(h) - Double(k[2][1]), cy: Double(k[2][0]),
+                                          referenceSize: PixelSize(width: h, height: w))
+        let t = camera.transform
+        let m = simd_double4x4(columns: (SIMD4<Double>(t.columns.0), SIMD4<Double>(t.columns.1), SIMD4<Double>(t.columns.2),
+                                         SIMD4<Double>(t.columns.3)))
+        return ShotCamera(cameraToWorld: m, intrinsics: intrinsics, size: PixelSize(width: h, height: w))
     }
 
     static let lowLightISO: Float = 1600

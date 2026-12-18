@@ -118,13 +118,31 @@ public enum AuxiliaryImageIO {
         try writeTIFF(cg, to: url)
     }
 
+    /// Escribe una máscara dada como valores 8 bits (0 = fondo, 255 = pieza), fila a fila desde arriba.
+    public static func writeMaskTIFF(values: [UInt8], width: Int, height: Int, to url: URL) throws {
+        precondition(values.count == width * height)
+        guard let provider = CGDataProvider(data: Data(values) as CFData),
+              let cg = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
+                               space: CGColorSpace(name: CGColorSpace.linearGray)!, bitmapInfo: CGBitmapInfo(rawValue: 0),
+                               provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { throw ScanCoreError.imageDecodingFailed("máscara") }
+        try writeTIFF(cg, to: url)
+    }
+
     /// Lee una máscara y la reescala al tamaño pedido como `OneComponent8` (lo que espera `objectMask`).
-    public static func readMaskPixelBuffer(from url: URL, size: PixelSize, context: CIContext) throws -> CVPixelBuffer {
+    /// `dilate` la agranda esa fracción del lado largo: un borde de más no estorba (el Mac recorta la hoja), uno de
+    /// menos le quita a la malla lo que la máscara no cubrió (un cable, un canto en sombra).
+    public static func readMaskPixelBuffer(from url: URL, size: PixelSize, context: CIContext, dilate: Double = 0) throws -> CVPixelBuffer {
         guard var image = CIImage(contentsOf: url) else { throw ScanCoreError.imageDecodingFailed(url.lastPathComponent) }
         let sx = CGFloat(size.width) / image.extent.width
         let sy = CGFloat(size.height) / image.extent.height
         if abs(sx - 1) > 0.0001 || abs(sy - 1) > 0.0001 {
             image = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        }
+        if dilate > 0 {
+            let radius = dilate * Double(max(size.width, size.height))
+            image = image.clampedToExtent().applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: radius])
+                .cropped(to: CGRect(x: 0, y: 0, width: size.width, height: size.height))
         }
         var buffer: CVPixelBuffer?
         let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]

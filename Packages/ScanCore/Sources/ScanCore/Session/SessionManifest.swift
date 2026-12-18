@@ -203,6 +203,8 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
     public var byteCount: Int64
     public var maskFile: String?
     public var maskSHA256: String?
+    /// La máscara es de la pieza sola (`masks/NNNN_part.tif`), no de todo el primer plano (hoja incluida).
+    public var hasPartMask: Bool { maskFile?.hasSuffix("_part.tif") == true }
     /// `depth/NNNN_depth.tif`: profundidad float32 en metros, ya girada a la orientación vertical (solo modo LiDAR).
     public var depthFile: String?
     public var depthSHA256: String?
