@@ -61,9 +61,16 @@ final class GuidedController {
     /// La hoja de calibración está a la vista (≥ 2 marcadores) mientras se apunta.
     private(set) var sheetVisible = false
     private var sheetTask: Task<Void, Never>?
-    private(set) var shutter: GuidedShutter?
+    /// Estado interno del disparador: cambia en cada fotograma (30 por segundo), así que no se observa. Lo que ven las
+    /// vistas (`dome`, `captured`) se copia aparte solo cuando cambia; antes, el mapa y la cúpula se redibujaban 30 veces
+    /// por segundo aunque no cambiara nada.
+    @ObservationIgnored private(set) var shutter: GuidedShutter? {
+        didSet { syncShutterState() }
+    }
     private(set) var pass = 1
-    private(set) var flipped = false
+    private(set) var flipped = false {
+        didSet { syncShutterState() }
+    }
     private(set) var objectRadius = 0.05
     private(set) var lastCapturedTarget: Int?
     private(set) var isCapturing = false
@@ -76,8 +83,15 @@ final class GuidedController {
     private let impact = UIImpactFeedbackGenerator(style: .rigid)
     private let notify = UINotificationFeedbackGenerator()
 
-    var dome: CaptureDome { shutter?.dome ?? .standard(flipped: flipped) }
-    var captured: Set<Int> { shutter?.captured ?? [] }
+    private(set) var dome: CaptureDome = .standard(flipped: false)
+    private(set) var captured: Set<Int> = []
+
+    private func syncShutterState() {
+        let d = shutter?.dome ?? .standard(flipped: flipped)
+        if d != dome { dome = d }
+        let c = shutter?.captured ?? []
+        if c != captured { captured = c }
+    }
     var isSimulated: Bool { source?.arSession == nil }
 
     // MARK: Ciclo de vida
@@ -291,7 +305,8 @@ final class GuidedController {
 
     private func handle(_ frame: GuidedFrame) {
         overlay.frame = frame
-        trackingProblem = frame.trackingProblem
+        // Solo si cambia: cada asignación (aunque sea el mismo valor) redibuja lo que lo lee.
+        if frame.trackingProblem != trackingProblem { trackingProblem = frame.trackingProblem }
         if frame.lowLight != lowLight { lowLight = frame.lowLight }
         let roundedISO = frame.iso.map { Int(($0 / 100).rounded()) * 100 }
         if roundedISO != iso { iso = roundedISO }

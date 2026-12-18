@@ -1114,6 +1114,8 @@ struct MacLinkForm: View {
 struct SessionsView: View {
     @Environment(CaptureModel.self) private var model
     @State private var sessions: [(SessionFolder, SessionManifest)] = []
+    /// Hasta leer el disco no se dice «Aún no hay escaneos» (si no, parpadea al abrir).
+    @State private var loaded = false
     @State private var selection = Set<URL>()
     @State private var editMode = EditMode.inactive
     /// Escaneos a borrar, pendientes de confirmar.
@@ -1122,7 +1124,9 @@ struct SessionsView: View {
     var body: some View {
         NavigationStack {
             List(selection: $selection) {
-                if sessions.isEmpty {
+                if !loaded {
+                    ProgressView()
+                } else if sessions.isEmpty {
                     ContentUnavailableView("Aún no hay escaneos", systemImage: "cube.transparent",
                                            description: Text("Los escaneos aparecen aquí para enviarlos al Mac o compartirlos."))
                 }
@@ -1181,7 +1185,12 @@ struct SessionsView: View {
         }
     }
 
-    private func reload() { sessions = model.savedSessions() }
+    private func reload() {
+        Task {
+            sessions = await model.savedSessionsAsync()
+            loaded = true
+        }
+    }
 
     private var deleteTitle: String {
         guard toDelete.count == 1, let name = sessions.first(where: { $0.0 == toDelete[0] })?.1.name else {

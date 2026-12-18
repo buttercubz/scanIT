@@ -1111,8 +1111,16 @@ final class CaptureModel {
 
     // MARK: - Sesiones guardadas
 
-    func savedSessions() -> [(SessionFolder, SessionManifest)] {
-        let dirs = (try? FileManager.default.contentsOfDirectory(at: Self.sessionsRoot, includingPropertiesForKeys: nil)) ?? []
+    func savedSessions() -> [(SessionFolder, SessionManifest)] { Self.loadSessions(root: Self.sessionsRoot) }
+
+    /// Lee todos los `session.json` (con fotos, cientos de KB cada uno): mejor fuera del hilo principal.
+    func savedSessionsAsync() async -> [(SessionFolder, SessionManifest)] {
+        let root = Self.sessionsRoot
+        return await Task.detached(priority: .userInitiated) { Self.loadSessions(root: root) }.value
+    }
+
+    nonisolated static func loadSessions(root: URL) -> [(SessionFolder, SessionManifest)] {
+        let dirs = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return dirs.compactMap { url in
             let f = SessionFolder(root: url)
             guard let m = try? f.readManifest() else { return nil }

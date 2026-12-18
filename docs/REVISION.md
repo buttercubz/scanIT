@@ -424,3 +424,14 @@ Causas y arreglos:
 - **Exportar**: no repite reparación, rasgos y estimación si no cambió nada.
 - Corregido de paso: la cama y la caja no se dibujaban si las capas llegaban antes que la malla.
 
+## Rendimiento del iPhone
+
+- Captura guiada: `shutter` cambiaba en cada fotograma (30/s) y `dome`/`captured` se calculaban a partir de él, así que
+  la cúpula y el mapa se redibujaban 30 veces por segundo sin cambiar nada; `trackingProblem` también se asignaba en
+  cada fotograma. Ahora el disparador no se observa y lo que ven las vistas se copia solo cuando cambia. Medido en el
+  simulador escaneando: el trabajo de SwiftUI en el hilo principal baja a la mitad (5,2 % → 2,6 %).
+- Lista de escaneos: los `session.json` (cientos de KB con fotos) se leen fuera del hilo principal, con un indicador
+  hasta que llegan (sin el «Aún no hay escaneos» momentáneo).
+- Revisado y ya bien: el estado al Mac va como mucho 3 veces por segundo y solo si cambia; las vistas previas se
+  codifican fuera del hilo principal; el contorno de Vision 2–3 veces por segundo (menos con el iPhone caliente).
+
