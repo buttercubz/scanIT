@@ -244,7 +244,8 @@ public final class StudioModel {
         let code = defaults.string(forKey: "pairingCode") ?? TransferServer.makePairingCode()
         defaults.set(code, forKey: "pairingCode")
         pairingCode = code
-        serviceName = "ReconStudio · \(Host.current().localizedName ?? "Mac")"
+        // `-serviceName` (argumento de arranque) da otro nombre en la red: una copia de pruebas no se confunde con la real.
+        serviceName = defaults.string(forKey: "serviceName") ?? "ReconStudio · \(Host.current().localizedName ?? "Mac")"
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         assistant.onSessionChanged = { [weak self] folder in self?.refresh(folder.root) }
         // Carpetas de trabajo que RealityKit dejó de ejecuciones anteriores cerradas a medias.

@@ -223,17 +223,23 @@ final class CaptureModel {
         didSet {
             UserDefaults.standard.set(pairingCode, forKey: "pairingCode")
             // Un código distinto del rechazado puede ser el bueno: se vuelve a intentar solo.
-            if pairingCode != oldValue, rejectedPairingCode != nil, pairingCode.count == 6 {
-                rejectedPairingCode = nil
+            if pairingCode != oldValue, rejectedPairing != nil, pairingCode.count == 6 {
+                rejectedPairing = nil
                 autoConnect()
             }
         }
     }
-    /// Código que el Mac rechazó. Con él no se reconecta solo: cada intento fallido cuenta para la pausa del Mac,
-    /// así que reintentar en bucle lo dejaría bloqueado. Tocar el Mac en la lista sí lo intenta.
-    private var rejectedPairingCode: String?
-    /// El Mac rechazó el código que hay escrito ahora mismo.
-    var pairingCodeRejected: Bool { rejectedPairingCode != nil && rejectedPairingCode == pairingCode }
+    /// Mac y código que ese Mac rechazó. Con ellos no se reconecta solo: cada intento fallido cuenta para la pausa
+    /// del Mac, así que reintentar en bucle lo dejaría bloqueado. Tocar el Mac en la lista sí lo intenta. Es por Mac:
+    /// que otro Mac rechace el código no impide volver a conectar con el elegido (antes sí, y para siempre).
+    private var rejectedPairing: (mac: String, code: String)?
+    /// El Mac elegido rechazó el código que hay escrito ahora mismo.
+    var pairingCodeRejected: Bool { isRejected(mac: linkedMacName) }
+
+    private func isRejected(mac: String?) -> Bool {
+        guard let rejectedPairing, let mac else { return false }
+        return rejectedPairing.mac == mac && rejectedPairing.code == pairingCode
+    }
     /// Nombre Bonjour del Mac elegido; con él la app se reconecta sola.
     var linkedMacName = UserDefaults.standard.string(forKey: "linkedMac") {
         didSet { UserDefaults.standard.set(linkedMacName, forKey: "linkedMac") }
@@ -255,7 +261,18 @@ final class CaptureModel {
     private var browsingForSheet = false
     private var link: LiveLink?
     private var linkTask: Task<Void, Never>?
-    private var syncRetry: Task<Void, Never>?
+    /// Sesiones por subir al Mac: la abierta y las terminadas que aún no están enteras allí. Se recuerda entre
+    /// arranques: un escaneo terminado llega al Mac aunque la app se cierre antes de acabar de subirlo.
+    private var syncQueue = SyncQueue.restore(names: UserDefaults.standard.stringArray(forKey: "syncQueue") ?? [],
+                                              in: CaptureModel.sessionsRoot) {
+        didSet {
+            if syncQueue.persistedNames != oldValue.persistedNames {
+                UserDefaults.standard.set(syncQueue.persistedNames, forKey: "syncQueue")
+            }
+        }
+    }
+    private var syncWorker: Task<Void, Never>?
+    private var syncWorkerID = UUID()
     private var sendTask: Task<Void, Never>?
     private let previewRelay = PreviewRelay()
     private var lastStateSent = LiveCaptureState()
@@ -440,7 +457,13 @@ final class CaptureModel {
     }
 
     func closeSession() {
+        let closing = folder
         folder = nil
+        if let closing, syncQueue.contains(closing) {
+            // Ya no es la abierta: se comprueba una vez más con el Mac y sale de la cola cuando la tenga entera.
+            syncQueue.request(closing)
+            runSyncQueue()
+        }
         scanFinished = false
         store(nil)
         camera.unlockOptics()
@@ -705,6 +728,8 @@ final class CaptureModel {
         processingDone = false
         if case .connected = linkStatus {
             say("Escaneo terminado: el Mac lo procesará y te avisará con el STL")
+        } else if liveLinkEnabled, let mac = linkedMacName {
+            say("Escaneo terminado: se subirá a «\(mac)» en cuanto esté a la vista, y lo procesará solo")
         } else {
             say("Escaneo terminado. Envíalo al Mac desde Sesiones cuando lo tengas a mano")
         }
@@ -723,7 +748,7 @@ final class CaptureModel {
     func cancelScan() {
         guard let folder, let manifest else { closeSession(); return }
         let name = manifest.name
-        syncRetry?.cancel()
+        syncQueue.remove(folder)
         if let link, case .connected = linkStatus {
             var state = captureState
             state.cancelled = true
@@ -888,7 +913,7 @@ final class CaptureModel {
     /// Conecta con el Mac recordado en cuanto aparece en la red.
     private func autoConnect() {
         guard liveLinkEnabled, let name = linkedMacName, pairingCode.count == 6, link == nil,
-              pairingCode != rejectedPairingCode else { return }
+              !isRejected(mac: name) else { return }
         if browser == nil { startBrowsing() }
         if case .failed = linkStatus {} else if linkStatus != .searching { linkStatus = .searching }
         if let result = browserResults.first(where: { Self.name(of: $0) == name }) { connectLink(to: result) }
@@ -908,15 +933,18 @@ final class CaptureModel {
                 _ = try await link.connect()
             } catch {
                 await link.close()
-                if case TransferClientError.wrongPairingCode = error { self?.rejectedPairingCode = code }
+                if case TransferClientError.wrongPairingCode = error { self?.rejectedPairing = (name, code) }
                 self?.linkEnded(link, reason: error.localizedDescription, retry: !(error is TransferClientError))
                 return
             }
             guard let self, self.link === link else { await link.close(); return }
+            self.rejectedPairing = nil
             self.linkStatus = .connected(name)
             self.previewRelay.setLink(link)
             self.updatePreviewHandler()
             self.pushState(force: true)
+            // Tras reconectar se repasa todo lo pendiente: el Mac pudo perder algo y hay escaneos que esperaban.
+            self.syncQueue.requestAll()
             self.requestSync()
             for await feedback in link.feedback { self.apply(feedback) }
             self.linkEnded(link, reason: "Se perdió el enlace con el Mac", retry: true)
@@ -928,7 +956,7 @@ final class CaptureModel {
         link = nil
         previewRelay.setLink(nil)
         updatePreviewHandler()
-        syncRetry?.cancel()
+        stopSyncQueue()
         linkStatus = .failed(reason)
         guard retry, liveLinkEnabled else { return }
         Task { [weak self] in
@@ -940,7 +968,7 @@ final class CaptureModel {
     func disconnectLink() {
         linkTask?.cancel()
         linkTask = nil
-        syncRetry?.cancel()
+        stopSyncQueue()
         if let link {
             self.link = nil
             Task { await link.close() }
@@ -995,36 +1023,57 @@ final class CaptureModel {
         Task { try? await link.send(state: state) }
     }
 
-    /// Sube al Mac lo que le falte de la sesión abierta. Si falla, reintenta mientras el enlace siga vivo.
+    /// Anota que la sesión abierta tiene algo nuevo para el Mac y arranca la subida si no está en marcha.
+    ///
+    /// Nunca corta una subida en curso (antes, cada foto nueva cancelaba la anterior a medio archivo): la tarea de
+    /// subida recoge lo anotado al acabar. Sube de una sesión en una, en orden, y la que falla pasa al final.
     func requestSync() {
-        guard let link, let folder, case .connected = linkStatus else { return }
-        syncRetry?.cancel()
-        syncRetry = Task { [weak self] in
+        if let folder { syncQueue.request(folder) }
+        runSyncQueue()
+    }
+
+    private func runSyncQueue() {
+        guard syncWorker == nil, let link, case .connected = linkStatus, syncQueue.hasWork else { return }
+        let id = UUID()
+        syncWorkerID = id
+        syncWorker = Task { [weak self] in
             var delay = 2.0
             while !Task.isCancelled {
+                guard let self, self.link === link, let folder = self.syncQueue.next() else { break }
                 do {
-                    _ = try await link.sync(folder: folder)
+                    let report = try await link.sync(folder: folder)
                     let pending = await link.pendingFiles(for: folder)
-                    guard let self, self.folder == folder else { return }
-                    self.pendingUploads = pending
-                    return
+                    let complete = pending == 0 && (report?.missing.isEmpty ?? true)
+                    self.syncQueue.finished(folder, complete: complete, isOpen: folder == self.folder)
+                    if folder == self.folder { self.pendingUploads = pending }
+                    delay = 2
                 } catch {
-                    guard let self, self.link === link, self.folder == folder else { return }
-                    self.pendingUploads = await link.pendingFiles(for: folder)
+                    if Task.isCancelled { break }
+                    self.syncQueue.failed(folder)
+                    if folder == self.folder { self.pendingUploads = await link.pendingFiles(for: folder) }
                     try? await Task.sleep(for: .seconds(delay))
-                    delay = min(delay * 2, 15)
+                    delay = min(delay * 2, 30)
                 }
             }
+            if self?.syncWorkerID == id { self?.syncWorker = nil }
         }
+    }
+
+    private func stopSyncQueue() {
+        syncWorker?.cancel()
+        syncWorker = nil
+        syncWorkerID = UUID()
     }
 
     // MARK: - Envío manual de una sesión guardada
 
     func send(_ folder: SessionFolder, to result: NWBrowser.Result) {
         guard !isSending else { return }
-        if folder == self.folder, case .connected = linkStatus {
+        if syncQueue.contains(folder), case .connected = linkStatus {
             // El enlace en vivo ya la está subiendo: un segundo envío a la vez escribiría los mismos archivos.
-            sendStatus = pendingUploads == 0 ? "Esta sesión ya está en el Mac (enlace en vivo) ✓" : "Esta sesión se está sincronizando en vivo: faltan \(pendingUploads) archivos"
+            sendStatus = folder == self.folder && pendingUploads > 0
+                ? "Esta sesión se está sincronizando en vivo: faltan \(pendingUploads) archivos"
+                : "El enlace en vivo ya la está subiendo al Mac"
             return
         }
         isSending = true
@@ -1071,6 +1120,7 @@ final class CaptureModel {
     }
 
     func delete(_ folder: SessionFolder) {
+        syncQueue.remove(folder)
         if self.folder == folder { closeSession() }
         try? FileManager.default.removeItem(at: folder.root)
     }

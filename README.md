@@ -77,7 +77,9 @@ arrastrando): completa la cúpula en ~1 minuto. Allí las poses llevan un 1,2 % 
 3. Captura como siempre. Mientras tanto:
    - **El Mac ve la cámara** (~8 fotogramas/s a 640 px), los anillos cubiertos y el último mensaje del iPhone.
    - **Cada foto sube al guardarse** (con su profundidad y su máscara), verificada por SHA‑256. Al terminar de fotografiar,
-     la sesión ya está completa en el Mac. Si la Wi‑Fi se corta, al volver solo sube lo que falte.
+     la sesión ya está completa en el Mac. Si la Wi‑Fi se corta, al volver solo sube lo que falte. Las subidas van en
+     cola, de una en una: una foto nueva no corta la que está subiendo, y un escaneo terminado sigue subiéndose aunque
+     empieces otro, el Mac no esté a la vista o cierres la app (la cola se recuerda hasta que el Mac lo confirma).
    - **Vista previa 3D**: con 12 fotos, y después cada ~8 fotos nuevas, el Mac reconstruye un modelo rápido (detalle
      `preview`, fotos a 1600 px: 3–10 s), calcula qué partes han visto menos de 3 cámaras y lo convierte en avisos:
      «Zona poco vista: lado −X (40 cm²)», «Falta la parte de arriba: haz el anillo Superior», «3 fotos sin alinear».

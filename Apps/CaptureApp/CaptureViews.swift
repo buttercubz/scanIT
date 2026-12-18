@@ -348,6 +348,10 @@ struct GuidedScreen: View {
 
     private var finishedDetail: String {
         guard case .connected = model.linkStatus else {
+            if model.liveLinkEnabled, let mac = model.linkedMacName {
+                let short = mac.replacingOccurrences(of: "ReconStudio · ", with: "")
+                return "\(model.shotCount) fotos guardadas en el iPhone. Se subirán a «\(short)» en cuanto esté a la vista y el Mac hará el STL solo."
+            }
             return "\(model.shotCount) fotos guardadas en el iPhone. Envíalas al Mac desde Sesiones cuando lo tengas a mano."
         }
         if model.pendingUploads > 0 { return "Subiendo al Mac: faltan \(model.pendingUploads) archivos…" }

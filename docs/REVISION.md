@@ -125,3 +125,42 @@ completo del asistente en el simulador (aviso naranja → medir → aviso verde)
   escale el PDF).
 - La hoja detectada solo se confirma al apuntar; durante la captura no se comprueba que siga visible.
 
+## Vuelta 3 — enlace y transferencia iPhone↔Mac
+
+Revisado: `LiveLink`, `TransferNetwork` (TLS-PSK, servidor, envío), `TransferReceiver` (reanudación, SHA-256, disco
+lleno, rutas) y la parte del enlace de `CaptureModel` (búsqueda, reconexión, subida, envío manual). El receptor del Mac
+está bien; los problemas estaban en cómo el iPhone pedía las subidas.
+
+- **Cada foto nueva cortaba la subida en marcha.** `requestSync()` cancelaba la tarea anterior, y la cancelación cerraba
+  la conexión de archivos a mitad de archivo. Se reanudaba desde el `.part`, pero con fotos de 48 MP en un iPhone real
+  eran reconexiones (con su handshake) continuas. Ahora hay una cola (`SyncQueue`, en ScanCore, con tests): pedir una
+  subida solo anota la sesión; una única tarea sube de una en una y recoge lo anotado al acabar.
+- **«Terminar» → «Nuevo escaneo» podía dejar el escaneo a medias en el Mac**, y entonces no se procesaba nunca: el
+  reintento se rendía en cuanto cambiaba la sesión abierta y la primera foto del escaneo nuevo cancelaba lo que quedaba
+  del anterior. Ahora un escaneo sigue en la cola hasta que el Mac lo confirma entero, aunque empieces otro.
+- **Si la app se cerraba antes de acabar de subir, nada lo retomaba.** La cola se guarda (por nombre de carpeta, que
+  sobrevive a las actualizaciones de la app) y se repasa entera al reconectar.
+- **Una sesión que falla ya no bloquea a las demás**: pasa al final de la cola, con espera creciente hasta 30 s.
+- **El «Código incorrecto» de un Mac bloqueaba para siempre la reconexión con otro.** El código rechazado se guardaba
+  sin el Mac y no se borraba al conectar bien: tras probar el código con otro Mac de la red, el iPhone no volvía a
+  conectarse solo con el suyo y la píldora decía «Código incorrecto» con el código bueno. Ahora es por Mac y se borra
+  al conectar.
+- **Textos**: al terminar sin el Mac a la vista ya no dice «Envíalas desde Sesiones», sino que se subirán solas a
+  «Mac» en cuanto esté a la vista. El envío manual de una sesión que el enlace ya está subiendo se rechaza para
+  cualquier sesión de la cola, no solo la abierta (dos envíos a la vez escribirían el mismo `.part`).
+- **Pruebas**: `-serviceName` como argumento de arranque de ReconStudio, para que la copia de pruebas se anuncie con
+  otro nombre y el simulador no llame a la ReconStudio real.
+
+**Verificado**: 105 + 41 tests (5 nuevos), CaptureApp (simulador e iOS genérico) y ReconStudio sin avisos. De extremo a
+extremo con el simulador y la copia de pruebas: captura guiada con el Mac al día («45 en el Mac» con 45 fotos); Mac
+cerrado a mitad (tenía 52 de 60), «Terminar» sin Mac, simulador apagado y vuelto a arrancar con la app nueva, Mac de
+vuelta → las 8 fotos y el manifest llegaron solos en ~2 s, el Mac hizo el STL sin tocar nada (110,1 × 95,3 × 83,2 mm,
+escala de la hoja con las medidas tecleadas en el iPhone) y la cola quedó vacía.
+
+**Pendiente**
+
+- Tras reiniciar la app, el iPhone no muestra el estado del Mac («Procesando…», «STL listo») del escaneo que terminó
+  antes de cerrarla: `lastFinished` solo vive en memoria.
+- Los estados en vivo salen en tareas sueltas (`pushState`); su orden de llegada no está garantizado (inocuo: el Mac
+  pinta el último, pero podría pintar uno anterior un instante).
+
