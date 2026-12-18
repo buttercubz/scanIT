@@ -15,6 +15,8 @@ struct GuidedFrame {
     var trackingNormal: Bool
     /// Por qué el seguimiento es limitado, en castellano.
     var trackingProblem: String?
+    /// ARKit estima poca luz: con la exposición bloqueada las fotos saldrían movidas.
+    var lowLight = false
     /// Proyecta un punto del mundo a la vista (vertical, imagen a pantalla completa recortada como la cámara).
     /// `nil` si queda detrás de la cámara.
     var project: (SIMD3<Double>, CGSize) -> CGPoint?
@@ -37,8 +39,12 @@ protocol GuidedSource: AnyObject {
     /// Último fotograma pequeño (simulador: es la vista previa; iPhone: va al enlace en vivo con el Mac).
     var onPreview: ((CGImage) -> Void)? { get set }
     var onFrame: ((GuidedFrame) -> Void)? { get set }
+    /// La cámara se interrumpió (llamada, otra app): al volver, ARKit puede empezar un mundo nuevo.
+    var onInterruption: (() -> Void)? { get set }
     /// Resolución de las fotos (vertical), conocida tras la primera.
     var photoSize: PixelSize? { get }
+    /// Focal de las fotos en píxeles (aprox. antes de la primera), para calcular cuánto se pueden mover.
+    var photoFocalPixels: Double? { get }
 
     func start() throws
     func stop()

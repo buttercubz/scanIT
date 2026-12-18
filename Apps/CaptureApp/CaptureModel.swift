@@ -199,6 +199,8 @@ final class CaptureModel {
     /// Código que el Mac rechazó. Con él no se reconecta solo: cada intento fallido cuenta para la pausa del Mac,
     /// así que reintentar en bucle lo dejaría bloqueado. Tocar el Mac en la lista sí lo intenta.
     private var rejectedPairingCode: String?
+    /// El Mac rechazó el código que hay escrito ahora mismo.
+    var pairingCodeRejected: Bool { rejectedPairingCode != nil && rejectedPairingCode == pairingCode }
     /// Nombre Bonjour del Mac elegido; con él la app se reconecta sola.
     var linkedMacName = UserDefaults.standard.string(forKey: "linkedMac") {
         didSet { UserDefaults.standard.set(linkedMacName, forKey: "linkedMac") }

@@ -154,15 +154,28 @@ public struct GuidedShutter: Sendable {
         public var captureRadiusDegrees = 8.5
         /// Cuánto puede apartarse la pieza del centro de la imagen.
         public var maxAimErrorDegrees = 14.0
-        /// Quietud exigida: giro (°/s) y desplazamiento (m/s).
-        public var maxAngularSpeed = 22.0
-        public var maxLinearSpeed = 0.15
+        /// Quietud exigida, como velocidad de la imagen (°/s): el giro del teléfono más su desplazamiento visto desde
+        /// la pieza (moverse 1 cm/s a 30 cm equivale a girar ~1,9 °/s). `limitMotionBlur` la ajusta a la exposición.
+        public var maxImageMotion = 22.0
         public var steadySeconds = 0.25
+        /// La velocidad se mide contra los fotogramas de hace `motionBaseline`…`motionWindow` s y se toma la mediana:
+        /// un movimiento real aparece en todas las parejas y el temblor de la pose de ARKit no impide disparar.
         public var minimumInterval = 0.6
         /// Distancia aceptada respecto a la de la primera foto (relativa).
         public var distanceRange = 0.6...1.7
+        public var motionWindow = 0.3
+        public var motionBaseline = 0.1
 
         public init() {}
+
+        /// Velocidad de imagen máxima para que una foto con exposición `exposureSeconds` no se mueva más de
+        /// `blurPixels` píxeles (con la focal `focalPixels` de la foto). Entre 6 y 22 °/s: por debajo, a pulso
+        /// no habría manera de disparar; por encima, sobra.
+        public mutating func limitMotionBlur(exposureSeconds: Double, focalPixels: Double, blurPixels: Double = 4) {
+            guard exposureSeconds > 0, focalPixels > 0 else { return }
+            let degreesPerSecond = blurPixels / (focalPixels * exposureSeconds) * 180 / .pi
+            maxImageMotion = min(22, max(6, degreesPerSecond))
+        }
     }
 
     public struct Frame: Sendable, Equatable {
@@ -214,7 +227,10 @@ public struct GuidedShutter: Sendable {
     /// Distancia de la primera foto: el resto se pide parecido para que la pieza salga del mismo tamaño.
     public private(set) var referenceDistance: Double?
 
-    private var previous: Frame?
+    /// Fotogramas recientes (últimos ~0,35 s) para medir la velocidad.
+    private var history: [Frame] = []
+    /// Velocidad de la imagen (°/s) en la última ventana.
+    public private(set) var imageMotion = 0.0
     private var steadySince: TimeInterval?
     private var lastFire: TimeInterval = -.infinity
 
@@ -242,15 +258,16 @@ public struct GuidedShutter: Sendable {
         let aimError = acos(max(-1, min(1, simd_dot(simd_normalize(frame.cameraForward), toCenter)))) * 180 / .pi
         let next = dome.next(from: view, excluding: captured)
 
-        // Velocidades respecto al fotograma anterior.
-        var angularSpeed = 0.0, linearSpeed = 0.0
-        if let p = previous, frame.time > p.time {
-            let dt = frame.time - p.time
-            linearSpeed = simd_length(frame.cameraPosition - p.cameraPosition) / dt
-            let c = max(-1, min(1, simd_dot(simd_normalize(frame.cameraForward), simd_normalize(p.cameraForward))))
-            angularSpeed = acos(c) * 180 / .pi / dt
-        }
-        previous = frame
+        // Velocidad de la imagen (giro + desplazamiento visto desde la pieza): mediana contra los fotogramas recientes.
+        history.removeAll { frame.time - $0.time > configuration.motionWindow + 1e-6 || $0.time > frame.time }
+        let speeds = history.filter { frame.time - $0.time >= configuration.motionBaseline - 1e-6 }.map { ref -> Double in
+            let c = max(-1, min(1, simd_dot(simd_normalize(frame.cameraForward), simd_normalize(ref.cameraForward))))
+            let turn = acos(c) * 180 / .pi
+            let slide = simd_length(frame.cameraPosition - ref.cameraPosition) / max(view.distance, 0.05) * 180 / .pi
+            return (turn + slide) / (frame.time - ref.time)
+        }.sorted()
+        imageMotion = speeds.isEmpty ? 0 : speeds[speeds.count / 2]
+        history.append(frame)
 
         func decision(_ hint: Hint, fire: DomeTarget? = nil) -> Decision {
             Decision(fire: fire, hint: hint, next: next, view: view, aimErrorDegrees: aimError)
@@ -273,7 +290,7 @@ public struct GuidedShutter: Sendable {
             steadySince = nil
             return decision(moveHint())
         }
-        guard angularSpeed <= configuration.maxAngularSpeed, linearSpeed <= configuration.maxLinearSpeed else {
+        guard imageMotion <= configuration.maxImageMotion else {
             steadySince = nil
             return decision(.slowDown)
         }

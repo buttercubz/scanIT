@@ -53,6 +53,7 @@ final class GuidedController {
     /// Punto de la cúpula al que guiar ahora (se resalta en la cúpula y en el mapa).
     private(set) var nextTarget: DomeTarget?
     private(set) var trackingProblem: String?
+    private(set) var lowLight = false
     private(set) var shutter: GuidedShutter?
     private(set) var pass = 1
     private(set) var flipped = false
@@ -86,6 +87,7 @@ final class GuidedController {
         }
         guard let source else { return }
         source.onFrame = { [weak self] frame in self?.handle(frame) }
+        source.onInterruption = { [weak self] in self?.interrupted() }
         source.onPreview = { [weak self] image in
             guard let self else { return }
             self.model?.relayPreview(image)
@@ -113,7 +115,9 @@ final class GuidedController {
         maskTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self, let source = self.source else { return }
-                let interval = self.phase == .scanning ? 500 : 300
+                // Con el iPhone caliente, el contorno se refresca menos (Vision compite con ARKit y la foto).
+                let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
+                let interval = (self.phase == .scanning ? 500 : 300) * (hot ? 3 : 1)
                 if self.layers.outline || self.phase == .aiming {
                     let mask = await source.detectObject(focus: self.focus)
                     self.mask = mask
@@ -137,7 +141,8 @@ final class GuidedController {
             phase = .aiming
             return
         }
-        if let params = await source.lockOptics() { model.setCameraParameters(params) }
+        let params = await source.lockOptics()
+        if let params { model.setCameraParameters(params) }
         var estimate: ObjectLocator.Estimate?
         if let mask { estimate = await source.locateObject(mask: mask) }
         if estimate == nil, let frame = overlay.frame {
@@ -151,7 +156,12 @@ final class GuidedController {
         }
         objectRadius = estimate.radius
         let dome = CaptureDome.standard(flipped: flipped)
-        shutter = GuidedShutter(dome: dome, center: estimate.center)
+        // Cuanto más larga la exposición bloqueada, más quieto hay que estar para que la foto no salga movida.
+        var configuration = GuidedShutter.Configuration()
+        if let params, let focal = source.photoFocalPixels {
+            configuration.limitMotionBlur(exposureSeconds: params.exposureDurationSeconds, focalPixels: focal)
+        }
+        shutter = GuidedShutter(dome: dome, center: estimate.center, configuration: configuration)
         model.beginGuidedPass(GuidedCaptureInfo.Pass(
             id: pass, flipped: flipped, center: estimate.center.vector3, radius: estimate.radius, height: estimate.height,
             tableHeight: estimate.tableHeight, targetsTotal: dome.targets.count))
@@ -169,7 +179,7 @@ final class GuidedController {
         pass += 1
         flipped = true
         shutter = nil
-        source?.unlockOptics()
+        // La óptica sigue bloqueada: misma exposición y color en las dos pasadas.
         source?.resetWorld()
         phase = .aiming
         model?.say("Voltea la pieza, apunta a ella y toca «Seguir»")
@@ -201,11 +211,30 @@ final class GuidedController {
         phase = .aiming
     }
 
+    /// Llamada, notificación a pantalla completa, cambio de app…: al volver, ARKit puede haber empezado un mundo
+    /// nuevo y mezclar poses de dos mundos en una pasada estropearía la escala y el recorte. Se cierra la pasada y se
+    /// pide volver a apuntar; las fotos hechas se conservan.
+    private func interrupted() {
+        guard phase == .scanning || phase == .paused || phase == .locating else { return }
+        if !captured.isEmpty { pass += 1 }
+        shutter = nil
+        hint = nil
+        nextTarget = nil
+        source?.follow(nil)
+        source?.resetWorld()
+        phase = .aiming
+        model?.say("La cámara se interrumpió: vuelve a apuntar a la pieza y toca «Seguir». Las fotos hechas se conservan", warning: true)
+    }
+
+    /// Relación de aspecto (ancho / alto) de la imagen vertical de la cámara.
+    var frameAspect: Double { mask.map { Double($0.width) / Double($0.height) } ?? 0.75 }
+
     // MARK: Fotogramas y disparo
 
     private func handle(_ frame: GuidedFrame) {
         overlay.frame = frame
         trackingProblem = frame.trackingProblem
+        if frame.lowLight != lowLight { lowLight = frame.lowLight }
         guard phase == .scanning, var shutter else {
             if overlay.holdProgress != 0 { overlay.holdProgress = 0 }
             if phase != .scanning, hint != nil { hint = nil; nextTarget = nil }
@@ -242,6 +271,7 @@ final class GuidedController {
             shutter?.markCaptured(target.id, distance: distance)
             lastCapturedTarget = target.id
             impact.impactOccurred()
+            announce("Foto \(captured.count) de \(dome.targets.count)")
             refineCenter()
             let progress = dome.progress(of: band, captured: captured)
             if shutter?.isComplete == true {
@@ -249,6 +279,7 @@ final class GuidedController {
                 phase = .passComplete
                 source.follow(nil)
                 model.say(flipped ? "Base completa" : "Cúpula completa: \(captured.count) fotos")
+                announce(flipped ? "Base completa" : "Cúpula completa")
             } else if progress.done == progress.total {
                 notify.notificationOccurred(.success)
                 model.say("Anillo \(band.displayName.lowercased()) completo · ahora más alto")
@@ -259,6 +290,12 @@ final class GuidedController {
             shutter?.shotRejected()
             model.say(error.localizedDescription, warning: true)
         }
+    }
+
+    /// VoiceOver: la foto se hace sola, así que se anuncia.
+    private func announce(_ text: String) {
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        AccessibilityNotification.Announcement(text).post()
     }
 
     /// Con las fotos ya hechas, el cruce de los ejes ópticos afina dónde está de verdad la pieza.
@@ -287,7 +324,9 @@ final class GuidedController {
         switch phase {
         case .aiming:
             if mask == nil { return flipped ? "Apunta a la pieza volteada" : "Apunta a la pieza" }
-            return flipped ? "Toca «Seguir» para fotografiar la base" : "Toca «Empezar»: la app hará las fotos sola"
+            if flipped { return "Toca «Seguir» para fotografiar la base" }
+            if pass > 1 || (model?.shotCount ?? 0) > 0 { return "Toca «Seguir» para continuar" }
+            return "Toca «Empezar»: la app hará las fotos sola"
         case .locating: return "Midiendo la pieza…"
         case .paused: return "En pausa"
         case .passComplete: return flipped ? "Base completa" : "Cúpula completa"

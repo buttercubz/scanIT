@@ -14,7 +14,16 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
     var arSession: ARSession? { session }
     var onPreview: ((CGImage) -> Void)?
     var onFrame: ((GuidedFrame) -> Void)?
+    var onInterruption: (() -> Void)?
     private(set) var photoSize: PixelSize?
+    private var lastIntrinsics: (fx: Double, videoLongSide: Double)?
+
+    /// Focal de las fotos en píxeles: la del vídeo escalada al lado largo de la foto (12 MP si aún no hay ninguna).
+    var photoFocalPixels: Double? {
+        guard let k = lastIntrinsics else { return nil }
+        let photoLong = Double(photoSize.map { max($0.width, $0.height) } ?? 4032)
+        return k.fx * photoLong / k.videoLongSide
+    }
 
     private var configuration: ARWorldTrackingConfiguration?
     private var lastFrameTime: TimeInterval = 0
@@ -52,6 +61,10 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         MainActor.assumeIsolated { handle(frame) }
     }
 
+    nonisolated func sessionWasInterrupted(_ session: ARSession) {
+        MainActor.assumeIsolated { onInterruption?() }
+    }
+
     private func handle(_ frame: ARFrame) {
         // 30 por segundo bastan para la guía.
         guard frame.timestamp - lastFrameTime >= 1.0 / 30 else { return }
@@ -59,6 +72,7 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         let camera = frame.camera
         let transform = camera.transform
         let view = camera.viewMatrix(for: .portrait)
+        lastIntrinsics = (Double(camera.intrinsics[0][0]), Double(max(camera.imageResolution.width, camera.imageResolution.height)))
         var problem: String?
         var normal = false
         switch camera.trackingState {
@@ -76,6 +90,7 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         onFrame?(GuidedFrame(
             time: frame.timestamp, position: transform.position, forward: transform.forward, transform: transform,
             trackingNormal: normal, trackingProblem: problem,
+            lowLight: (frame.lightEstimate?.ambientIntensity ?? 1000) < 250,
             project: { p, size in
                 let world = SIMD3<Float>(Float(p.x), Float(p.y), Float(p.z))
                 guard (view * SIMD4(world, 1)).z < 0 else { return nil }

@@ -72,19 +72,56 @@ struct CaptureDomeTests {
         #expect(shutter.update(Self.frame(center: center, azimuth: 6, elevation: 10, distance: 0.3, time: 0.25)).hint == .slowDown)
         // Quieto sobre el punto: pide aguantar y luego dispara.
         var fired: DomeTarget?
-        for i in 0..<6 {
+        for i in 0..<10 {
             let d = shutter.update(Self.frame(center: center, azimuth: 1, elevation: 10, distance: 0.3, time: 0.4 + Double(i) * 0.1))
             if fired == nil, let t = d.fire { fired = t; shutter.markCaptured(t.id, distance: d.view.distance) }
         }
         #expect(fired?.id == 0)
         // Hecho el punto 0, el siguiente está a 15° hacia un lado y el aviso dice hacia dónde.
-        let d = shutter.update(Self.frame(center: center, azimuth: 2, elevation: 10, distance: 0.3, time: 2))
+        _ = shutter.update(Self.frame(center: center, azimuth: 2, elevation: 10, distance: 0.3, time: 1.9))
+        let d = shutter.update(Self.frame(center: center, azimuth: 2, elevation: 10, distance: 0.3, time: 2.2))
         guard case .move(let h, _) = d.hint else { Issue.record("se esperaba mover: \(d.hint)"); return }
         #expect(abs(h) > 8 && abs(h) < 16)
         #expect(d.next?.band == .low)
         // Mucho más lejos que en la primera foto.
         #expect(shutter.update(Self.frame(center: center, azimuth: 15, elevation: 10, distance: 0.7, time: 3)).hint == .moveCloser)
         #expect(shutter.update(Self.frame(center: center, azimuth: 15, elevation: 10, distance: 0.12, time: 4)).hint == .moveFarther)
+    }
+
+    /// Con poca luz (exposición larga) hay que estar más quieto; el ruido de la pose no impide disparar.
+    @Test func steadinessFollowsTheExposureAndIgnoresJitter() {
+        var c = GuidedShutter.Configuration()
+        c.limitMotionBlur(exposureSeconds: 1.0 / 120, focalPixels: 2800)
+        #expect(c.maxImageMotion > 9 && c.maxImageMotion < 10.5)
+        c.limitMotionBlur(exposureSeconds: 1.0 / 30, focalPixels: 2800)
+        #expect(c.maxImageMotion == 6)
+        c.limitMotionBlur(exposureSeconds: 1.0 / 1000, focalPixels: 2800)
+        #expect(c.maxImageMotion == 22)
+
+        // Deslizarse 10 cm/s a 30 cm sin girar ya es ~19 °/s de imagen: con exposición larga, «más despacio».
+        let center = SIMD3<Double>(0, 0, 0)
+        var config = GuidedShutter.Configuration()
+        config.limitMotionBlur(exposureSeconds: 1.0 / 60, focalPixels: 2800)
+        var slide = GuidedShutter(dome: .standard(), center: center, configuration: config)
+        var hint: GuidedShutter.Hint?
+        for i in 0..<10 {
+            var f = Self.frame(center: center, azimuth: 0, elevation: 10, distance: 0.3, time: Double(i) / 30)
+            f.cameraPosition += SIMD3(0, 0.1 * Double(i) / 30, 0)
+            hint = slide.update(f).hint
+        }
+        #expect(hint == .slowDown)
+
+        // Temblor de pose (±0,5 mm, ±0,05° por fotograma; ARKit suele quedar por debajo) quieto sobre un punto: dispara.
+        var rng = LCG(seed: 11)
+        var still = GuidedShutter(dome: .standard(), center: center, configuration: config)
+        var fired = false
+        for i in 0..<30 {
+            var f = Self.frame(center: center, azimuth: 0.5, elevation: 10, distance: 0.3, time: Double(i) / 30)
+            f.cameraPosition += SIMD3(rng.unit() - 0.5, rng.unit() - 0.5, rng.unit() - 0.5) * 0.001
+            f.cameraForward = simd_normalize(f.cameraForward + SIMD3(rng.unit() - 0.5, rng.unit() - 0.5, 0) * 0.0017)
+            if still.update(f).fire != nil { fired = true; break }
+        }
+        #expect(fired, "el ruido de la pose impidió disparar (velocidad \(still.imageMotion) °/s)")
     }
 
     @Test func nextTargetClimbsWhenARingIsDone() {

@@ -4,6 +4,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import ScanCore
+import UIKit
 import UniformTypeIdentifiers
 import simd
 
@@ -17,7 +18,9 @@ final class SimulatedGuidedSource: GuidedSource {
     var arSession: ARSession? { nil }
     var onPreview: ((CGImage) -> Void)?
     var onFrame: ((GuidedFrame) -> Void)?
+    var onInterruption: (() -> Void)?
     private(set) var photoSize: PixelSize?
+    var photoFocalPixels: Double? { scene?.intrinsics(width: Self.photo.width, height: Self.photo.height).fx }
 
     /// El usuario virtual sigue las indicaciones; si no, se mueve arrastrando (`drag`).
     var autopilot = true
@@ -39,7 +42,16 @@ final class SimulatedGuidedSource: GuidedSource {
     private var worldYaw = 0.6
     private var worldOffset = SIMD3<Double>(0.35, 0.82, -0.4)
 
+    private var backgroundObserver: (any NSObjectProtocol)?
+
     func start() throws {
+        // En el iPhone, ARKit avisa de las interrupciones; aquí, mandar la app al fondo hace lo mismo.
+        if backgroundObserver == nil {
+            backgroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.onInterruption?() }
+            }
+        }
         if scene == nil {
             var options = SyntheticScene.Options()
             options.withSheet = true

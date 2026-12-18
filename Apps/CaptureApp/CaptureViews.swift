@@ -73,7 +73,7 @@ struct MacPill: View {
             HStack(spacing: 7) {
                 Circle().fill(tint).frame(width: 8, height: 8)
                 Image(systemName: "desktopcomputer")
-                Text(title).lineLimit(1)
+                Text(title).lineLimit(1).minimumScaleFactor(0.75)
             }
             .font(.subheadline.weight(.medium))
         }
@@ -87,7 +87,7 @@ struct MacPill: View {
         case .searching: "Buscando…"
         case .connecting: "Conectando…"
         case .connected(let name): name.replacingOccurrences(of: "ReconStudio · ", with: "")
-        case .failed: "Sin conexión"
+        case .failed: model.pairingCodeRejected ? "Código incorrecto" : "Sin conexión"
         }
     }
 
@@ -213,7 +213,7 @@ struct GuidedScreen: View {
                 .contentShape(Rectangle())
                 .onTapGesture { location in
                     guard g.phase == .aiming else { return }
-                    g.focus = Self.normalized(location, in: geo.size)
+                    g.focus = Self.normalized(location, in: geo.size, aspect: g.frameAspect)
                 }
                 #if targetEnvironment(simulator)
                 .gesture(DragGesture(minimumDistance: 12).onChanged { v in
@@ -238,6 +238,13 @@ struct GuidedScreen: View {
                 if let error = g.errorText {
                     Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.yellow)
                 }
+                if g.lowLight, g.phase == .aiming || g.phase == .scanning {
+                    Label("Hay poca luz: acércate a una ventana o enciende una lámpara", systemImage: "sun.min")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.yellow)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .glassEffect(in: .capsule)
+                }
                 Spacer()
                 if g.phase == .aiming, let note = model.processingNote { ProcessingBanner(text: note, done: model.processingDone) }
                 HStack(alignment: .bottom) {
@@ -260,10 +267,10 @@ struct GuidedScreen: View {
         }
     }
 
-    /// Punto de la vista → punto normalizado de la imagen vertical 3:4 que la cámara muestra recortada.
-    static func normalized(_ p: CGPoint, in size: CGSize) -> CGPoint {
-        let scale = max(size.width / 3, size.height / 4)
-        let w = 3 * scale, h = 4 * scale
+    /// Punto de la vista → punto normalizado de la imagen vertical (ancho/alto = `aspect`) que la cámara muestra recortada.
+    static func normalized(_ p: CGPoint, in size: CGSize, aspect: Double) -> CGPoint {
+        let scale = max(size.width / aspect, size.height)
+        let w = aspect * scale, h = scale
         return CGPoint(x: min(1, max(0, (p.x - (size.width - w) / 2) / w)), y: min(1, max(0, (p.y - (size.height - h) / 2) / h)))
     }
 
@@ -280,7 +287,7 @@ struct GuidedScreen: View {
                     Button {
                         Task { await g.begin() }
                     } label: {
-                        Label(g.flipped ? "Seguir" : "Empezar", systemImage: "viewfinder")
+                        Label(g.pass > 1 || model.shotCount > 0 ? "Seguir" : "Empezar", systemImage: "viewfinder")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                     }

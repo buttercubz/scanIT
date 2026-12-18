@@ -34,7 +34,7 @@ struct GuideView: View {
             }
             .navigationTitle("Cómo se usa")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Cerrar") { dismiss() } }
+            .toolbar { Button(role: .close) { dismiss() } }
         }
     }
 }
