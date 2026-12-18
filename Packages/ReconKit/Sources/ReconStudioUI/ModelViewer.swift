@@ -22,10 +22,53 @@ enum MeshEntityBuilder {
         }.value
     }
 
+    /// Geometría lista para RealityKit.
+    struct RenderMesh: Sendable {
+        var positions: [SIMD3<Float>]
+        var uvs: [SIMD2<Float>]
+        var normals: [SIMD3<Float>]
+        var indices: [UInt32]
+        var hasUV: Bool
+    }
+
     /// Une vértice + UV en vértices de render (RealityKit necesita una UV por vértice) y crea un material por `usemtl`.
+    /// El trabajo pesado (millones de búsquedas en un diccionario con mallas grandes) va fuera del hilo principal.
     @MainActor
     static func entity(for model: LoadedModel) async throws -> ModelEntity {
         let obj = model.obj
+        let render = await Task.detached(priority: .userInitiated) { renderMesh(obj) }.value
+        try Task.checkCancellation()
+        let hasUV = render.hasUV
+        let positions = render.positions, uvs = render.uvs, normals = render.normals, indices = render.indices
+
+        var descriptor = MeshDescriptor(name: "scan")
+        descriptor.positions = MeshBuffers.Positions(positions)
+        descriptor.normals = MeshBuffers.Normals(normals)
+        if hasUV { descriptor.textureCoordinates = MeshBuffers.TextureCoordinates(uvs) }
+        descriptor.primitives = .triangles(indices)
+
+        var materials: [any RealityKit.Material] = []
+        let usedMaterials = hasUV ? Set(obj.triangleMaterials) : []
+        for (i, m) in obj.materials.enumerated() {
+            if usedMaterials.contains(UInt16(i)), let url = m.diffuseTexture,
+               let texture = try? await TextureResource(contentsOf: url) {
+                var unlit = UnlitMaterial()
+                unlit.color = .init(tint: .white, texture: .init(texture))
+                materials.append(unlit)
+            } else {
+                materials.append(SimpleMaterial(color: .init(white: 0.75, alpha: 1), roughness: 0.6, isMetallic: false))
+            }
+        }
+        if hasUV, obj.triangleMaterials.count == indices.count / 3 {
+            descriptor.materials = .perFace(obj.triangleMaterials.map(UInt32.init))
+        } else {
+            materials = [materials.first ?? SimpleMaterial(color: .gray, isMetallic: false)]
+        }
+        let mesh = try await MeshResource(from: [descriptor])
+        return ModelEntity(mesh: mesh, materials: materials)
+    }
+
+    nonisolated static func renderMesh(_ obj: OBJModel) -> RenderMesh {
         let hasUV = !obj.uvs.isEmpty && obj.cornerUVIndices.count == obj.mesh.indices.count
         var positions: [SIMD3<Float>] = []
         var uvs: [SIMD2<Float>] = []
@@ -59,32 +102,7 @@ enum MeshEntityBuilder {
             for k in 0..<3 { normals[Int(indices[t + k])] += n }
         }
         normals = normals.map { simd_length($0) > 0 ? simd_normalize($0) : [0, 1, 0] }
-
-        var descriptor = MeshDescriptor(name: "scan")
-        descriptor.positions = MeshBuffers.Positions(positions)
-        descriptor.normals = MeshBuffers.Normals(normals)
-        if hasUV { descriptor.textureCoordinates = MeshBuffers.TextureCoordinates(uvs) }
-        descriptor.primitives = .triangles(indices)
-
-        var materials: [any RealityKit.Material] = []
-        let usedMaterials = hasUV ? Set(obj.triangleMaterials) : []
-        for (i, m) in obj.materials.enumerated() {
-            if usedMaterials.contains(UInt16(i)), let url = m.diffuseTexture,
-               let texture = try? await TextureResource(contentsOf: url) {
-                var unlit = UnlitMaterial()
-                unlit.color = .init(tint: .white, texture: .init(texture))
-                materials.append(unlit)
-            } else {
-                materials.append(SimpleMaterial(color: .init(white: 0.75, alpha: 1), roughness: 0.6, isMetallic: false))
-            }
-        }
-        if hasUV, obj.triangleMaterials.count == indices.count / 3 {
-            descriptor.materials = .perFace(obj.triangleMaterials.map(UInt32.init))
-        } else {
-            materials = [materials.first ?? SimpleMaterial(color: .gray, isMetallic: false)]
-        }
-        let mesh = try await MeshResource(from: [descriptor])
-        return ModelEntity(mesh: mesh, materials: materials)
+        return RenderMesh(positions: positions, uvs: uvs, normals: normals, indices: indices, hasUV: hasUV)
     }
 }
 
@@ -98,6 +116,8 @@ final class OrbitARView: ARView {
     private let light = DirectionalLight()
     private var target: SIMD3<Float> = .zero
     private var distance: Float = 1
+    /// Radio del modelo: el zoom se acota entre casi tocarlo y verlo pequeño (sin atravesarlo ni perderlo de vista).
+    private var modelRadius: Float = 1
     private var yaw: Float = .pi / 5
     private var pitch: Float = 0.35
     private var dragDistance: CGFloat = 0
@@ -125,6 +145,7 @@ final class OrbitARView: ARView {
         modelEntity = entity
         rig.addChild(entity)
         target = center
+        modelRadius = radius
         distance = radius * 3
         cameraEntity.camera.near = radius * 0.01
         cameraEntity.camera.far = radius * 100
@@ -144,6 +165,7 @@ final class OrbitARView: ARView {
 
     private func updateCamera() {
         pitch = max(-1.5, min(1.5, pitch))
+        distance = max(modelRadius * 0.15, min(modelRadius * 20, distance))
         let offset = SIMD3<Float>(cos(pitch) * sin(yaw), sin(pitch), cos(pitch) * cos(yaw)) * distance
         cameraEntity.look(at: target, from: target + offset, relativeTo: nil)
         light.look(at: target, from: target + offset + SIMD3(0, distance, 0), relativeTo: nil)

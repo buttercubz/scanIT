@@ -70,7 +70,10 @@ public enum ViewRenderer {
         }
     }
 
-    public static func render(_ scene: Scene, view: View, mode: Mode, size: CGSize = CGSize(width: 1280, height: 960)) throws -> CGImage {
+    public static func render(_ scene: Scene, view: View, mode requested: Mode, size: CGSize = CGSize(width: 1280, height: 960)) throws -> CGImage {
+        // Sin textura difusa (p. ej. detalle `custom` sin ese mapa) el modo textura sería una silueta plana: se sombrea.
+        let hasTexture = scene.textured.map { !$0.uvs.isEmpty && $0.materials.contains { $0.diffuseTexture != nil } } ?? false
+        let mode: Mode = requested == .texture && !(hasTexture && scene.frame != nil) ? .shaded : requested
         let scn = SCNScene()
         scn.background.contents = NSColor(white: 0.93, alpha: 1)
         let node = try geometryNode(scene, mode: mode)
@@ -102,14 +105,17 @@ public enum ViewRenderer {
             let ambient = SCNNode()
             ambient.light = SCNLight()
             ambient.light!.type = .ambient
-            ambient.light!.intensity = 350
+            ambient.light!.intensity = 450
             scn.rootNode.addChildNode(ambient)
+            // Luz principal desde la cámara (misma orientación, construida a mano como la de la cámara): todas las
+            // vistas quedan iluminadas igual, también la de abajo, y los colores de la leyenda son comparables.
+            // Ambiente + principal no pasa de 1000 para no quemar las caras que miran a la cámara.
             let key = SCNNode()
             key.light = SCNLight()
             key.light!.type = .directional
-            key.light!.intensity = 900
+            key.light!.intensity = 550
             key.simdPosition = SIMD3<Float>(eye)
-            key.simdLook(at: SIMD3<Float>(center + SIMD3(0, 0, -radius)), up: [0, 0, 1], localFront: [0, 0, -1])
+            key.simdOrientation = cameraNode.simdOrientation
             scn.rootNode.addChildNode(key)
         }
 

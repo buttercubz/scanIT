@@ -3,77 +3,44 @@ import CoreImage
 import ImageIO
 import ScanCore
 
-/// Foto capturada lista para guardar.
-struct CapturedPhoto: @unchecked Sendable {
-    var fileData: Data
-    var isRAW: Bool
-    /// BGRA reducido (~1024 px) para la puntuación de nitidez en vivo.
-    var preview: CVPixelBuffer?
-    var depthData: AVDepthData?
-    /// Dimensiones del sensor (sin girar).
-    var sensorDimensions: PixelSize
-    var orientation: CGImagePropertyOrientation
-
-    var uprightSize: PixelSize {
-        switch orientation {
-        case .left, .right, .leftMirrored, .rightMirrored:
-            PixelSize(width: sensorDimensions.height, height: sensorDimensions.width)
-        default:
-            sensorDimensions
-        }
-    }
-}
-
-enum CameraError: LocalizedError {
-    case noCamera
-    case notAuthorized
-    case configuration(String)
-    case captureFailed(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .noCamera: "No hay cámara trasera disponible"
-        case .notAuthorized: "Sin permiso de cámara: actívalo en Ajustes"
-        case .configuration(let m): "No se pudo configurar la cámara: \(m)"
-        case .captureFailed(let m): "La captura falló: \(m)"
-        }
-    }
-}
-
-/// Cliente de captura determinista.
+/// Cliente de captura determinista sobre AVFoundation.
 ///
 /// - Sin LiDAR (iPhone 15 Plus): solo `builtInWideAngleCamera` física (26 mm). Nunca un dispositivo virtual
 ///   multicámara: cambiaría de lente y bloquearía el control manual.
 /// - Con LiDAR (modo combinado): `builtInLiDARDepthCamera`, que usa la misma gran angular más el sensor LiDAR.
-///   Si el formato de 48 MP admite profundidad, cada foto la trae (`perPhoto`); si no, se alterna (`alternating`).
-final class CameraController: NSObject, @unchecked Sendable {
-    enum DepthSupport: Sendable, Equatable {
-        case none
-        case perPhoto
-        case alternating
-    }
-
-    struct Configuration: Sendable {
-        var depthSupport: DepthSupport
-        var deviceType: String
-        var highResDimensions: PixelSize
-        var depthShotDimensions: PixelSize?
-        var bayerRAWAvailable: Bool
-        var manualFocus: Bool
-        var manualExposure: Bool
+///   Si la salida admite profundidad a 48 MP, cada foto la trae (`perPhoto`). Si solo la admite a menor tamaño
+///   (o en otro formato), se intercalan tomas con LiDAR (`alternating`).
+final class CameraController: NSObject, CameraSource, @unchecked Sendable {
+    /// Formato y tamaño de foto de un tipo de toma.
+    private struct ShotPlan {
+        var format: AVCaptureDevice.Format
+        var dimensions: CMVideoDimensions
     }
 
     let session = AVCaptureSession()
     private let photoOutput = AVCapturePhotoOutput()
+    private let videoOutput = AVCaptureVideoDataOutput()
     private let queue = DispatchQueue(label: "scanit.camera")
+    private let videoQueue = DispatchQueue(label: "scanit.camera.preview", qos: .utility)
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private var device: AVCaptureDevice?
-    private var highResFormat: AVCaptureDevice.Format?
-    private var depthFormat: AVCaptureDevice.Format?
+    private var highRes: ShotPlan?
+    private var depthShot: ShotPlan?
+    private var depthSupport: DepthSupport = .none
     private var locked: LockedCameraParameters?
     private var processors: [Int64: PhotoProcessor] = [:]
-    private(set) var configuration: Configuration?
+    private var observers: [any NSObjectProtocol] = []
 
-    static var hasLiDAR: Bool {
+    // Vista previa para el enlace en vivo (solo en `videoQueue`, salvo el manejador, protegido por `previewLock`).
+    private let previewLock = NSLock()
+    private var previewHandler: (@Sendable (CGImage) -> Void)?
+    private var lastPreviewTime = CMTime.zero
+    static let previewInterval = CMTime(value: 1, timescale: 8)
+    static let previewLongSide: CGFloat = 640
+
+    var captureSession: AVCaptureSession? { session }
+
+    var hasLiDAR: Bool {
         AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) != nil
     }
 
@@ -85,29 +52,37 @@ final class CameraController: NSObject, @unchecked Sendable {
         }
     }
 
+    override init() {
+        super.init()
+        // Tras una interrupción (llamada, otra app con la cámara) o un reinicio de los servicios multimedia,
+        // el bloqueo óptico puede perderse: se vuelve a aplicar en cuanto la sesión arranca de nuevo.
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(forName: AVCaptureSession.didStartRunningNotification, object: session, queue: nil) { [weak self] _ in
+            self?.reapplyLock()
+        })
+        observers.append(center.addObserver(forName: AVCaptureSession.runtimeErrorNotification, object: session, queue: nil) { [weak self] note in
+            guard let self, let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError, error.code == .mediaServicesWereReset else { return }
+            self.start()
+        })
+    }
+
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
     // MARK: - Configuración
 
-    func configure(useLiDAR: Bool) async throws -> Configuration {
+    func configure(useLiDAR: Bool) async throws -> CameraConfiguration {
         try await onQueue { try self.configureOnQueue(useLiDAR: useLiDAR) }
     }
 
-    private func configureOnQueue(useLiDAR: Bool) throws -> Configuration {
+    private func configureOnQueue(useLiDAR: Bool) throws -> CameraConfiguration {
         let lidar = useLiDAR ? AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) : nil
         guard let device = lidar ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
             throw CameraError.noCamera
         }
         self.device = device
-        session.beginConfiguration()
-        defer { session.commitConfiguration() }
-        session.inputs.forEach { session.removeInput($0) }
-        session.outputs.forEach { session.removeOutput($0) }
-
-        let input = try AVCaptureDeviceInput(device: device)
-        guard session.canAddInput(input), session.canAddOutput(photoOutput) else {
-            throw CameraError.configuration("entrada o salida no compatibles")
-        }
-        session.addInput(input)
-        session.addOutput(photoOutput)
+        locked = nil
 
         let fullRange = device.formats.filter {
             CMFormatDescriptionGetMediaSubType($0.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
@@ -116,52 +91,104 @@ final class CameraController: NSObject, @unchecked Sendable {
         guard let high = candidates.max(by: { Self.area(Self.maxDims($0)) < Self.area(Self.maxDims($1)) }) else {
             throw CameraError.configuration("sin formatos")
         }
-        let withDepth = candidates
-            .filter { !$0.supportedDepthDataFormats.isEmpty }
-            .max(by: { Self.area(Self.maxDims($0)) < Self.area(Self.maxDims($1)) })
+        let highPlan = ShotPlan(format: high, dimensions: Self.maxDims(high))
 
-        var support: DepthSupport = .none
-        var active = high
-        if lidar != nil, let withDepth {
-            if Self.area(Self.maxDims(withDepth)) >= Self.area(Self.maxDims(high)) {
-                active = withDepth
-                support = .perPhoto
-            } else {
-                support = .alternating
+        // 1. Entradas, salidas y formato de máxima resolución.
+        session.beginConfiguration()
+        do {
+            session.inputs.forEach { session.removeInput($0) }
+            session.outputs.forEach { session.removeOutput($0) }
+            let input = try AVCaptureDeviceInput(device: device)
+            guard session.canAddInput(input), session.canAddOutput(photoOutput) else {
+                throw CameraError.configuration("entrada o salida no compatibles")
             }
-            depthFormat = withDepth
+            session.addInput(input)
+            session.addOutput(photoOutput)
+            try activate(highPlan, depth: lidar != nil, on: device)
+            photoOutput.maxPhotoQualityPrioritization = .quality
+        } catch {
+            session.commitConfiguration()
+            throw error
         }
-        highResFormat = active
+        session.commitConfiguration()
 
-        try device.lockForConfiguration()
-        device.activeFormat = active
-        if support == .perPhoto { device.activeDepthDataFormat = Self.bestDepthFormat(active) }
-        device.unlockForConfiguration()
-
-        photoOutput.maxPhotoQualityPrioritization = .quality
-        photoOutput.maxPhotoDimensions = Self.maxDims(active)
-        if support == .perPhoto {
-            if photoOutput.isDepthDataDeliverySupported {
-                photoOutput.isDepthDataDeliveryEnabled = true
-            } else {
-                support = depthFormat == nil ? .none : .alternating
+        // 2. ¿Con qué tamaño de foto admite la salida profundidad LiDAR? Se prueba de mayor a menor,
+        //    primero en el formato de 48 MP y, si no, en el mayor formato con profundidad.
+        var support: DepthSupport = .none
+        var depthPlan: ShotPlan?
+        if lidar != nil {
+            if let dims = probeDepthDimensions(in: high) {
+                depthPlan = ShotPlan(format: high, dimensions: dims)
+                support = Self.area(dims) >= Self.area(highPlan.dimensions) ? .perPhoto : .alternating
+            } else if let other = candidates.filter({ $0 != high && !$0.supportedDepthDataFormats.isEmpty })
+                .max(by: { Self.area(Self.maxDims($0)) < Self.area(Self.maxDims($1)) }) {
+                session.beginConfiguration()
+                try? activate(ShotPlan(format: other, dimensions: Self.maxDims(other)), depth: true, on: device)
+                session.commitConfiguration()
+                if let dims = probeDepthDimensions(in: other) {
+                    depthPlan = ShotPlan(format: other, dimensions: dims)
+                    support = .alternating
+                }
             }
+        }
+
+        // 3. Estado final: máxima resolución; la profundidad queda activada solo si va en todas las fotos.
+        session.beginConfiguration()
+        do {
+            try activate(highPlan, depth: support == .perPhoto, on: device)
+        } catch {
+            session.commitConfiguration()
+            throw error
         }
         if let c = photoOutput.connection(with: .video), c.isVideoRotationAngleSupported(90) {
             c.videoRotationAngle = 90 // la app trabaja en vertical: las fotos llevan EXIF 6
         }
+        session.commitConfiguration()
+        if support == .perPhoto, !photoOutput.isDepthDataDeliveryEnabled {
+            // La salida no llegó a activar la profundidad a 48 MP: se alterna con el tamaño que sí funcionó.
+            support = depthPlan == nil ? .none : .alternating
+        }
 
-        let config = Configuration(
+        highRes = highPlan
+        depthShot = support == .alternating ? depthPlan : nil
+        depthSupport = support
+        attachVideoOutputIfNeeded()
+
+        return CameraConfiguration(
             depthSupport: support,
             deviceType: device.deviceType.rawValue,
-            highResDimensions: Self.pixelSize(Self.maxDims(active)),
-            depthShotDimensions: support == .alternating ? depthFormat.map { Self.pixelSize(Self.maxDims($0)) } : nil,
+            highResDimensions: Self.pixelSize(highPlan.dimensions),
+            depthShotDimensions: support == .alternating ? depthPlan.map { Self.pixelSize($0.dimensions) } : nil,
             bayerRAWAvailable: photoOutput.availableRawPhotoPixelFormatTypes.contains { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) },
             manualFocus: device.isLockingFocusWithCustomLensPositionSupported,
             manualExposure: device.isExposureModeSupported(.custom)
         )
-        configuration = config
-        return config
+    }
+
+    /// Aplica formato, tamaño máximo de foto y entrega de profundidad. Llamar entre `begin/commitConfiguration`.
+    private func activate(_ plan: ShotPlan, depth: Bool, on device: AVCaptureDevice) throws {
+        try device.lockForConfiguration()
+        if device.activeFormat != plan.format { device.activeFormat = plan.format }
+        if depth, let depthFormat = Self.bestDepthFormat(plan.format) {
+            device.activeDepthDataFormat = depthFormat
+        }
+        device.unlockForConfiguration()
+        photoOutput.maxPhotoDimensions = plan.dimensions
+        let enable = depth && photoOutput.isDepthDataDeliverySupported
+        if photoOutput.isDepthDataDeliveryEnabled != enable { photoOutput.isDepthDataDeliveryEnabled = enable }
+    }
+
+    /// Mayor tamaño de foto del formato activo con el que la salida admite profundidad.
+    /// `isDepthDataDeliverySupported` refleja la configuración ya confirmada, así que cada prueba es una transacción.
+    private func probeDepthDimensions(in format: AVCaptureDevice.Format) -> CMVideoDimensions? {
+        guard !format.supportedDepthDataFormats.isEmpty else { return nil }
+        for dims in format.supportedMaxPhotoDimensions.sorted(by: { Self.area($0) > Self.area($1) }) {
+            session.beginConfiguration()
+            photoOutput.maxPhotoDimensions = dims
+            session.commitConfiguration()
+            if photoOutput.isDepthDataDeliverySupported { return dims }
+        }
+        return nil
     }
 
     func start() { queue.async { if !self.session.isRunning { self.session.startRunning() } } }
@@ -192,7 +219,7 @@ final class CameraController: NSObject, @unchecked Sendable {
                 iso: d.iso,
                 whiteBalanceGains: .init(red: d.deviceWhiteBalanceGains.redGain, green: d.deviceWhiteBalanceGains.greenGain,
                                          blue: d.deviceWhiteBalanceGains.blueGain),
-                photoDimensions: Self.pixelSize(self.photoOutput.maxPhotoDimensions),
+                photoDimensions: Self.pixelSize(self.highRes?.dimensions ?? self.photoOutput.maxPhotoDimensions),
                 focalLength35mmEquivalent: nil
             )
             try self.apply(params, to: d)
@@ -203,12 +230,19 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     func unlockOptics() {
         queue.async {
+            self.locked = nil
             guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
             if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
             if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
             if d.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { d.whiteBalanceMode = .continuousAutoWhiteBalance }
             d.unlockForConfiguration()
-            self.locked = nil
+        }
+    }
+
+    private func reapplyLock() {
+        queue.async {
+            guard let d = self.device, let p = self.locked else { return }
+            try? self.apply(p, to: d)
         }
     }
 
@@ -216,7 +250,7 @@ final class CameraController: NSObject, @unchecked Sendable {
         try d.lockForConfiguration()
         defer { d.unlockForConfiguration() }
         if d.isLockingFocusWithCustomLensPositionSupported {
-            d.setFocusModeLocked(lensPosition: p.lensPosition)
+            d.setFocusModeLocked(lensPosition: min(max(p.lensPosition, 0), 1))
         } else if d.isFocusModeSupported(.locked) {
             d.focusMode = .locked
         }
@@ -241,47 +275,49 @@ final class CameraController: NSObject, @unchecked Sendable {
 
     /// - Parameters:
     ///   - mode: HEIF 48 MP o Bayer RAW 12 MP.
-    ///   - depthShot: pedir profundidad LiDAR. En modo `alternating` reconfigura temporalmente al formato con profundidad.
+    ///   - depthShot: pedir profundidad LiDAR. En modo `alternating` reconfigura temporalmente la salida.
     func capture(mode: CaptureMode, depthShot: Bool) async throws -> CapturedPhoto {
-        let support = configuration?.depthSupport ?? .none
-        let switchFormat = depthShot && support == .alternating
-        if switchFormat { try await switchTo(depth: true) }
+        let wantsDepth = depthShot && depthSupport != .none
+        let switching = wantsDepth && depthSupport == .alternating
+        if switching { try await switchTo(depth: true) }
         do {
-            let photo = try await captureOnce(mode: depthShot ? .heif48 : mode, depth: depthShot && support != .none)
-            if switchFormat { try await switchTo(depth: false) }
+            // El Bayer RAW no lleva profundidad: una toma con LiDAR siempre es HEIF.
+            let photo = try await captureOnce(mode: wantsDepth ? .heif48 : mode, depth: wantsDepth)
+            if switching { try await switchTo(depth: false) }
             return photo
         } catch {
-            if switchFormat { try? await switchTo(depth: false) }
+            if switching { try? await switchTo(depth: false) }
             throw error
         }
     }
 
     private func switchTo(depth: Bool) async throws {
         try await onQueue {
-            guard let d = self.device, let target = depth ? self.depthFormat : self.highResFormat else { return }
+            guard let d = self.device, let plan = depth ? self.depthShot : self.highRes else { return }
             self.session.beginConfiguration()
             defer { self.session.commitConfiguration() }
-            try d.lockForConfiguration()
-            d.activeFormat = target
-            d.activeDepthDataFormat = depth ? Self.bestDepthFormat(target) : nil
-            d.unlockForConfiguration()
-            self.photoOutput.maxPhotoDimensions = Self.maxDims(target)
-            self.photoOutput.isDepthDataDeliveryEnabled = depth && self.photoOutput.isDepthDataDeliverySupported
+            let formatChanged = d.activeFormat != plan.format
+            try self.activate(plan, depth: depth, on: d)
             // Cambiar de formato restablece la exposición: se vuelve a aplicar el bloqueo.
-            if let p = self.locked { try self.apply(p, to: d) }
+            if formatChanged, let p = self.locked { try self.apply(p, to: d) }
         }
         try await Task.sleep(for: .milliseconds(350)) // deja estabilizar el pipeline antes de disparar
     }
 
     private func captureOnce(mode: CaptureMode, depth: Bool) async throws -> CapturedPhoto {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<CapturedPhoto, any Error>) in
-            queue.async {
-                let settings = self.makeSettings(mode: mode, depth: depth)
-                let processor = PhotoProcessor(continuation: cont, isRAW: mode == .bayerRaw12 && settings.rawPhotoPixelFormatType != 0) { [weak self] id in
-                    self?.queue.async { self?.processors[id] = nil }
+            queue.async { [self] in
+                guard session.isRunning, photoOutput.connection(with: .video) != nil else {
+                    cont.resume(throwing: CameraError.captureFailed("la cámara no está en marcha"))
+                    return
                 }
-                self.processors[settings.uniqueID] = processor
-                self.photoOutput.capturePhoto(with: settings, delegate: processor)
+                let settings = makeSettings(mode: mode, depth: depth)
+                let processor = PhotoProcessor(continuation: cont) { [weak self] id in
+                    guard let self else { return }
+                    self.queue.async { self.processors[id] = nil }
+                }
+                processors[settings.uniqueID] = processor
+                photoOutput.capturePhoto(with: settings, delegate: processor)
             }
         }
     }
@@ -291,9 +327,12 @@ final class CameraController: NSObject, @unchecked Sendable {
         if mode == .bayerRaw12,
            let raw = photoOutput.availableRawPhotoPixelFormatTypes.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }) {
             settings = AVCapturePhotoSettings(rawPixelFormatType: raw)
+            // Regla de AVFoundation: con Bayer RAW la prioridad debe ser `.speed`; con otra, `capturePhoto` lanza una excepción.
+            settings.photoQualityPrioritization = .speed
             // El Bayer RAW del 15 Plus es de 12 MP: se pide el mayor tamaño soportado que no pase de ~12 MP.
+            let limit = Self.area(photoOutput.maxPhotoDimensions)
             let dims = device?.activeFormat.supportedMaxPhotoDimensions
-                .filter { Int($0.width) * Int($0.height) <= 12_500_000 }
+                .filter { Self.area($0) <= min(12_500_000, limit) }
                 .max { Self.area($0) < Self.area($1) }
             if let dims { settings.maxPhotoDimensions = dims }
         } else {
@@ -319,6 +358,38 @@ final class CameraController: NSObject, @unchecked Sendable {
             ]
         }
         return settings
+    }
+
+    // MARK: - Vista previa para el enlace en vivo
+
+    func setPreviewHandler(_ handler: (@Sendable (CGImage) -> Void)?) {
+        previewLock.withLock { previewHandler = handler }
+        queue.async { self.attachVideoOutputIfNeeded() }
+    }
+
+    /// La salida de vídeo solo existe mientras alguien escucha: sin enlace con el Mac, la cámara queda
+    /// exactamente igual que si esta función no existiera.
+    private func attachVideoOutputIfNeeded() {
+        let wanted = previewLock.withLock { previewHandler != nil }
+        let attached = session.outputs.contains(videoOutput)
+        guard wanted != attached, !session.inputs.isEmpty else { return }
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        if wanted {
+            guard session.canAddOutput(videoOutput) else { return }
+            session.addOutput(videoOutput)
+            videoOutput.alwaysDiscardsLateVideoFrames = true
+            // Búferes del tamaño de la pantalla, no los 12 MP del formato: sobran para una vista de 640 px.
+            videoOutput.automaticallyConfiguresOutputBufferDimensions = false
+            videoOutput.deliversPreviewSizedOutputBuffers = true
+            videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
+            if let c = videoOutput.connection(with: .video), c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 }
+        } else {
+            videoOutput.setSampleBufferDelegate(nil, queue: nil)
+            session.removeOutput(videoOutput)
+        }
+        // Añadir o quitar una salida reconstruye el pipeline: se reafirma el bloqueo óptico.
+        if let d = device, let p = locked { try? apply(p, to: d) }
     }
 
     // MARK: - Utilidades
@@ -356,17 +427,30 @@ final class CameraController: NSObject, @unchecked Sendable {
     }
 }
 
+extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        guard CMTimeSubtract(time, lastPreviewTime) >= Self.previewInterval || time < lastPreviewTime,
+              let handler = previewLock.withLock({ previewHandler }),
+              let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        lastPreviewTime = time
+        let image = CIImage(cvPixelBuffer: buffer)
+        let scale = min(1, Self.previewLongSide / max(image.extent.width, image.extent.height))
+        let scaled = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let cg = ciContext.createCGImage(scaled, from: scaled.extent.integral) else { return }
+        handler(cg)
+    }
+}
+
 /// Delegado de una captura; se mantiene vivo hasta `didFinishCaptureFor`.
 private final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
     private var continuation: CheckedContinuation<CapturedPhoto, any Error>?
-    private let isRAW: Bool
     private let onFinish: (Int64) -> Void
     private var result: CapturedPhoto?
     private var error: (any Error)?
 
-    init(continuation: CheckedContinuation<CapturedPhoto, any Error>, isRAW: Bool, onFinish: @escaping (Int64) -> Void) {
+    init(continuation: CheckedContinuation<CapturedPhoto, any Error>, onFinish: @escaping (Int64) -> Void) {
         self.continuation = continuation
-        self.isRAW = isRAW
         self.onFinish = onFinish
     }
 
@@ -377,14 +461,22 @@ private final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate, @un
             return
         }
         let raw = (photo.metadata[kCGImagePropertyOrientation as String] as? NSNumber)?.uint32Value ?? 6
+        let orientation = CGImagePropertyOrientation(rawValue: raw) ?? .right
         let dims = photo.isRawPhoto ? photo.resolvedSettings.rawPhotoDimensions : photo.resolvedSettings.photoDimensions
+        let rotated = [.left, .right, .leftMirrored, .rightMirrored].contains(orientation)
+        var depth: CapturedDepth?
+        if let depthData = photo.depthData {
+            let processed = DepthCapture.process(depthData, exifOrientation: orientation)
+            depth = CapturedDepth(storage: .buffer(processed.depth), intrinsics: processed.intrinsics)
+        }
         result = CapturedPhoto(
             fileData: data,
-            isRAW: photo.isRawPhoto,
+            fileExtension: photo.isRawPhoto ? "dng" : "heic",
             preview: photo.previewPixelBuffer,
-            depthData: photo.depthData,
-            sensorDimensions: PixelSize(width: Int(dims.width), height: Int(dims.height)),
-            orientation: CGImagePropertyOrientation(rawValue: raw) ?? .right
+            depth: depth,
+            uprightSize: rotated ? PixelSize(width: Int(dims.height), height: Int(dims.width))
+                : PixelSize(width: Int(dims.width), height: Int(dims.height)),
+            intrinsics: depth?.intrinsics
         )
     }
 

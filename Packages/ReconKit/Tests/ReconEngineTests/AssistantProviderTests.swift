@@ -8,6 +8,9 @@ final class MockTransport: HTTPTransport, @unchecked Sendable {
     private var responses: [(Int, String)]
     private(set) var requests: [URLRequest] = []
 
+    /// Sin esperas entre reintentos en los tests.
+    var retryDelays: [TimeInterval] = []
+
     init(_ responses: [(Int, String)]) { self.responses = responses }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {

@@ -39,6 +39,8 @@ public final class SampleFactory: @unchecked Sendable {
     private let lanczos: MPSImageLanczosScale
     private var textureCache: CVMetalTextureCache?
     private let lock = NSLock()
+    /// Aviso cuando la máscara o la profundidad de una foto no se pueden leer (la foto se usa igualmente).
+    public var onAuxiliaryFailure: (@Sendable (_ index: Int, _ reason: String) -> Void)?
 
     public init(folder: SessionFolder, options: Options) throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
@@ -50,14 +52,20 @@ public final class SampleFactory: @unchecked Sendable {
         self.queue = queue
         self.ciContext = CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
         self.lanczos = MPSImageLanczosScale(device: device)
-        CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &textureCache)
+        // Edad 0 y vaciado tras cada foto: si no, la caché retiene los búferes de 195 MB (foto entera) y 110 MB
+        // (reducida) de las últimas fotos, alrededor de 1 GB fijo durante toda la reconstrucción en un Mac de 24 GB.
+        CVMetalTextureCacheCreate(kCFAllocatorDefault, [kCVMetalTextureCacheMaximumTextureAgeKey: 0] as CFDictionary,
+                                  device, nil, &textureCache)
     }
 
     public func makeSample(for shot: ShotRecord) throws -> PhotogrammetrySample {
         lock.lock()
-        defer { lock.unlock() }
+        defer {
+            if let textureCache { CVMetalTextureCacheFlush(textureCache, 0) }
+            lock.unlock()
+        }
         let url = try folder.resolve(shot.frameFile)
-        let image = try loadOrientedImage(url)
+        let image = try loadOrientedImage(url, maxLongSide: options.maxLongSide)
         let fullSize = PixelSize(width: Int(image.extent.width), height: Int(image.extent.height))
         let target = targetSize(for: fullSize)
         let buffer = try render(image, size: fullSize, target: target)
@@ -67,11 +75,20 @@ public final class SampleFactory: @unchecked Sendable {
         if options.useGravity, let g = shot.gravity {
             sample.gravity = CMAcceleration(x: g.x, y: g.y, z: g.z)
         }
+        // Una máscara o un mapa de profundidad ilegibles no descartan la foto: se usa sin ellos.
         if options.useMasks, let mask = shot.maskFile {
-            sample.objectMask = try AuxiliaryImageIO.readMaskPixelBuffer(from: try folder.resolve(mask), size: target, context: ciContext)
+            do {
+                sample.objectMask = try AuxiliaryImageIO.readMaskPixelBuffer(from: try folder.resolve(mask), size: target, context: ciContext)
+            } catch {
+                onAuxiliaryFailure?(shot.index, "máscara ilegible (\(error.localizedDescription))")
+            }
         }
         if options.useDepth, let depth = shot.depthFile {
-            sample.depthDataMap = try AuxiliaryImageIO.readDepthPixelBuffer(from: try folder.resolve(depth))
+            do {
+                sample.depthDataMap = try AuxiliaryImageIO.readDepthPixelBuffer(from: try folder.resolve(depth))
+            } catch {
+                onAuxiliaryFailure?(shot.index, "profundidad LiDAR ilegible (\(error.localizedDescription))")
+            }
         }
         return sample
     }
@@ -86,11 +103,28 @@ public final class SampleFactory: @unchecked Sendable {
 
     /// Imagen con la orientación EXIF aplicada. Los DNG se revelan sin enfoque artificial
     /// (el sharpening crea bordes falsos que confunden el emparejamiento de rasgos).
-    func loadOrientedImage(_ url: URL) throws -> CIImage {
+    ///
+    /// Si la foto se va a reducir a la mitad o menos (`maxLongSide`), se decodifica ya submuestreada (1/2, 1/4, 1/8):
+    /// una foto de 48 MP reducida a 1600 px se lee varias veces más rápido que decodificándola entera para luego
+    /// encogerla. Nunca se baja de `maxLongSide`; el último ajuste sigue siendo Lanczos en GPU.
+    func loadOrientedImage(_ url: URL, maxLongSide: Int? = nil) throws -> CIImage {
         if url.pathExtension.lowercased() == "dng", let raw = CIRAWFilter(imageURL: url) {
             raw.sharpnessAmount = 0
             raw.extendedDynamicRangeAmount = 0
             if let out = raw.outputImage { return out }
+        }
+        if let maxLongSide, maxLongSide > 0,
+           let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            let longSide = max(props[kCGImagePropertyPixelWidth] as? Int ?? 0, props[kCGImagePropertyPixelHeight] as? Int ?? 0)
+            var factor = 1
+            while factor < 8, longSide / (factor * 2) >= maxLongSide { factor *= 2 }
+            if factor > 1, let cg = CGImageSourceCreateImageAtIndex(source, 0, [
+                kCGImageSourceSubsampleFactor: factor, kCGImageSourceShouldCacheImmediately: true,
+            ] as CFDictionary) {
+                let orientation = (props[kCGImagePropertyOrientation] as? UInt32).flatMap(CGImagePropertyOrientation.init(rawValue:)) ?? .up
+                return CIImage(cgImage: cg).oriented(orientation)
+            }
         }
         guard let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
             throw ScanCoreError.imageDecodingFailed(url.lastPathComponent)
@@ -163,16 +197,21 @@ public struct LazySampleSequence: Sequence {
     public let factory: SampleFactory
     public let shots: [ShotRecord]
     public let onError: @Sendable (Int, any Error) -> Void
+    /// Se llama por cada foto entregada a RealityKit (para saber cuántas se pudieron leer de verdad).
+    public let onLoaded: (@Sendable (Int) -> Void)?
 
-    public init(factory: SampleFactory, shots: [ShotRecord], onError: @escaping @Sendable (Int, any Error) -> Void) {
+    public init(factory: SampleFactory, shots: [ShotRecord], onLoaded: (@Sendable (Int) -> Void)? = nil,
+                onError: @escaping @Sendable (Int, any Error) -> Void) {
         self.factory = factory
         self.shots = shots
+        self.onLoaded = onLoaded
         self.onError = onError
     }
 
     public struct Iterator: IteratorProtocol {
         let factory: SampleFactory
         let shots: [ShotRecord]
+        let onLoaded: (@Sendable (Int) -> Void)?
         let onError: @Sendable (Int, any Error) -> Void
         var position = 0
 
@@ -181,7 +220,9 @@ public struct LazySampleSequence: Sequence {
                 let shot = shots[position]
                 position += 1
                 do {
-                    return try autoreleasepool { try factory.makeSample(for: shot) }
+                    let sample = try autoreleasepool { try factory.makeSample(for: shot) }
+                    onLoaded?(shot.index)
+                    return sample
                 } catch {
                     onError(shot.index, error)
                 }
@@ -190,5 +231,5 @@ public struct LazySampleSequence: Sequence {
         }
     }
 
-    public func makeIterator() -> Iterator { Iterator(factory: factory, shots: shots, onError: onError) }
+    public func makeIterator() -> Iterator { Iterator(factory: factory, shots: shots, onLoaded: onLoaded, onError: onError) }
 }

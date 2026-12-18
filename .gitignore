@@ -1,9 +1,10 @@
 .DS_Store
 .build/
 .swiftpm/
-*.xcodeproj/
-*.xcworkspace/
+# El proyecto de Xcode se versiona (escrito a mano, sin XcodeGen); lo personal de cada usuario, no.
 xcuserdata/
+*.xcworkspace/
+project.xcworkspace/
 DerivedData/
 # Sesiones de captura y salidas de reconstrucción (pesadas)
 Sessions/

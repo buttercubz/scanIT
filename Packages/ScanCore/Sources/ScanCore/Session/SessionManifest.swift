@@ -371,6 +371,9 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     /// Cotas conocidas de la pieza para comprobar la malla.
     public var knownDimensions: [KnownDimension] = []
     public var preferredScaleSource: ScaleSource?
+    /// Orientar la pieza como estaba sobre la hoja de calibración (`nil` = sí, si hay escala por hoja).
+    /// Se guarda aquí para que el STL exportado y el diagnóstico usen siempre el mismo sistema de coordenadas.
+    public var alignToSheet: Bool?
     public var notes: String?
     /// Origen de la sesión: "CaptureApp", "import", etc.
     public var source: String?
@@ -405,7 +408,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, sessionID, name, createdAt, captureMode, depthSource, depthStrategy, camera, shots, calibration, depthScale, markerScale, calibrationSheet, knownDimensions, preferredScaleSource, notes, source
+        case schemaVersion, sessionID, name, createdAt, captureMode, depthSource, depthStrategy, camera, shots, calibration, depthScale, markerScale, calibrationSheet, knownDimensions, preferredScaleSource, alignToSheet, notes, source
     }
 
     public init(from decoder: any Decoder) throws {
@@ -420,14 +423,17 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         captureMode = try c.decode(CaptureMode.self, forKey: .captureMode)
         depthSource = try c.decodeIfPresent(DepthSource.self, forKey: .depthSource) ?? .none
         depthStrategy = try c.decodeIfPresent(DepthStrategy.self, forKey: .depthStrategy)
-        camera = try c.decodeIfPresent(LockedCameraParameters.self, forKey: .camera)
+        // Lo que no es captura (cámara bloqueada, escalas, cotas) se lee con tolerancia: si otra versión de la app
+        // cambió la forma de uno de estos bloques, se pierde ese bloque (recalculable), no la sesión entera.
+        camera = (try? c.decodeIfPresent(LockedCameraParameters.self, forKey: .camera)) ?? nil
         shots = try c.decodeIfPresent([ShotRecord].self, forKey: .shots) ?? []
-        calibration = try c.decodeIfPresent(ScaleCalibration.self, forKey: .calibration)
-        depthScale = try c.decodeIfPresent(DepthScaleEstimate.self, forKey: .depthScale)
-        markerScale = try c.decodeIfPresent(MarkerScaleEstimate.self, forKey: .markerScale)
-        calibrationSheet = try c.decodeIfPresent(CalibrationSheetInfo.self, forKey: .calibrationSheet)
-        knownDimensions = try c.decodeIfPresent([KnownDimension].self, forKey: .knownDimensions) ?? []
-        preferredScaleSource = try c.decodeIfPresent(ScaleSource.self, forKey: .preferredScaleSource)
+        calibration = (try? c.decodeIfPresent(ScaleCalibration.self, forKey: .calibration)) ?? nil
+        depthScale = (try? c.decodeIfPresent(DepthScaleEstimate.self, forKey: .depthScale)) ?? nil
+        markerScale = (try? c.decodeIfPresent(MarkerScaleEstimate.self, forKey: .markerScale)) ?? nil
+        calibrationSheet = (try? c.decodeIfPresent(CalibrationSheetInfo.self, forKey: .calibrationSheet)) ?? nil
+        knownDimensions = ((try? c.decodeIfPresent([KnownDimension].self, forKey: .knownDimensions)) ?? nil) ?? []
+        preferredScaleSource = (try? c.decodeIfPresent(ScaleSource.self, forKey: .preferredScaleSource)) ?? nil
+        alignToSheet = (try? c.decodeIfPresent(Bool.self, forKey: .alignToSheet)) ?? nil
         notes = try c.decodeIfPresent(String.self, forKey: .notes)
         source = try c.decodeIfPresent(String.self, forKey: .source)
     }
@@ -480,6 +486,33 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     }
 
     public func shot(index: Int) -> ShotRecord? { shots.first { $0.index == index } }
+
+    /// Combina el manifest que llega del iPhone (`remote`) con el que ya tenía el Mac (`self`).
+    ///
+    /// El iPhone manda en lo que es captura (lista de fotos, cámara, nombre). El Mac conserva lo que solo él
+    /// sabe: escalas, medidas de la hoja, cotas conocidas, la fuente de escala preferida y, foto a foto, si la
+    /// excluyó en la curación. Sin esto, volver a enviar una sesión (o sincronizarla mientras se captura)
+    /// borraría la calibración hecha en el Mac.
+    public func mergingCapture(from remote: SessionManifest) -> SessionManifest {
+        var out = remote
+        out.calibration = calibration ?? remote.calibration
+        out.depthScale = depthScale ?? remote.depthScale
+        out.markerScale = markerScale ?? remote.markerScale
+        out.calibrationSheet = calibrationSheet ?? remote.calibrationSheet
+        if !knownDimensions.isEmpty { out.knownDimensions = knownDimensions }
+        out.preferredScaleSource = preferredScaleSource ?? remote.preferredScaleSource
+        out.alignToSheet = alignToSheet ?? remote.alignToSheet
+        out.notes = notes ?? remote.notes
+        let mine = Dictionary(shots.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
+        for i in out.shots.indices {
+            // Mismo índice y mismo contenido: es la misma foto (el índice se reutiliza al deshacer una toma).
+            guard let local = mine[out.shots[i].index], local.sha256 == out.shots[i].sha256 else { continue }
+            out.shots[i].excluded = local.excluded
+            out.shots[i].exclusionReason = local.exclusionReason
+            out.shots[i].metaFile = local.metaFile ?? out.shots[i].metaFile
+        }
+        return out
+    }
 }
 
 /// Codificación JSON común del contrato (fechas ISO 8601, salida legible y estable).

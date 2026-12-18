@@ -34,6 +34,10 @@ public struct TriangleMesh: Sendable {
         if let bad = indices.first(where: { $0 >= n }) {
             throw ScanCoreError.malformedMesh("índice \(bad) fuera de rango (\(n) vértices)")
         }
+        // Un `nan` o un `1e39` en el OBJ harían saltar una conversión a entero más adelante.
+        if positions.contains(where: { !($0.x.isFinite && $0.y.isFinite && $0.z.isFinite) }) {
+            throw ScanCoreError.malformedMesh("hay vértices con coordenadas no finitas")
+        }
     }
 
     /// Escala uniforme (para probar y para aplicar factores de calibración).

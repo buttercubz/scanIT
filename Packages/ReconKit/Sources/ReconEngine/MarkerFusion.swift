@@ -44,16 +44,18 @@ public enum MarkerFusion {
         let total = shots.count
         var done = results.count
         progress?(done, total)
-        try await withThrowingTaskGroup(of: MarkerFrame.self) { group in
+        try await withThrowingTaskGroup(of: MarkerFrame?.self) { group in
             var iterator = pending.makeIterator()
             func addNext() throws {
                 guard let shot = iterator.next() else { return }
                 let url = try folder.resolve(shot.frameFile)
-                group.addTask { try await MarkerDetector.detect(imageAt: url, index: shot.index, sha256: shot.sha256) }
+                // Una foto que no se puede leer no aborta la detección ni tira lo ya hecho: se queda sin resultado
+                // (y sin entrar en la caché, por si el fallo era pasajero).
+                group.addTask { try? await MarkerDetector.detect(imageAt: url, index: shot.index, sha256: shot.sha256) }
             }
             for _ in 0..<max(1, concurrency) { try addNext() }
-            while let frame = try await group.next() {
-                results[frame.index] = frame
+            while let item = try await group.next() {
+                if let frame = item { results[frame.index] = frame }
                 done += 1
                 progress?(done, total)
                 try addNext()
@@ -78,17 +80,15 @@ public enum MarkerFusion {
         return frames.contains { $0.sightings.count >= 2 }
     }
 
-    /// Detecta, estima y guarda `markerScale` en `session.json`.
-    /// - Parameter sheet: medidas de la hoja impresa; si es `nil` se reutilizan las de la sesión o se asume impresión al 100 %.
-    @discardableResult
-    public static func estimateAndStore(folder: SessionFolder, sheet: CalibrationSheetInfo? = nil, force: Bool = false,
-                                        progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Report {
-        var manifest = try folder.readManifest()
-        guard let poseData = try? Data(contentsOf: folder.posesURL) else { throw ReconError.missingPoses }
+    /// Detecta los marcadores y estima la escala contra unas poses dadas, sin tocar `session.json`.
+    public static func estimate(folder: SessionFolder, manifest: SessionManifest, posesURL: URL, sheet: CalibrationSheetInfo? = nil,
+                                force: Bool = false, progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Report {
+        guard let poseData = try? Data(contentsOf: posesURL) else { throw ReconError.missingPoses }
         let poses = try ScanJSON.decoder().decode(PoseFile.self, from: poseData).posesByID
-        let shots = eligibleShots(manifest)
+        // Solo las tomas con pose: las demás no aportan y detectar marcadores en ellas cuesta tiempo.
+        let shots = eligibleShots(manifest).filter { poses[$0.index] != nil }
         let frames = try await detect(folder: folder, shots: shots, force: force, progress: progress)
-        let shotByIndex = Dictionary(uniqueKeysWithValues: shots.map { ($0.index, $0) })
+        let shotByIndex = Dictionary(shots.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
 
         var observations: [MarkerObservation] = []
         var focal35: [Double] = []
@@ -97,7 +97,7 @@ public enum MarkerFusion {
             observations.append(MarkerObservation(
                 shotIndex: frame.index, pose: pose, imageSize: PixelSize(width: frame.width, height: frame.height),
                 intrinsics: shot.intrinsics,
-                centers: Dictionary(uniqueKeysWithValues: frame.sightings.map { ($0.id, $0.centerPoint) })))
+                centers: Dictionary(frame.sightings.map { ($0.id, $0.centerPoint) }, uniquingKeysWith: { a, _ in a })))
             if let f = frame.focal35mm, f > 0 {
                 // Focal equivalente a 35 mm → focal / lado largo (la diagonal de 35 mm mide 43,27 mm).
                 let diag = Double(frame.width * frame.width + frame.height * frame.height).squareRoot()
@@ -110,9 +110,22 @@ public enum MarkerFusion {
         if !focal35.isEmpty { options.initialFocal = focal35.sorted()[focal35.count / 2] }
         let info = sheet ?? manifest.calibrationSheet ?? manifest.markerScale?.sheet ?? CalibrationSheetInfo()
         let result = try MarkerScaleEstimator.estimate(observations: observations, sheet: info, options: options)
-        manifest.markerScale = result.estimate
-        manifest.calibrationSheet = info
-        try folder.writeManifest(manifest)
         return Report(result: result, framesScanned: frames.count, framesWithMarkers: observations.count)
+    }
+
+    /// Detecta, estima y guarda `markerScale` en `session.json`.
+    /// - Parameter sheet: medidas de la hoja impresa; si es `nil` se reutilizan las de la sesión o se asume impresión al 100 %.
+    @discardableResult
+    public static func estimateAndStore(folder: SessionFolder, sheet: CalibrationSheetInfo? = nil, force: Bool = false,
+                                        progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Report {
+        let manifest = try folder.readManifest()
+        let report = try await estimate(folder: folder, manifest: manifest, posesURL: folder.posesURL, sheet: sheet,
+                                        force: force, progress: progress)
+        // Solo se tocan estos campos: el manifest pudo cambiar durante la detección (minutos con 300 fotos).
+        try folder.updateManifest {
+            $0.markerScale = report.result.estimate
+            $0.calibrationSheet = report.result.estimate.sheet
+        }
+        return report
     }
 }

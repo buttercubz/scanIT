@@ -61,11 +61,17 @@ public enum MeshAnalyzer {
         for t in 0..<n {
             let i0 = mesh.indices[3 * t], i1 = mesh.indices[3 * t + 1], i2 = mesh.indices[3 * t + 2]
             let a = p[Int(i0)], bb = p[Int(i1)], c = p[Int(i2)]
+            // Sin topología solo quedan los triángulos con vértices repetidos. Una astilla de área nula con tres
+            // vértices distintos sí une aristas: si no se contaran, una malla cerrada parecería tener huecos.
+            if i0 == i1 || i1 == i2 || i0 == i2 { degenerate += 1; continue }
             let cr = simd_cross(bb - a, c - a)
             let triArea = simd_length(cr) / 2
-            if triArea <= diagonal * diagonal * 1e-14 || i0 == i1 || i1 == i2 || i0 == i2 { degenerate += 1; continue }
-            area += triArea
-            volume += simd_dot(a, simd_cross(bb, c)) / 6
+            if triArea <= diagonal * diagonal * 1e-14 {
+                degenerate += 1
+            } else {
+                area += triArea
+                volume += simd_dot(a, simd_cross(bb, c)) / 6
+            }
             for (u, v) in [(i0, i1), (i1, i2), (i2, i0)] { edgeCount[key(u, v), default: 0] += 1 }
         }
         let boundary = edgeCount.filter { $0.value == 1 }
@@ -75,6 +81,7 @@ public enum MeshAnalyzer {
         var next: [UInt32: [UInt32]] = [:]
         for t in 0..<n {
             let tri = [mesh.indices[3 * t], mesh.indices[3 * t + 1], mesh.indices[3 * t + 2]]
+            if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] { continue }
             for k in 0..<3 {
                 let u = tri[k], v = tri[(k + 1) % 3]
                 if boundary[key(u, v)] != nil { next[u, default: []].append(v) }
@@ -141,7 +148,12 @@ public enum MeshAnalyzer {
             for x in v { a.lo = simd_min(a.lo, x); a.hi = simd_max(a.hi, x) }
             acc[r] = a
         }
-        let sorted = acc.values.sorted { $0.area > $1.area }
+        // Desempate fijo: con áreas iguales, el orden de un Dictionary cambiaría los ids K2/K3 entre ejecuciones.
+        let sorted = acc.values.sorted {
+            if $0.area != $1.area { return $0.area > $1.area }
+            if $0.count != $1.count { return $0.count > $1.count }
+            return ($0.lo.x, $0.lo.y, $0.lo.z) < ($1.lo.x, $1.lo.y, $1.lo.z)
+        }
         let mainArea = sorted.first?.area ?? 0
         let components = sorted.enumerated().map { i, a in
             MeshAnalysis.Component(id: "K\(i + 1)", triangleCount: a.count, area: a.area,

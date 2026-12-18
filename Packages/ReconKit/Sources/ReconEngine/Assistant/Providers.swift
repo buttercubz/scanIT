@@ -50,12 +50,21 @@ public actor ClaudeProvider: LLMProvider {
 
     public func continueWith(toolOutputs: [ToolOutput], extraUser: [ContentPart]) async throws -> ProviderTurnResult {
         guard !messages.isEmpty else { throw ProviderError.notStarted }
+        append(toolOutputs: toolOutputs, extraUser: extraUser)
+        return try await send()
+    }
+
+    public func closeToolCalls(_ outputs: [ToolOutput]) {
+        guard !messages.isEmpty, !outputs.isEmpty else { return }
+        append(toolOutputs: outputs, extraUser: [])
+    }
+
+    private func append(toolOutputs: [ToolOutput], extraUser: [ContentPart]) {
         var content: [JSONValue] = toolOutputs.map { out in
             ["type": "tool_result", "tool_use_id": .string(out.callID), "content": .array(out.parts.map(Self.block)), "is_error": .bool(out.isError)]
         }
         content += extraUser.map(Self.block)
         messages.append(["role": "user", "content": .array(content)])
-        return try await send()
     }
 
     public func sendUser(_ parts: [ContentPart]) async throws -> ProviderTurnResult {
@@ -81,6 +90,9 @@ public actor ClaudeProvider: LLMProvider {
             "thinking": ["type": "adaptive"],
             "output_config": ["effort": .string(effort)],
             "fallbacks": "default",
+            // Caché automática: el punto de corte avanza solo con la conversación. El informe (~25 000 tokens) y las
+            // imágenes del primer mensaje se releen de caché en cada ronda en vez de pagarse enteros otra vez.
+            "cache_control": ["type": "ephemeral"],
         ]
         if !tools.isEmpty {
             body["tools"] = .array(tools)
@@ -110,10 +122,13 @@ public actor ClaudeProvider: LLMProvider {
         case "refusal": .refusal(json["stop_details"]?["explanation"]?.string)
         case let other: .other(other ?? "desconocido")
         }
+        // En Claude `input_tokens` son solo los tokens posteriores al último punto de caché:
+        // total = input_tokens + cache_read_input_tokens + cache_creation_input_tokens.
         let u = json["usage"]
+        let read = u?["cache_read_input_tokens"]?.int ?? 0, written = u?["cache_creation_input_tokens"]?.int ?? 0
         return ProviderTurnResult(text: text, toolCalls: calls, stop: stop,
-                                  usage: TokenUsage(input: u?["input_tokens"]?.int ?? 0, output: u?["output_tokens"]?.int ?? 0,
-                                                    cacheRead: u?["cache_read_input_tokens"]?.int ?? 0),
+                                  usage: TokenUsage(input: (u?["input_tokens"]?.int ?? 0) + read + written,
+                                                    output: u?["output_tokens"]?.int ?? 0, cacheRead: read, cacheWrite: written),
                                   servedModel: json["model"]?.string)
     }
 }
@@ -160,14 +175,23 @@ public actor OpenAIProvider: LLMProvider {
 
     public func continueWith(toolOutputs: [ToolOutput], extraUser: [ContentPart]) async throws -> ProviderTurnResult {
         guard !input.isEmpty else { throw ProviderError.notStarted }
+        append(toolOutputs)
+        if !extraUser.isEmpty { input.append(Self.userMessage(extraUser)) }
+        return try await send()
+    }
+
+    public func closeToolCalls(_ outputs: [ToolOutput]) {
+        guard !input.isEmpty else { return }
+        append(outputs)
+    }
+
+    private func append(_ toolOutputs: [ToolOutput]) {
         for out in toolOutputs {
             let hasImages = out.parts.contains { if case .image = $0 { true } else { false } }
             let output: JSONValue = hasImages ? .array(out.parts.map(Self.inputPart))
                 : .string(out.parts.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined(separator: "\n"))
             input.append(["type": "function_call_output", "call_id": .string(out.callID), "output": output])
         }
-        if !extraUser.isEmpty { input.append(Self.userMessage(extraUser)) }
-        return try await send()
     }
 
     public func sendUser(_ parts: [ContentPart]) async throws -> ProviderTurnResult {
@@ -278,6 +302,16 @@ public actor GeminiProvider: LLMProvider {
 
     public func continueWith(toolOutputs: [ToolOutput], extraUser: [ContentPart]) async throws -> ProviderTurnResult {
         guard !contents.isEmpty else { throw ProviderError.notStarted }
+        append(toolOutputs: toolOutputs, extraUser: extraUser)
+        return try await send()
+    }
+
+    public func closeToolCalls(_ outputs: [ToolOutput]) {
+        guard !contents.isEmpty, !outputs.isEmpty else { return }
+        append(toolOutputs: outputs, extraUser: [])
+    }
+
+    private func append(toolOutputs: [ToolOutput], extraUser: [ContentPart]) {
         var parts: [JSONValue] = toolOutputs.map { out in
             let text = out.parts.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined(separator: "\n")
             var fr: [String: JSONValue] = [
@@ -291,7 +325,6 @@ public actor GeminiProvider: LLMProvider {
         }
         parts += extraUser.map(Self.part)
         contents.append(["role": "user", "parts": .array(parts)])
-        return try await send()
     }
 
     public func sendUser(_ parts: [ContentPart]) async throws -> ProviderTurnResult {

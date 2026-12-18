@@ -41,6 +41,11 @@ public actor AssistantSession {
     let maxToolRounds: Int
     private var usage = TokenUsage()
     private var started = false
+    /// Hay un turno en marcha: el actor es reentrante y dos turnos a la vez mezclarían el historial.
+    private var busy = false
+    /// Modelo que respondió de verdad (con Claude puede ser el de respaldo del servidor).
+    private var servedModel: String?
+    private var introImages = 0
 
     public init(provider: any LLMProvider, toolbox: AssistantToolbox, maxToolRounds: Int = 12) {
         self.provider = provider
@@ -48,25 +53,36 @@ public actor AssistantSession {
         self.maxToolRounds = maxToolRounds
     }
 
+    private func beginTurn() throws {
+        guard !busy else { throw ProviderError.busy }
+        busy = true
+    }
+
     /// Revisión completa: envía el informe y tres vistas clave, deja que el modelo pida más y recoge `report_findings`.
     public func review(onEvent: @escaping @Sendable (Event) -> Void) async throws -> AssistantReport? {
+        try beginTurn()
+        defer { busy = false }
         let context = toolbox.context
         var intro: [ContentPart] = []
-        // Imágenes primero (mejor rendimiento de visión), con etiqueta.
-        for (view, mode) in [(ViewRenderer.View.iso, ViewRenderer.Mode.texture), (.iso, .coverage), (.bottom, .coverage)]
+        // Imágenes primero (mejor rendimiento de visión), con etiqueta. Sin permiso de fotos, la vista general va
+        // sombreada: la textura es fotografía real de la pieza.
+        let overview: ViewRenderer.Mode = toolbox.photosAllowed ? .texture : .shaded
+        for (view, mode) in [(ViewRenderer.View.iso, overview), (.iso, .coverage), (.bottom, .coverage)]
         where mode != .coverage || context.scene.triangleViews != nil {
             if let image = try? ViewRenderer.render(context.scene, view: view, mode: mode),
                let png = try? AssistantToolbox.png(image) {
                 intro.append(.text("Vista \(view.displayName), modo \(mode.rawValue):"))
                 intro.append(.image(png, mediaType: "image/png"))
+                introImages += 1
             }
         }
         intro.append(.text("Informe de diagnóstico (JSON):\n" + (try AssistantToolbox.compactJSON(context.report))))
         intro.append(.text("Revisa este escaneo para imprimirlo en 3D. Usa las herramientas que necesites y termina con report_findings."
                            + (toolbox.photosAllowed ? "" : " El usuario no permite enviar fotos de la captura.")))
+        toolbox.reportAlreadySent = true
         started = true
         let first = try await provider.start(system: Self.systemPrompt, tools: AssistantToolbox.specs, user: intro)
-        try await loop(first, onEvent: onEvent)
+        try await loop(first, requireReport: true, onEvent: onEvent)
         let report = makeReport()
         if let report { try? save(report) }
         onEvent(.finished(report))
@@ -76,54 +92,87 @@ public actor AssistantSession {
     /// Pregunta de seguimiento sobre la misma conversación.
     public func ask(_ question: String, onEvent: @escaping @Sendable (Event) -> Void) async throws {
         guard started else { throw ProviderError.notStarted }
+        try beginTurn()
+        defer { busy = false }
         let result = try await provider.sendUser([.text(question)])
-        try await loop(result, onEvent: onEvent)
+        try await loop(result, requireReport: false, onEvent: onEvent)
         if let report = makeReport() { try? save(report) }
     }
 
-    private func loop(_ first: ProviderTurnResult, onEvent: @escaping @Sendable (Event) -> Void) async throws {
+    /// Bucle de herramientas. Garantía: al volver, el historial del proveedor no contiene ninguna llamada a herramienta
+    /// sin su resultado (si no, la siguiente pregunta fallaría siempre con un 400).
+    private func loop(_ first: ProviderTurnResult, requireReport: Bool, onEvent: @escaping @Sendable (Event) -> Void) async throws {
         var result = first
         var rounds = 0
+        var askedForReport = false
         while true {
+            if let served = result.servedModel { servedModel = served }
             account(result.usage, onEvent: onEvent)
             if !result.text.isEmpty { onEvent(.text(result.text)) }
-            guard result.stop == .toolUse, !result.toolCalls.isEmpty else {
+
+            if result.toolCalls.isEmpty {
+                // Terminó con texto pero sin el informe estructurado: se pide una vez.
+                if requireReport, !askedForReport, result.stop == .endTurn, toolbox.reportedFindings == nil {
+                    askedForReport = true
+                    result = try await provider.sendUser([.text("Falta el informe estructurado: llama ahora a report_findings con tus hallazgos.")])
+                    continue
+                }
                 onEvent(.stopped(result.stop))
                 return
             }
+
             rounds += 1
+            let truncated = result.stop == .maxTokens // los argumentos pueden venir cortados: no se ejecutan
+            let overLimit = rounds > maxToolRounds
             var outputs: [ToolOutput] = []
             for call in result.toolCalls {
                 onEvent(.toolCall(name: call.name, arguments: String(decoding: call.argumentsJSON, as: UTF8.self)))
-                let out = await toolbox.execute(call)
+                let out: ToolOutput
+                if truncated {
+                    out = ToolOutput(callID: call.id, name: call.name,
+                                     parts: [.text("No ejecutada: la respuesta se cortó por el límite de tokens. Repite la llamada con menos texto.")],
+                                     isError: true)
+                } else if overLimit, call.name != "report_findings" {
+                    out = ToolOutput(callID: call.id, name: call.name,
+                                     parts: [.text("No ejecutada: se alcanzó el límite de herramientas de esta revisión.")], isError: true)
+                } else {
+                    out = await toolbox.execute(call)
+                }
                 let images = out.parts.compactMap { if case .image(let d, _) = $0 { d } else { nil } }
                 let summary = out.parts.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined(separator: " ")
                 onEvent(.toolResult(name: call.name, summary: String(summary.prefix(300)), images: images, isError: out.isError))
                 outputs.append(out)
             }
-            // Al llegar al límite se pide cerrar (en Opus 5.5 no se puede forzar una herramienta: se indica en el mensaje).
-            let nudge: [ContentPart] = rounds >= maxToolRounds
-                ? [.text("Has llegado al límite de herramientas: llama ahora a report_findings con lo que tengas y cierra.")] : []
-            result = try await provider.continueWith(toolOutputs: outputs, extraUser: nudge)
-            if rounds > maxToolRounds + 1 {
-                account(result.usage, onEvent: onEvent)
+            if rounds > maxToolRounds + 2 {
+                // El modelo insiste en pedir herramientas: se responden sus llamadas sin enviar nada más y se corta.
+                await provider.closeToolCalls(outputs)
                 onEvent(.stopped(.other("límite de herramientas")))
                 return
             }
+            // Al llegar al límite se pide cerrar (en Opus 5.5 no se puede forzar una herramienta: se indica en el mensaje).
+            var nudge: [ContentPart] = []
+            if rounds >= maxToolRounds {
+                nudge = [.text(toolbox.reportedFindings == nil
+                    ? "Has llegado al límite de herramientas: llama ahora a report_findings con lo que tengas y cierra."
+                    : "Has llegado al límite de herramientas: no llames a ninguna más y escribe el resumen final.")]
+            }
+            // Si este envío falla, el historial sigue siendo válido: `continueWith` añade los resultados antes de enviar.
+            result = try await provider.continueWith(toolOutputs: outputs, extraUser: nudge)
         }
     }
 
     private func account(_ u: TokenUsage, onEvent: @Sendable (Event) -> Void) {
         usage = usage + u
-        onEvent(.usage(usage, costUSD: Pricing.estimateCostUSD(usage, model: provider.model)))
+        onEvent(.usage(usage, costUSD: Pricing.estimateCostUSD(usage, model: servedModel ?? provider.model)))
     }
 
     func makeReport() -> AssistantReport? {
         guard let f = toolbox.reportedFindings else { return nil }
-        return AssistantReport(provider: provider.id, model: provider.model, createdAt: Date(), summary: f.summary, findings: f.items,
+        let model = servedModel ?? provider.model
+        return AssistantReport(provider: provider.id, model: model, createdAt: Date(), summary: f.summary, findings: f.items,
                                recapturePlan: f.plan, dimensionProposals: toolbox.dimensionProposals, usage: usage,
-                               costUSD: Pricing.estimateCostUSD(usage, model: provider.model), photosSent: toolbox.sentPhotos,
-                               imagesSent: toolbox.sentImages + 3)
+                               costUSD: Pricing.estimateCostUSD(usage, model: model), photosSent: toolbox.sentPhotos,
+                               imagesSent: toolbox.sentImages + introImages)
     }
 
     public static func reportURL(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "assistant_report.json") }

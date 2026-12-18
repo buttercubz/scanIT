@@ -39,7 +39,11 @@ public enum JSONValue: Codable, Sendable, Equatable {
 
     public var string: String? { if case .string(let s) = self { s } else { nil } }
     public var double: Double? { if case .number(let d) = self { d } else { nil } }
-    public var int: Int? { double.map { Int($0) } }
+    /// `nil` si no es un número finito representable (un modelo puede devolver 1e23: `Int(1e23)` detendría la app).
+    public var int: Int? {
+        guard let d = double, d.isFinite, abs(d) < 9e15 else { return nil }
+        return Int(d)
+    }
     public var bool: Bool? { if case .bool(let b) = self { b } else { nil } }
     public var array: [JSONValue]? { if case .array(let a) = self { a } else { nil } }
     public var object: [String: JSONValue]? { if case .object(let o) = self { o } else { nil } }
@@ -143,18 +147,34 @@ public enum StopReason: Sendable, Equatable {
 }
 
 public struct TokenUsage: Sendable, Codable, Equatable {
+    /// Tokens de entrada TOTALES, incluidos los leídos de la caché y los escritos en ella (así se comparan igual los
+    /// tres proveedores; Claude informa los tres por separado y aquí se suman).
     public var input: Int
     public var output: Int
     public var cacheRead: Int
+    /// Tokens escritos en la caché de prompts (solo Claude los cobra aparte, a 1,25× la entrada).
+    public var cacheWrite: Int
 
-    public init(input: Int = 0, output: Int = 0, cacheRead: Int = 0) {
+    public init(input: Int = 0, output: Int = 0, cacheRead: Int = 0, cacheWrite: Int = 0) {
         self.input = input
         self.output = output
         self.cacheRead = cacheRead
+        self.cacheWrite = cacheWrite
+    }
+
+    private enum CodingKeys: String, CodingKey { case input, output, cacheRead, cacheWrite }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        input = try c.decodeIfPresent(Int.self, forKey: .input) ?? 0
+        output = try c.decodeIfPresent(Int.self, forKey: .output) ?? 0
+        cacheRead = try c.decodeIfPresent(Int.self, forKey: .cacheRead) ?? 0
+        cacheWrite = try c.decodeIfPresent(Int.self, forKey: .cacheWrite) ?? 0
     }
 
     public static func + (a: TokenUsage, b: TokenUsage) -> TokenUsage {
-        TokenUsage(input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead)
+        TokenUsage(input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead,
+                   cacheWrite: a.cacheWrite + b.cacheWrite)
     }
 }
 
@@ -175,6 +195,10 @@ public protocol LLMProvider: AnyObject, Sendable {
     func start(system: String, tools: [ToolSpec], user: [ContentPart]) async throws -> ProviderTurnResult
     func continueWith(toolOutputs: [ToolOutput], extraUser: [ContentPart]) async throws -> ProviderTurnResult
     func sendUser(_ parts: [ContentPart]) async throws -> ProviderTurnResult
+    /// Añade resultados de herramientas al historial SIN enviar nada. Sirve para cerrar llamadas que quedaron sin
+    /// respuesta (límite de rondas, respuesta cortada): los tres proveedores rechazan un historial con una llamada
+    /// a herramienta sin su resultado, y la conversación quedaría inservible.
+    func closeToolCalls(_ outputs: [ToolOutput]) async
 }
 
 public enum ProviderError: Error, LocalizedError, Equatable {
@@ -182,9 +206,11 @@ public enum ProviderError: Error, LocalizedError, Equatable {
     case decoding(String)
     case missingKey(ProviderID)
     case notStarted
+    case busy
 
     public var errorDescription: String? {
         switch self {
+        case .busy: return "El asistente todavía está respondiendo: espera a que termine."
         case .http(let status, let body):
             let hint = status == 401 || status == 403 ? " (revisa la clave en Ajustes)" : status == 429 ? " (límite de uso: espera y reintenta)" : ""
             return "El proveedor respondió \(status)\(hint): \(body.prefix(400))"
@@ -201,34 +227,64 @@ public enum ProviderError: Error, LocalizedError, Equatable {
 
 public protocol HTTPTransport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+    /// Esperas antes de cada reintento ante un error pasajero (vacío = sin reintentos).
+    var retryDelays: [TimeInterval] { get }
+}
+
+extension HTTPTransport {
+    public var retryDelays: [TimeInterval] { [2, 6] }
 }
 
 public struct URLSessionTransport: HTTPTransport {
     public init() {}
 
     public func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        var r = request
-        r.timeoutInterval = max(r.timeoutInterval, 600) // respuestas largas con imágenes y pensamiento
-        let (data, response) = try await URLSession.shared.data(for: r)
+        let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ProviderError.decoding("respuesta no HTTP") }
         return (data, http)
     }
 }
 
 enum HTTP {
+    /// Códigos que merece la pena reintentar: límite de ritmo, sobrecarga y fallos del servidor.
+    static let transientStatus: Set<Int> = [429, 500, 502, 503, 504, 529]
+
     static func postJSON(_ url: URL, headers: [String: String], body: JSONValue, transport: any HTTPTransport) async throws -> JSONValue {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.timeoutInterval = 600 // respuestas largas con imágenes y pensamiento
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
         request.httpBody = try body.data()
-        return try await decode(transport.send(request))
+        return try await decode(send(request, transport: transport))
     }
 
     static func getJSON(_ url: URL, headers: [String: String], transport: any HTTPTransport) async throws -> JSONValue {
         var request = URLRequest(url: url)
+        request.timeoutInterval = 30
         for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
-        return try await decode(transport.send(request))
+        return try await decode(send(request, transport: transport))
+    }
+
+    /// Envía con reintentos ante errores pasajeros. Reintentar es seguro: la petición lleva el historial entero y la
+    /// respuesta solo se añade a él cuando llega un 2xx, así que no rompe el "solo añadir".
+    private static func send(_ request: URLRequest, transport: any HTTPTransport) async throws -> (Data, HTTPURLResponse) {
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            let delays = transport.retryDelays
+            do {
+                let result = try await transport.send(request)
+                guard transientStatus.contains(result.1.statusCode), attempt < delays.count else { return result }
+                // El servidor puede decir cuánto esperar (acotado para no colgar la interfaz).
+                let asked = result.1.value(forHTTPHeaderField: "retry-after").flatMap(Double.init)
+                try await Task.sleep(for: .seconds(min(asked ?? delays[attempt], 30)))
+            } catch let error as URLError where [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost]
+                .contains(error.code) && attempt < delays.count {
+                try await Task.sleep(for: .seconds(delays[attempt]))
+            }
+            attempt += 1
+        }
     }
 
     private static func decode(_ result: (Data, HTTPURLResponse)) throws -> JSONValue {

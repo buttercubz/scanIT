@@ -111,11 +111,16 @@ public final class ReconRunner: @unchecked Sendable {
     private var session: PhotogrammetrySession?
     private let lock = NSLock()
 
-    public init(folder: SessionFolder, settings: ReconSettings, outputDirectory: URL? = nil, label: String = "default") {
+    /// Si no es `nil`, solo se usan estas fotos (la vista previa en vivo reconstruye un subconjunto).
+    public let shotIndices: Set<Int>?
+
+    public init(folder: SessionFolder, settings: ReconSettings, outputDirectory: URL? = nil, label: String = "default",
+                shotIndices: Set<Int>? = nil) {
         self.folder = folder
         self.settings = settings
         self.outputDirectory = outputDirectory ?? folder.exportsDirectory
         self.label = label
+        self.shotIndices = shotIndices
     }
 
     public var usdzURL: URL { outputDirectory.appending(path: "model.usdz") }
@@ -124,13 +129,18 @@ public final class ReconRunner: @unchecked Sendable {
     public var pointCloudURL: URL { outputDirectory.appending(path: "sparse_cloud.ply") }
     public var benchURL: URL { outputDirectory.appending(path: "bench.json") }
 
+    private var cancelRequested = false
+
+    /// Cancela la reconstrucción. Vale aunque aún no haya empezado: se recuerda y se aplica en cuanto exista la sesión.
     public func cancel() {
-        lock.withLock { session }?.cancel()
+        let current: PhotogrammetrySession? = lock.withLock {
+            cancelRequested = true
+            return session
+        }
+        current?.cancel()
     }
 
-    private func setSession(_ s: PhotogrammetrySession) {
-        lock.withLock { session = s }
-    }
+    private var wasCancelRequested: Bool { lock.withLock { cancelRequested } }
 
     public func run() -> AsyncThrowingStream<ReconEvent, any Error> {
         AsyncThrowingStream { continuation in
@@ -149,52 +159,119 @@ public final class ReconRunner: @unchecked Sendable {
         }
     }
 
+    // MARK: - Carpeta de trabajo de RealityKit
+
+    /// RealityKit trabaja en `$TMPDIR/com.apple.coreoc.Photogrammetry/<UUID>/` y no la borra nunca: cada reconstrucción
+    /// dejaba ahí de cientos de MB a varios GB (y con la vista previa en vivo, una carpeta por pasada).
+    static var workRoot: URL {
+        FileManager.default.temporaryDirectory.appending(path: "com.apple.coreoc.Photogrammetry", directoryHint: .isDirectory)
+    }
+
+    private static let workLock = NSLock()
+    nonisolated(unsafe) private static var activeRuns = 0
+    nonisolated(unsafe) private static var workBaseline: Set<String> = []
+
+    private static func workFolders() -> Set<String> {
+        Set((try? FileManager.default.contentsOfDirectory(atPath: workRoot.path)) ?? [])
+    }
+
+    private static func runStarted() {
+        workLock.withLock {
+            if activeRuns == 0 { workBaseline = workFolders() }
+            activeRuns += 1
+        }
+    }
+
+    /// Al terminar la última reconstrucción en marcha de este proceso se borran las carpetas creadas desde que empezó
+    /// la primera. (Otro proceso reconstruyendo a la vez podría perder la suya: es un caso que no se da en uso normal.)
+    private static func runEnded() {
+        workLock.withLock {
+            activeRuns -= 1
+            guard activeRuns == 0 else { return }
+            for name in workFolders().subtracting(workBaseline) {
+                try? FileManager.default.removeItem(at: workRoot.appending(path: name))
+            }
+        }
+    }
+
+    /// Borra carpetas de trabajo abandonadas (de ejecuciones que se cerraron a medias). Llamar al arrancar.
+    public static func sweepStaleWorkFolders(olderThan age: TimeInterval = 6 * 3600) {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(at: workRoot, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        for url in items {
+            guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  Date().timeIntervalSince(modified) > age else { continue }
+            try? fm.removeItem(at: url)
+        }
+    }
+
+    // MARK: - Ejecución
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func increment() { lock.withLock { value += 1 } }
+        var count: Int { lock.withLock { value } }
+    }
+
     private func execute(_ emit: @escaping @Sendable (ReconEvent) -> Void) async throws {
         guard PhotogrammetrySession.isSupported else {
             throw ReconError.unsupported
         }
         let manifest = try folder.readManifest()
-        let shots = manifest.activeShots
+        let shots = manifest.activeShots.filter { shotIndices?.contains($0.index) ?? true }
         guard shots.count >= 3 else { throw ReconError.notEnoughPhotos(shots.count) }
-        let fm = FileManager.default
-        // RealityKit no sobrescribe salidas existentes (`invalidOutput`): se borran las de la ejecución anterior.
-        // El checkpoint se conserva para reaprovechar la alineación.
-        for url in [usdzURL, posesURL, pointCloudURL, benchURL] { try? fm.removeItem(at: url) }
-        try? fm.removeItem(at: objDirectory)
-        try fm.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
-        try fm.createDirectory(at: objDirectory, withIntermediateDirectories: true)
-        if outputDirectory.standardizedFileURL == folder.exportsDirectory.standardizedFileURL,
-           manifest.markerScale != nil || manifest.depthScale != nil || manifest.calibration != nil
-           || manifest.knownDimensions.contains(where: { !$0.anchors.isEmpty }) {
-            // Las escalas guardadas se refieren al sistema de coordenadas de la malla anterior: ya no valen.
-            try folder.updateManifest {
-                $0.markerScale = nil
-                $0.depthScale = nil
-                $0.calibration = nil
-                // Las cotas conservan nombre, nominal y tolerancia, pero sus puntos eran de la malla anterior.
-                for i in $0.knownDimensions.indices { $0.knownDimensions[i].anchors = [] }
-            }
-            emit(.log("Escalas anteriores descartadas: la nueva malla tiene otro sistema de coordenadas (la hoja y el LiDAR se recalculan; el calibre hay que repetirlo)"))
+        guard settings.outputs.usdz || settings.outputs.obj || settings.outputs.pointCloud || settings.outputs.poses else {
+            throw ReconError.noOutputs
         }
-        try settings.save(to: outputDirectory.appending(path: "recon_settings.json"))
+        try Task.checkCancellation()
+        if wasCancelRequested { throw CancellationError() }
 
-        let checkpoint = settings.useCheckpoint ? outputDirectory.appending(path: "checkpoint", directoryHint: .isDirectory) : nil
-        if let checkpoint { try fm.createDirectory(at: checkpoint, withIntermediateDirectories: true) }
+        // Todo se escribe primero en una carpeta provisional. El modelo, las poses y las escalas anteriores solo se
+        // sustituyen si esta ejecución termina bien: cancelar o fallar no destruye nada.
+        let fm = FileManager.default
+        try fm.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
+        for stale in (try? fm.contentsOfDirectory(at: outputDirectory, includingPropertiesForKeys: nil,
+                                                  options: [])) ?? [] where stale.lastPathComponent.hasPrefix(".run-") {
+            try? fm.removeItem(at: stale) // restos de una ejecución que se cerró a medias
+        }
+        let staging = outputDirectory.appending(path: ".run-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        let stagedOBJ = staging.appending(path: "obj", directoryHint: .isDirectory)
+        try fm.createDirectory(at: stagedOBJ, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+        try settings.save(to: outputDirectory.appending(path: "recon_settings.json"))
 
         var options = SampleFactory.Options(settings: settings)
         options.useDepth = settings.useLiDARDepth && manifest.hasDepth
         let factory = try SampleFactory(folder: folder, options: options)
-        let samples = LazySampleSequence(factory: factory, shots: shots) { id, error in
+        factory.onAuxiliaryFailure = { id, reason in emit(.log("Foto #\(id): \(reason); se usa sin ese dato")) }
+        let loaded = Counter()
+        let samples = LazySampleSequence(factory: factory, shots: shots, onLoaded: { _ in loaded.increment() }) { id, error in
             emit(.sampleLoadFailed(id: id, reason: error.localizedDescription))
+        }
+
+        // El Mac no entra en reposo a mitad de una reconstrucción de una hora.
+        let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
+                                                             reason: "Reconstrucción de scanIT")
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+        Self.runStarted()
+        defer {
+            lock.withLock { session = nil }
+            Self.runEnded()
         }
 
         let session: PhotogrammetrySession
         do {
-            session = try PhotogrammetrySession(input: samples, configuration: settings.configuration(checkpointDirectory: checkpoint))
+            // Con una secuencia de muestras como entrada RealityKit no usa `checkpointDirectory` (comprobado): no se pasa.
+            session = try PhotogrammetrySession(input: samples, configuration: settings.configuration(checkpointDirectory: nil))
         } catch let e as PhotogrammetrySession.Error {
             throw ReconError.photogrammetry(Self.describe(e))
         }
-        setSession(session)
+        let cancelledEarly: Bool = lock.withLock {
+            self.session = session
+            return cancelRequested
+        }
+        if cancelledEarly { throw CancellationError() }
 
         let probe = MemoryProbe()
         probe.start()
@@ -204,15 +281,34 @@ public final class ReconRunner: @unchecked Sendable {
         log.write("started", ["samples": shots.count, "settings": settings.summary])
 
         var requests: [PhotogrammetrySession.Request] = []
-        if settings.outputs.usdz { requests.append(.modelFile(url: usdzURL, detail: settings.requestDetail)) }
-        if settings.outputs.obj { requests.append(.modelFile(url: objDirectory, detail: settings.requestDetail)) }
+        var modelKeys: [String] = []
+        if settings.outputs.usdz {
+            let r = PhotogrammetrySession.Request.modelFile(url: staging.appending(path: "model.usdz"), detail: settings.requestDetail)
+            requests.append(r)
+            modelKeys.append(Self.key(r))
+        }
+        if settings.outputs.obj {
+            let r = PhotogrammetrySession.Request.modelFile(url: stagedOBJ, detail: settings.requestDetail)
+            requests.append(r)
+            modelKeys.append(Self.key(r))
+        }
         if settings.outputs.pointCloud { requests.append(.pointCloud) }
         if settings.outputs.poses { requests.append(.poses) }
-        guard !requests.isEmpty else { throw ReconError.noOutputs }
 
         var invalid = 0, skipped = 0, downsampled = false, stitching = false, cancelled = false
         var errors: [String] = []
         var fractions: [String: Double] = [:]
+        var staged: [String] = [] // nombres de salida ya escritos en la carpeta provisional
+        /// El primer modelo hace casi todo el trabajo (alineación y malla); los demás reutilizan lo ya calculado.
+        /// Con la media simple de todas las peticiones la barra marcaba un 13 % a dos tercios del tiempo real.
+        func overall() -> Double {
+            guard let first = modelKeys.first else {
+                return fractions.values.reduce(0, +) / Double(max(1, requests.count))
+            }
+            let rest = modelKeys.dropFirst().map { fractions[$0] ?? 0 }
+            let tail = rest.isEmpty ? (fractions[first] ?? 0) : rest.reduce(0, +) / Double(rest.count)
+            return 0.85 * (fractions[first] ?? 0) + 0.15 * tail
+        }
 
         do {
             try session.process(requests: requests)
@@ -223,9 +319,9 @@ public final class ReconRunner: @unchecked Sendable {
             switch output {
             case .requestProgress(let request, let fraction):
                 fractions[Self.key(request)] = fraction
-                emit(.progress(fraction: fractions.values.reduce(0, +) / Double(requests.count), stage: nil, remaining: nil))
+                emit(.progress(fraction: overall(), stage: nil, remaining: nil))
             case .requestProgressInfo(let request, let info):
-                emit(.progress(fraction: (fractions.values.reduce(0, +)) / Double(requests.count),
+                emit(.progress(fraction: overall(),
                                stage: info.processingStage.map(Self.stageName) ?? Self.key(request),
                                remaining: info.estimatedRemainingTime))
             case .invalidSample(let id, let reason):
@@ -247,15 +343,17 @@ public final class ReconRunner: @unchecked Sendable {
             case .requestComplete(let request, let result):
                 fractions[Self.key(request)] = 1
                 do {
-                    let urls = try write(result)
-                    urls.forEach { emit(.outputWritten($0)) }
-                    log.write("requestComplete", ["request": Self.key(request), "files": urls.map(\.lastPathComponent)])
+                    let names = try write(result, into: staging)
+                    staged += names
+                    log.write("requestComplete", ["request": Self.key(request), "files": names])
                 } catch {
                     errors.append(error.localizedDescription)
                     emit(.requestFailed(error.localizedDescription))
                 }
             case .requestError(let request, let error):
-                let msg = "\(Self.key(request)): \(error.localizedDescription)"
+                // Tras una cancelación RealityKit informa un error por petición: no son fallos.
+                if wasCancelRequested || Task.isCancelled { break }
+                let msg = "\(Self.key(request)): \(Self.describe(error))"
                 errors.append(msg)
                 emit(.requestFailed(msg))
                 log.write("requestError", ["message": msg])
@@ -272,8 +370,14 @@ public final class ReconRunner: @unchecked Sendable {
             if case .processingComplete = output { break }
             if case .processingCancelled = output { break }
         }
+        // Si la tarea que consume los eventos se canceló, el bucle anterior termina sin avisar: hay que parar a RealityKit.
+        if !cancelled, Task.isCancelled || wasCancelRequested {
+            session.cancel()
+            cancelled = true
+        }
 
-        let record = BenchRecord(
+        let hasModel = fm.fileExists(atPath: staging.appending(path: "model.usdz").path) || ReconOutputs.objURL(in: staging) != nil
+        var record = BenchRecord(
             label: label,
             sessionName: manifest.name,
             settingsSummary: settings.summary,
@@ -287,35 +391,84 @@ public final class ReconRunner: @unchecked Sendable {
             skippedSamples: skipped,
             automaticDownsampling: downsampled,
             stitchingIncomplete: stitching,
-            outputBytes: Self.directorySize(outputDirectory),
+            outputBytes: Self.directorySize(staging),
             cancelled: cancelled,
             errors: errors
         )
+        log.write("finished", ["wallSeconds": record.wallSeconds, "peakMemoryGB": Double(record.peakMemoryBytes) / 1e9,
+                               "cancelled": cancelled, "errors": errors.count])
+        if cancelled {
+            emit(.finished(record))
+            return
+        }
+        if !modelKeys.isEmpty, !hasModel {
+            let reason = loaded.count < 3
+                ? "solo se pudieron leer \(loaded.count) de \(shots.count) fotos"
+                : (errors.first ?? "RealityKit no produjo ningún modelo")
+            throw ReconError.photogrammetry("No se pudo reconstruir: \(reason). Se conserva lo que había antes.")
+        }
+
+        // Éxito: se sustituyen las salidas anteriores por las nuevas, todas a la vez.
+        let isMainOutput = outputDirectory.standardizedFileURL == folder.exportsDirectory.standardizedFileURL
+        var stale = ["model.usdz", "obj", "poses.json", "sparse_cloud.ply"]
+        if isMainOutput {
+            // El diagnóstico, el informe del asistente y el STL describen la malla anterior.
+            stale += ["diagnostics.json", "diagnostics", "assistant_report.json", "part_scaled_mm.stl"]
+        }
+        for name in stale { try? fm.removeItem(at: outputDirectory.appending(path: name)) }
+        for name in Set(staged).sorted() {
+            try fm.moveItem(at: staging.appending(path: name), to: outputDirectory.appending(path: name))
+            emit(.outputWritten(outputDirectory.appending(path: name)))
+        }
+        if isMainOutput,
+           manifest.markerScale != nil || manifest.depthScale != nil || manifest.calibration != nil
+           || manifest.knownDimensions.contains(where: { !$0.anchors.isEmpty }) {
+            // Las escalas guardadas se refieren al sistema de coordenadas de la malla anterior: ya no valen.
+            try folder.updateManifest {
+                $0.markerScale = nil
+                $0.depthScale = nil
+                $0.calibration = nil
+                // Las cotas conservan nombre, nominal y tolerancia, pero sus puntos eran de la malla anterior.
+                for i in $0.knownDimensions.indices { $0.knownDimensions[i].anchors = [] }
+            }
+            emit(.log("Escalas anteriores descartadas: la nueva malla tiene otro sistema de coordenadas (la hoja y el LiDAR se recalculan; el calibre hay que repetirlo)"))
+        }
+        record.outputBytes = Self.directorySize(outputDirectory)
         try ScanJSON.encoder().encode(record).write(to: benchURL, options: .atomic)
-        log.write("finished", ["wallSeconds": record.wallSeconds, "peakMemoryGB": Double(record.peakMemoryBytes) / 1e9])
         emit(.finished(record))
     }
 
-    private func write(_ result: PhotogrammetrySession.Result) throws -> [URL] {
+    /// Escribe una salida en la carpeta provisional y devuelve su nombre (relativo a la carpeta de salidas).
+    private func write(_ result: PhotogrammetrySession.Result, into staging: URL) throws -> [String] {
         switch result {
         case .modelFile(let url):
-            return [url]
+            return [url.lastPathComponent]
         case .pointCloud(let cloud):
-            try PLYWriter.write(points: cloud.points.map { ($0.position, $0.color) }, to: pointCloudURL)
-            return [pointCloudURL]
+            try PLYWriter.write(points: cloud.points.map { ($0.position, $0.color) }, to: staging.appending(path: "sparse_cloud.ply"))
+            return ["sparse_cloud.ply"]
         case .poses(let poses):
             let urls = poses.urlsBySample
             let entries = poses.posesBySample.map { id, pose in
                 PoseFile.Entry(id: id, pose: CameraPose(translation: pose.translation, rotation: pose.rotation),
                                imageFile: urls[id]?.lastPathComponent)
             }
-            try ScanJSON.encoder().encode(PoseFile(entries: entries)).write(to: posesURL, options: .atomic)
-            return [posesURL]
+            try ScanJSON.encoder().encode(PoseFile(entries: entries)).write(to: staging.appending(path: "poses.json"), options: .atomic)
+            return ["poses.json"]
         case .bounds, .modelEntity:
             return []
         @unknown default:
             return []
         }
+    }
+
+    /// Los errores de una petición llegan como un tipo interno de RealityKit cuya descripción localizada no dice nada
+    /// ("The operation couldn't be completed… error 6"): se muestra el caso y una pista.
+    static func describe(_ error: any Error) -> String {
+        if let e = error as? PhotogrammetrySession.Error { return describe(e) }
+        let name = String(describing: error)
+        let hint = name.contains("processError")
+            ? " (RealityKit no pudo reconstruir: suele ser por pocas fotos válidas o por falta de solapamiento entre ellas)" : ""
+        return name + hint
     }
 
     static func describe(_ e: PhotogrammetrySession.Error) -> String {

@@ -36,24 +36,35 @@ struct TransferTests {
         #expect(throws: ScanCoreError.self) { try decoder.append(bad) }
     }
 
-    @Test func receiverRejectsWrongPairingCodeAndTraversal() throws {
+    @Test func receiverRejectsOldPeersAndTraversal() throws {
         let root = try TestSupport.temporaryDirectory()
-        let r = TransferReceiver(sessionsRoot: root, pairingCode: "123456", serverName: "Mac")
-        let hello = TransferHello(sessionID: UUID(), sessionName: "s", deviceName: "iPhone", pairingCode: "000000", fileCount: 1, totalBytes: 1)
-        #expect(try r.handle(.hello(hello), payload: Data()) == [.welcome(accepted: false, reason: "Código de emparejamiento incorrecto", serverName: "Mac")])
-        var ok = hello
-        ok.pairingCode = "123456"
-        #expect(try r.handle(.hello(ok), payload: Data()) == [.welcome(accepted: true, reason: nil, serverName: "Mac")])
+        let r = TransferReceiver(sessionsRoot: root, serverName: "Mac")
+        // Un iPhone v2 no llegaría a saludar (sin TLS falla el handshake), pero si lo hiciera se le pide actualizar.
+        var hello = TransferHello(protocolVersion: 2, sessionID: UUID(), sessionName: "s", deviceName: "iPhone",
+                                  fileCount: 1, totalBytes: 1)
+        guard case .welcome(false, let reason?, _)? = try r.handle(.hello(hello), payload: Data()).first else {
+            Issue.record("se esperaba un rechazo"); return
+        }
+        #expect(reason.contains("actualiza scanIT en el iPhone"))
+        hello.protocolVersion = TransferProtocol.version
+        #expect(try r.handle(.hello(hello), payload: Data()) == [.welcome(accepted: true, reason: nil, serverName: "Mac")])
         #expect(throws: ScanCoreError.self) { try r.handle(.offer(path: "../../evil", size: 1, sha256: "x"), payload: Data()) }
+    }
+
+    @Test func pairingKeyDependsOnlyOnTheCode() {
+        func bytes(_ code: String) -> Data { PairingTLS.key(for: code).withUnsafeBytes { Data($0) } }
+        #expect(bytes("123456").count == 32)
+        #expect(bytes("123456") == bytes("123456"))
+        #expect(bytes("123456") != bytes("123457"))
     }
 
     @Test func receiverStoresResumesAndVerifies() throws {
         let src = try TestSupport.temporaryDirectory()
         let (folder, manifest) = try TestSupport.makeSession(at: src, count: 2, bytesPerFrame: 3000)
         let root = try TestSupport.temporaryDirectory()
-        let r = TransferReceiver(sessionsRoot: root, pairingCode: nil, serverName: "Mac")
+        let r = TransferReceiver(sessionsRoot: root, serverName: "Mac")
         _ = try r.handle(.hello(TransferHello(sessionID: manifest.sessionID, sessionName: "s", deviceName: "i",
-                                              pairingCode: "", fileCount: 3, totalBytes: 0)), payload: Data())
+                                              fileCount: 3, totalBytes: 0)), payload: Data())
         let shot = manifest.shots[0]
         let bytes = try Data(contentsOf: try folder.resolve(shot.frameFile))
 
@@ -63,7 +74,7 @@ struct TransferTests {
         _ = try r.handle(.chunk(path: shot.frameFile, offset: 0), payload: bytes.prefix(1000))
 
         // Reconexión: un receptor nuevo reanuda desde 1000.
-        let r2 = TransferReceiver(sessionsRoot: root, pairingCode: nil, serverName: "Mac")
+        let r2 = TransferReceiver(sessionsRoot: root, serverName: "Mac")
         _ = try r2.handle(.hello(r.hello!), payload: Data())
         #expect(try r2.handle(.offer(path: shot.frameFile, size: shot.byteCount, sha256: shot.sha256), payload: Data())
                 == [.offerReply(path: shot.frameFile, resumeFrom: 1000)])
@@ -121,10 +132,103 @@ struct TransferTests {
         try await TransferClient.send(folder: folder, to: .hostPort(host: "127.0.0.1", port: .init(rawValue: port)!),
                                       pairingCode: "424242", deviceName: "test") { _ in }
 
-        await #expect(throws: TransferClientError.self) {
+        // Con otro código el handshake TLS falla y el iPhone lo explica tal cual (no como un fallo de red).
+        let error = await #expect(throws: TransferClientError.self) {
             try await TransferClient.send(folder: folder, to: .hostPort(host: "127.0.0.1", port: .init(rawValue: port)!),
                                           pairingCode: "999999", deviceName: "intruso") { _ in }
         }
+        guard case .wrongPairingCode? = error else { Issue.record("se esperaba código incorrecto: \(String(describing: error))"); return }
+        #expect(error?.localizedDescription.hasPrefix("Código de emparejamiento incorrecto") == true)
+    }
+
+    /// Lo que vería alguien en la misma Wi‑Fi: ni el nombre de la sesión, ni las rutas, ni el contenido de las fotos.
+    @Test(.timeLimit(.minutes(1)))
+    func nothingTravelsInClearText() async throws {
+        let src = try TestSupport.temporaryDirectory()
+        let (folder, manifest) = try TestSupport.makeSession(at: src, count: 3, bytesPerFrame: 400_000)
+        try folder.updateManifest { $0.name = "Pieza secreta 7Q" }
+        let root = try TestSupport.temporaryDirectory()
+        let server = TransferServer(sessionsRoot: root, serviceName: "scanIT tests", pairingCode: "424242")
+        let port: UInt16 = try await withCheckedThrowingContinuation { cont in
+            let once = OnceBox(cont)
+            do {
+                try server.start(advertise: false) { event in
+                    if case .listening(let p?) = event { once.resume(.success(p)) }
+                }
+            } catch { once.resume(.failure(error)) }
+        }
+        defer { server.stop() }
+        let tap = TapRelay(target: .hostPort(host: "127.0.0.1", port: .init(rawValue: port)!))
+        let relayed = try await tap.start()
+        defer { tap.stop() }
+
+        try await TransferClient.send(folder: folder, to: relayed, pairingCode: "424242", deviceName: "iPhone de Ana") { _ in }
+        let received = SessionFolder(root: root.appending(path: manifest.sessionID.uuidString))
+        #expect(try received.readManifest().name == "Pieza secreta 7Q")
+
+        let wire = tap.captured
+        #expect(wire.count > 3 * 400_000) // todo pasó por el relé
+        for secret in ["Pieza secreta", "iPhone de Ana", manifest.shots[0].frameFile, manifest.shots[0].sha256, "424242", "offer"] {
+            #expect(wire.range(of: Data(secret.utf8)) == nil, "«\(secret)» viaja sin cifrar")
+        }
+        let photo = try Data(contentsOf: try folder.resolve(manifest.shots[1].frameFile))
+        #expect(wire.range(of: photo.subdata(in: 1000..<1064)) == nil, "los bytes de una foto viajan sin cifrar")
+    }
+}
+
+/// Relé TCP que copia todo lo que pasa entre los dos extremos.
+private final class TapRelay: @unchecked Sendable {
+    private let target: NWEndpoint
+    private let queue = DispatchQueue(label: "scanit.tests.tap")
+    private let lock = NSLock()
+    private var listener: NWListener?
+    private var bytes = Data()
+    private var connections: [NWConnection] = []
+
+    init(target: NWEndpoint) { self.target = target }
+
+    var captured: Data { lock.withLock { bytes } }
+
+    func start() async throws -> NWEndpoint {
+        let listener = try NWListener(using: .tcp, on: .any)
+        self.listener = listener
+        let port: UInt16 = try await withCheckedThrowingContinuation { cont in
+            let once = OnceBox(cont)
+            listener.stateUpdateHandler = { [weak listener] state in
+                if case .ready = state, let p = listener?.port?.rawValue { once.resume(.success(p)) }
+                if case .failed(let e) = state { once.resume(.failure(e)) }
+            }
+            listener.newConnectionHandler = { [self] inbound in
+                let outbound = NWConnection(to: target, using: .tcp)
+                lock.withLock { connections += [inbound, outbound] }
+                inbound.start(queue: queue)
+                outbound.start(queue: queue)
+                pump(from: inbound, to: outbound)
+                pump(from: outbound, to: inbound)
+            }
+            listener.start(queue: queue)
+        }
+        return .hostPort(host: "127.0.0.1", port: .init(rawValue: port)!)
+    }
+
+    private func pump(from a: NWConnection, to b: NWConnection) {
+        a.receive(minimumIncompleteLength: 1, maximumLength: 1 << 16) { [self] data, _, complete, error in
+            if let data, !data.isEmpty {
+                lock.withLock { bytes.append(data) }
+                b.send(content: data, completion: .contentProcessed { _ in })
+            }
+            if complete || error != nil {
+                a.cancel()
+                b.cancel()
+                return
+            }
+            pump(from: a, to: b)
+        }
+    }
+
+    func stop() {
+        listener?.cancel()
+        lock.withLock { connections }.forEach { $0.cancel() }
     }
 }
 

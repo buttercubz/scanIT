@@ -99,18 +99,9 @@ public enum CoverageAnalyzer {
         let rays = RayMesh(mesh: partMesh)
         let cosMax = cos(options.maxViewAngleDegrees * .pi / 180), cosGood = cos(options.goodViewAngleDegrees * .pi / 180)
 
-        // Muestra determinista de triángulos (uno de cada k) para acotar el número de rayos.
-        let step = max(1, n / options.maxSamples)
-        let samples = Array(stride(from: 0, to: n, by: step))
-        var sampleViews = [UInt8](repeating: 0, count: samples.count)
-        var sampleGood = [UInt8](repeating: 0, count: samples.count)
-        let results = UnsafeMutableBufferPointer<(UInt8, UInt8)>.allocate(capacity: samples.count)
-        _ = results.initialize(from: repeatElement((0, 0), count: samples.count))
-        defer { results.deallocate() }
-        nonisolated(unsafe) let out = results
+        /// Cámaras que ven el triángulo `t` de frente, dentro del encuadre y sin nada delante (total, con buen ángulo).
         let frozenCentroids = centroids, frozenNormals = normals // copias inmutables para el bucle concurrente
-        DispatchQueue.concurrentPerform(iterations: samples.count) { k in
-            let t = samples[k]
+        @Sendable func evaluate(_ t: Int) -> (UInt8, UInt8) {
             let c = frozenCentroids[t], nrm = frozenNormals[t]
             var views = 0, good = 0
             for cam in cameras {
@@ -126,27 +117,64 @@ public enum CoverageAnalyzer {
                 views += 1
                 if cosAngle >= cosGood { good += 1 }
             }
-            out[k] = (UInt8(min(views, 255)), UInt8(min(good, 255)))
+            return (UInt8(min(views, 255)), UInt8(min(good, 255)))
         }
-        for k in samples.indices { (sampleViews[k], sampleGood[k]) = results[k] }
 
-        // Cada triángulo hereda el valor de la muestra más cercana (rejilla espacial).
-        let cell = max(sqrt(totalArea / Double(samples.count)) * 2, 1e-6)
-        func key(_ x: SIMD3<Double>) -> SIMD3<Int64> { SIMD3<Int64>((x / cell).rounded(.down)) }
-        var grid: [SIMD3<Int64>: [Int]] = [:]
-        for (k, t) in samples.enumerated() { grid[key(centroids[t]), default: []].append(k) }
+        // Muestra determinista repartida por ÁREA (no por número de triángulos): una cara con triángulos grandes
+        // recibe tantas muestras como otra igual de extensa con triángulos pequeños.
+        var samples: [Int] = []
+        let areaStep = totalArea / Double(max(1, options.maxSamples))
+        var accumulated = 0.0, nextMark = areaStep / 2
+        for t in 0..<n where areas[t] > 0 {
+            accumulated += areas[t]
+            if accumulated >= nextMark {
+                samples.append(t)
+                nextMark += areaStep * max(1, ((accumulated - nextMark) / areaStep).rounded(.down) + 1)
+            }
+        }
+        if samples.isEmpty, let first = (0..<n).first(where: { areas[$0] > 0 }) { samples = [first] }
+        let results = UnsafeMutableBufferPointer<(UInt8, UInt8)>.allocate(capacity: samples.count)
+        _ = results.initialize(from: repeatElement((0, 0), count: samples.count))
+        defer { results.deallocate() }
+        nonisolated(unsafe) let out = results
+        let frozenSamples = samples
+        DispatchQueue.concurrentPerform(iterations: samples.count) { k in out[k] = evaluate(frozenSamples[k]) }
+
+        // Cada triángulo hereda el valor de la muestra más cercana SOBRE LA SUPERFICIE (búsqueda en anchura por
+        // triángulos vecinos). Por distancia en el espacio, la cara de arriba de una pared fina heredaba el valor
+        // de la de abajo: zonas nunca fotografiadas salían como vistas y al revés.
+        let welded = MeshAnalyzer.welded(partMesh, tolerance: max(sqrt(totalArea) * 1e-5, 1e-9))
+        let adjacency = FeatureExtractor.triangleAdjacency(welded)
         var triangleViews = [UInt8](repeating: 0, count: n)
         var triangleGood = [UInt8](repeating: 0, count: n)
-        for t in 0..<n {
-            let kc = key(centroids[t])
-            var best = -1, bestD = Double.infinity
-            for dx in -1...1 { for dy in -1...1 { for dz in -1...1 {
-                for k in grid[kc &+ SIMD3(Int64(dx), Int64(dy), Int64(dz))] ?? [] {
-                    let d = simd_distance_squared(centroids[samples[k]], centroids[t])
-                    if d < bestD { bestD = d; best = k }
+        var assigned = [Bool](repeating: false, count: n)
+        var queue: [Int] = []
+        queue.reserveCapacity(n)
+        for (k, t) in samples.enumerated() where !assigned[t] {
+            assigned[t] = true
+            (triangleViews[t], triangleGood[t]) = results[k]
+            queue.append(t)
+        }
+        var head = 0
+        func flood() {
+            while head < queue.count {
+                let t = queue[head]
+                head += 1
+                for u in adjacency[t] where !assigned[u] {
+                    assigned[u] = true
+                    triangleViews[u] = triangleViews[t]
+                    triangleGood[u] = triangleGood[t]
+                    queue.append(u)
                 }
-            } } }
-            if best >= 0 { triangleViews[t] = sampleViews[best]; triangleGood[t] = sampleGood[best] }
+            }
+        }
+        flood()
+        // Trozos sueltos sin ninguna muestra (flotantes): se mide uno de sus triángulos, nunca se asume "sin ver".
+        for t in 0..<n where !assigned[t] && areas[t] > 0 {
+            assigned[t] = true
+            (triangleViews[t], triangleGood[t]) = evaluate(t)
+            queue.append(t)
+            flood()
         }
 
         var wellSeen = 0.0, weak = 0.0, unseen = 0.0
@@ -157,8 +185,6 @@ public enum CoverageAnalyzer {
         }
 
         // Zonas débiles: componentes conexas de triángulos con 0–1 vistas.
-        let welded = MeshAnalyzer.welded(partMesh, tolerance: max(sqrt(totalArea) * 1e-5, 1e-9))
-        let adjacency = FeatureExtractor.triangleAdjacency(welded)
         var visited = [Bool](repeating: false, count: n)
         var regions: [CoverageReport.Region] = []
         let minArea = max(options.minRegionAreaMM2, options.minRegionRelativeArea * totalArea)

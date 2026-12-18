@@ -15,7 +15,8 @@ import MetalPerformanceShaders
 /// Las puntuaciones solo son comparables entre fotos analizadas al mismo `analysisLongSide`.
 public final class SharpnessScorer: @unchecked Sendable {
     /// Súbelo si cambia el algoritmo: invalida los `meta/NNNN.json` en caché.
-    public static let version = 1
+    /// v2: el laplaciano ya no cuenta el borde de la imagen como un escalón (ver `init`).
+    public static let version = 2
 
     public let device: any MTLDevice
     public let analysisLongSide: Int
@@ -40,6 +41,9 @@ public final class SharpnessScorer: @unchecked Sendable {
         self.analysisLongSide = analysisLongSide
         self.lanczos = MPSImageLanczosScale(device: device)
         self.laplacian = MPSImageLaplacian(device: device)
+        // Por defecto MPS toma ceros fuera de la imagen: cada píxel del borde "ve" un escalón proporcional a su brillo
+        // y esa respuesta tapaba la nitidez real (un fondo claro uniforme puntuaba como una foto nítida).
+        self.laplacian.edgeMode = .clamp
         self.statistics = MPSImageStatisticsMeanAndVariance(device: device)
         var info = MPSImageHistogramInfo(
             numberOfHistogramEntries: histogramBins,
@@ -79,12 +83,29 @@ public final class SharpnessScorer: @unchecked Sendable {
     }
 
     public func score(cgImage: CGImage) throws -> FrameQuality {
-        let texture = try textureLoader.newTexture(cgImage: cgImage, options: [
-            .SRGB: false,
-            .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
-            .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue),
-        ])
-        return try score(texture: texture)
+        // El cargador de texturas deja objetos autoliberados: sin este pool un lote de fotos crece ~25 MB por foto.
+        try autoreleasepool {
+            let texture = try textureLoader.newTexture(cgImage: try Self.rgbImage(cgImage), options: [
+                .SRGB: false,
+                .textureUsage: NSNumber(value: MTLTextureUsage.shaderRead.rawValue),
+                .textureStorageMode: NSNumber(value: MTLStorageMode.private.rawValue),
+            ])
+            return try score(texture: texture)
+        }
+    }
+
+    /// Una imagen que no es RGB (escala de grises, indexada, CMYK) da una textura de un canal y MPS aborta el proceso
+    /// al reescalarla: se redibuja en RGB de 8 bits.
+    static func rgbImage(_ image: CGImage) throws -> CGImage {
+        if image.colorSpace?.model == .rgb { return image }
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            throw ScanCoreError.imageDecodingFailed("no se pudo convertir a RGB")
+        }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard let converted = context.makeImage() else { throw ScanCoreError.imageDecodingFailed("no se pudo convertir a RGB") }
+        return converted
     }
 
     /// Para la puntuación en vivo en iOS: `AVCapturePhoto.previewPixelBuffer` (BGRA) sin copia.

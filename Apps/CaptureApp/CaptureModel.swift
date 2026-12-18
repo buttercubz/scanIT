@@ -1,26 +1,21 @@
 import CoreMotion
 import Foundation
+import ImageIO
 import Network
 import Observation
 import ScanCore
 import UIKit
+import UniformTypeIdentifiers
 
-/// Gravedad y guiñada del dispositivo, muestreadas en el instante del disparo.
+/// Gravedad, rumbo y quietud del dispositivo, muestreados en el instante del disparo.
 final class MotionSampler: @unchecked Sendable {
-    struct Snapshot: Sendable {
-        var gravity: Vector3
-        var yawDegrees: Double
-        /// Elevación de la cámara trasera sobre el horizonte (negativo = picado).
-        var elevationDegrees: Double
-    }
-
     private let manager = CMMotionManager()
     private let queue = OperationQueue()
     private let lock = NSLock()
     private var latest: CMDeviceMotion?
 
     func start() {
-        guard manager.isDeviceMotionAvailable else { return }
+        guard manager.isDeviceMotionAvailable, !manager.isDeviceMotionActive else { return }
         manager.deviceMotionUpdateInterval = 1.0 / 60
         manager.startDeviceMotionUpdates(using: .xArbitraryZVertical, to: queue) { [weak self] motion, _ in
             guard let self, let motion else { return }
@@ -30,14 +25,80 @@ final class MotionSampler: @unchecked Sendable {
 
     func stop() { manager.stopDeviceMotionUpdates() }
 
-    func snapshot() -> Snapshot? {
+    func snapshot() -> MotionSnapshot? {
         guard let m = lock.withLock({ latest }) else { return nil }
-        let g = m.gravity
-        let n = max(1e-9, sqrt(g.x * g.x + g.y * g.y + g.z * g.z))
-        var yaw = m.attitude.yaw * 180 / .pi
-        if yaw < 0 { yaw += 360 }
-        return Snapshot(gravity: Vector3(x: g.x, y: g.y, z: g.z), yawDegrees: yaw,
-                        elevationDegrees: asin(max(-1, min(1, g.z / n))) * 180 / .pi)
+        let r = m.attitude.rotationMatrix
+        let g = SIMD3(m.gravity.x, m.gravity.y, m.gravity.z)
+        // El rumbo no sale de `attitude.yaw`: con el teléfono en vertical ese ángulo no está definido.
+        guard let h = DeviceHeading.compute(rows: (SIMD3(r.m11, r.m12, r.m13), SIMD3(r.m21, r.m22, r.m23), SIMD3(r.m31, r.m32, r.m33)),
+                                            gravity: g) else { return nil }
+        let w = m.rotationRate, a = m.userAcceleration
+        return MotionSnapshot(gravity: Vector3(x: g.x, y: g.y, z: g.z), headingDegrees: h.headingDegrees,
+                              elevationDegrees: h.elevationDegrees,
+                              rotationRate: (w.x * w.x + w.y * w.y + w.z * w.z).squareRoot(),
+                              acceleration: (a.x * a.x + a.y * a.y + a.z * a.z).squareRoot())
+    }
+}
+
+/// Máscaras de Vision de una en una: dos fotos de 48 MP decodificándose a la vez bastan para que iOS
+/// cierre la app por memoria en un iPhone de 6 GB.
+final class MaskWorker: Sendable {
+    struct Job: Sendable {
+        var sessionID: UUID
+        var folder: SessionFolder
+        var index: Int
+        var frameSHA: String
+        var frameURL: URL
+        var maskPath: String
+    }
+
+    private let continuation: AsyncStream<Job>.Continuation
+
+    init(onDone: @escaping @Sendable (Job, Result<String?, any Error>) async -> Void) {
+        let (stream, continuation) = AsyncStream<Job>.makeStream()
+        self.continuation = continuation
+        Task.detached(priority: .utility) {
+            for await job in stream {
+                do {
+                    guard let mask = try await ForegroundMasker.mask(forImageAt: job.frameURL) else {
+                        await onDone(job, .success(nil))
+                        continue
+                    }
+                    let url = try job.folder.resolve(job.maskPath)
+                    try ForegroundMasker.writeMask(mask, to: url)
+                    await onDone(job, .success(try FileHasher.sha256Hex(of: url)))
+                } catch {
+                    await onDone(job, .failure(error))
+                }
+            }
+        }
+    }
+
+    func enqueue(_ job: Job) { continuation.yield(job) }
+}
+
+/// Lleva los fotogramas de la vista previa al enlace en vivo, fuera del hilo principal.
+final class PreviewRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    private var link: LiveLink?
+    private var encoding = false
+
+    func setLink(_ link: LiveLink?) { lock.withLock { self.link = link } }
+
+    func submit(_ image: CGImage) {
+        let link: LiveLink? = lock.withLock {
+            guard let link = self.link, !encoding else { return nil }
+            encoding = true
+            return link
+        }
+        guard let link else { return }
+        defer { lock.withLock { encoding = false } }
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.5] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { return }
+        let jpeg = data as Data, width = image.width, height = image.height
+        Task { await link.sendPreview(jpeg: jpeg, width: width, height: height) }
     }
 }
 
@@ -46,73 +107,151 @@ final class MotionSampler: @unchecked Sendable {
 @Observable
 final class CaptureModel {
     // MARK: Cámara
-    let camera = CameraController()
+    let camera: any CameraSource
     let motion = MotionSampler()
     private let scorer = try? SharpnessScorer(analysisLongSide: 1024)
-    var cameraConfig: CameraController.Configuration?
+    var cameraConfig: CameraConfiguration?
     var cameraError: String?
-    var hasLiDAR = CameraController.hasLiDAR
-    var useLiDAR = CameraController.hasLiDAR
+    let hasLiDAR: Bool
+    var useLiDAR: Bool
     var captureMode: CaptureMode = .heif48
     var generateMasks = true
     var isLocked = false
     var isCapturing = false
+    /// Vista previa cuando no hay capa de AVFoundation (cámara simulada).
+    var simulatedPreview: CGImage?
 
     // MARK: Sesión en curso
     var folder: SessionFolder?
-    var manifest: SessionManifest?
-    var ring: CaptureRing = .low
+    private(set) var manifest: SessionManifest?
+    var ring: CaptureRing = .low {
+        didSet { camera.setRing(ring) }
+    }
     var message: String?
     var messageIsWarning = false
     /// Cada cuántas tomas se hace una con profundidad en modo alternado.
     var alternatingEvery = 3
+    var live: MotionSnapshot?
+    /// Dispara solo cuando el teléfono está quieto en una dirección sin foto.
+    var autoShutterEnabled = false
+    /// Progreso (0…1) de la espera del disparo automático.
+    var autoShutterProgress = 0.0
+    private var autoShutter = AutoShutter()
     private var sharpnessHistory: [Double] = []
+    private var blurryInARow = 0
     private var yawReference: Double?
-    var live: MotionSampler.Snapshot?
+    private var lastIssuedIndex = 0
+    private var coverage: [CaptureRing: Set<Int>] = [:]
+    private var ringCounts: [CaptureRing: Int] = [:]
+    private var started = false
+    private var maskWorker: MaskWorker?
+    private var maskFailuresInARow = 0
 
     static let sectorsPerRing = 24
     static let ringTargets: [CaptureRing: Int] = [.low: 40, .mid: 48, .high: 32, .flipped: 40]
     static let sessionTarget = 150...200
+    /// Espacio libre mínimo para seguir disparando (una foto de 48 MP con profundidad y máscara ronda los 15 MB).
+    static let minimumFreeBytes: Int64 = 200 * 1024 * 1024
 
-    // MARK: Envío
+    // MARK: Mac (enlace en vivo y envío)
+    enum LinkStatus: Equatable {
+        case off
+        case searching
+        case connecting(String)
+        case connected(String)
+        case failed(String)
+    }
+
     var browserResults: [NWBrowser.Result] = []
     var pairingCode = UserDefaults.standard.string(forKey: "pairingCode") ?? "" {
-        didSet { UserDefaults.standard.set(pairingCode, forKey: "pairingCode") }
+        didSet {
+            UserDefaults.standard.set(pairingCode, forKey: "pairingCode")
+            // Un código distinto del rechazado puede ser el bueno: se vuelve a intentar solo.
+            if pairingCode != oldValue, rejectedPairingCode != nil, pairingCode.count == 6 {
+                rejectedPairingCode = nil
+                autoConnect()
+            }
+        }
     }
+    /// Código que el Mac rechazó. Con él no se reconecta solo: cada intento fallido cuenta para la pausa del Mac,
+    /// así que reintentar en bucle lo dejaría bloqueado. Tocar el Mac en la lista sí lo intenta.
+    private var rejectedPairingCode: String?
+    /// Nombre Bonjour del Mac elegido; con él la app se reconecta sola.
+    var linkedMacName = UserDefaults.standard.string(forKey: "linkedMac") {
+        didSet { UserDefaults.standard.set(linkedMacName, forKey: "linkedMac") }
+    }
+    var liveLinkEnabled = UserDefaults.standard.object(forKey: "liveLink") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(liveLinkEnabled, forKey: "liveLink")
+            if liveLinkEnabled { autoConnect() } else { disconnectLink() }
+        }
+    }
+    var linkStatus: LinkStatus = .off
+    var macFeedback: LiveFeedback?
+    var macImage: UIImage?
+    var pendingUploads = 0
     var sendProgress: TransferProgress?
     var sendStatus: String?
     var isSending = false
     private var browser: NWBrowser?
+    private var browsingForSheet = false
+    private var link: LiveLink?
+    private var linkTask: Task<Void, Never>?
+    private var syncRetry: Task<Void, Never>?
+    private var sendTask: Task<Void, Never>?
+    private let previewRelay = PreviewRelay()
+    private var lastStateSent = LiveCaptureState()
+    private var lastStateTime = Date.distantPast
 
     static var sessionsRoot: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appending(path: "Sessions", directoryHint: .isDirectory)
     }
 
+    init() {
+        #if targetEnvironment(simulator)
+        let camera: any CameraSource = SimulatedCamera()
+        #else
+        let camera: any CameraSource = CameraController()
+        #endif
+        self.camera = camera
+        hasLiDAR = camera.hasLiDAR
+        useLiDAR = camera.hasLiDAR
+    }
+
     // MARK: - Arranque
 
     func start() async {
+        guard !started else { return }
+        started = true
+        #if !targetEnvironment(simulator)
         guard await CameraController.requestAccess() else {
             cameraError = CameraError.notAuthorized.localizedDescription
             return
         }
+        #endif
         await reconfigureCamera()
         motion.start()
+        autoConnect()
         Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(150))
+                try? await Task.sleep(for: .milliseconds(60))
                 guard let self else { return }
-                self.live = self.motion.snapshot()
+                self.tick()
             }
         }
     }
 
     func reconfigureCamera() async {
         do {
-            cameraConfig = try await camera.configure(useLiDAR: useLiDAR && hasLiDAR)
+            let config = try await camera.configure(useLiDAR: useLiDAR && hasLiDAR)
+            cameraConfig = config
+            updatePreviewHandler()
+            camera.setRing(ring)
             camera.start()
             isLocked = false
-            if captureMode == .bayerRaw12, cameraConfig?.bayerRAWAvailable == false { captureMode = .heif48 }
+            if captureMode == .bayerRaw12, !config.bayerRAWAvailable { captureMode = .heif48 }
         } catch {
+            cameraConfig = nil
             cameraError = error.localizedDescription
         }
     }
@@ -127,7 +266,52 @@ final class CaptureModel {
         }
     }
 
+    /// Movimiento actual: el de CoreMotion o, en el simulador, el de la cámara simulada.
+    private func currentMotion() -> MotionSnapshot? { camera.simulatedMotion() ?? motion.snapshot() }
+
+    /// Bucle de ~16 Hz: guía en pantalla, disparo automático y estado hacia el Mac.
+    private func tick() {
+        let snapshot = currentMotion()
+        // Solo se publica si cambia algo visible: cada asignación redibuja el HUD.
+        if let s = snapshot {
+            if let old = live {
+                let turn = DeviceHeading.relative(s.headingDegrees, to: old.headingDegrees)
+                if min(turn, 360 - turn) >= 1 || abs(s.elevationDegrees - old.elevationDegrees) >= 1 { live = s }
+            } else {
+                live = s
+            }
+        } else if live != nil {
+            live = nil
+        }
+        if autoShutterEnabled, let s = snapshot {
+            let now = ProcessInfo.processInfo.systemUptime
+            let sector = sector(for: s)
+            let fire = autoShutter.update(.init(
+                time: now, rotationRate: s.rotationRate, acceleration: s.acceleration, sector: sector,
+                sectorCovered: sector.map { coverage[ring, default: []].contains($0) } ?? true,
+                busy: isCapturing || cameraConfig == nil || folder == nil))
+            let progress = (autoShutter.steadiness(at: now) * 10).rounded() / 10
+            if progress != autoShutterProgress { autoShutterProgress = progress }
+            if fire { Task { await capture() } }
+        } else if autoShutterProgress != 0 {
+            autoShutterProgress = 0
+        }
+        pushState()
+    }
+
     // MARK: - Sesión
+
+    private func store(_ manifest: SessionManifest?) {
+        self.manifest = manifest
+        var sectors: [CaptureRing: Set<Int>] = [:], counts: [CaptureRing: Int] = [:]
+        for shot in manifest?.shots ?? [] {
+            counts[shot.ring, default: 0] += 1
+            if let yaw = shot.yawDegrees { sectors[shot.ring, default: []].insert(DeviceHeading.sector(of: yaw, count: Self.sectorsPerRing)) }
+        }
+        coverage = sectors
+        ringCounts = counts
+        UIApplication.shared.isIdleTimerDisabled = manifest != nil || isSending
+    }
 
     func newSession() throws {
         let formatter = DateFormatter()
@@ -140,18 +324,25 @@ final class CaptureModel {
         )
         let root = Self.sessionsRoot.appending(path: manifest.sessionID.uuidString, directoryHint: .isDirectory)
         folder = try SessionFolder.create(at: root, manifest: manifest)
-        self.manifest = manifest
+        store(manifest)
         sharpnessHistory = []
+        blurryInARow = 0
         yawReference = nil
+        lastIssuedIndex = 0
+        macFeedback = nil
+        macImage = nil
         ring = .low
         say("Sesión nueva: \(name)")
     }
 
     func closeSession() {
         folder = nil
-        manifest = nil
+        store(nil)
         camera.unlockOptics()
         isLocked = false
+        autoShutterEnabled = false
+        pendingUploads = 0
+        pushState(force: true)
     }
 
     func lockOptics() async {
@@ -159,14 +350,20 @@ final class CaptureModel {
             var params = try await camera.lockOptics()
             params.photoDimensions = captureMode == .heif48 ? (cameraConfig?.highResDimensions ?? params.photoDimensions) : params.photoDimensions
             isLocked = true
-            if folder != nil {
-                try folder?.updateManifest { $0.camera = params }
-                manifest?.camera = params
+            if let folder, var manifest {
+                manifest.camera = params
+                try folder.writeManifest(manifest)
+                store(manifest)
             }
             say("Óptica bloqueada: foco \(String(format: "%.2f", params.lensPosition)) · 1/\(Int(1 / max(params.exposureDurationSeconds, 0.0001))) s · ISO \(Int(params.iso))")
         } catch {
             say(error.localizedDescription, warning: true)
         }
+    }
+
+    func unlockOptics() {
+        camera.unlockOptics()
+        isLocked = false
     }
 
     // MARK: - Disparo
@@ -181,124 +378,193 @@ final class CaptureModel {
         }
     }
 
+    static func freeBytes() -> Int64? {
+        let url = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
+    }
+
     func capture() async {
-        guard !isCapturing else { return }
+        guard !isCapturing, cameraConfig != nil else { return }
         isCapturing = true
         defer { isCapturing = false }
         do {
+            if let free = Self.freeBytes(), free < Self.minimumFreeBytes {
+                autoShutterEnabled = false
+                say("Queda poco espacio en el iPhone (\(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))): envía o borra sesiones", warning: true)
+                return
+            }
             if folder == nil { try newSession() }
             if !isLocked { await lockOptics() }
-            guard let folder else { return }
+            guard let folder, let sessionID = manifest?.sessionID else { return }
             let wantsDepth = nextShotNeedsDepth
-            let motionAtShutter = motion.snapshot()
+            let motionAtShutter = currentMotion()
+            let ringAtShutter = ring
 
             let photo = try await camera.capture(mode: captureMode, depthShot: wantsDepth)
+            // La sesión pudo cerrarse mientras la cámara procesaba la foto.
+            guard manifest?.sessionID == sessionID else { return }
 
-            // QA en vivo con MPS: si sale movida se descarta antes de escribir nada.
-            if let preview = photo.preview, let scorer {
-                // ~1024 px en GPU: unos milisegundos, no hace falta salir del hilo principal.
-                let q = try scorer.score(pixelBuffer: preview)
+            // QA en vivo con MPS (~1024 px en GPU, unos milisegundos): si sale movida se pide repetirla.
+            var softWarning: String?
+            if let variance = sharpness(of: photo) {
                 let sorted = sharpnessHistory.sorted()
-                if sorted.count >= 5, q.laplacianVariance < 0.5 * sorted[sorted.count / 2] {
-                    say(String(format: "Foto movida o desenfocada (%.0f %% de la mediana): repítela", q.laplacianVariance / sorted[sorted.count / 2] * 100), warning: true)
-                    return
+                if sorted.count >= 5, variance < 0.5 * sorted[sorted.count / 2] {
+                    let percent = variance / sorted[sorted.count / 2] * 100
+                    if blurryInARow == 0 {
+                        blurryInARow = 1
+                        autoShutter.allowRetry()
+                        say(String(format: "Foto movida o desenfocada (%.0f %% de lo normal): repítela", percent), warning: true)
+                        return
+                    }
+                    // Dos seguidas: quizá esta vista tiene poca textura de verdad. Se guarda y el Mac decide.
+                    softWarning = String(format: "parece poco nítida (%.0f %%); el Mac la revisará", percent)
+                } else {
+                    sharpnessHistory.append(variance)
+                    if sharpnessHistory.count > 40 { sharpnessHistory.removeFirst() }
                 }
-                sharpnessHistory.append(q.laplacianVariance)
+                blurryInARow = 0
             }
 
-            let index = self.manifest?.nextShotIndex ?? 1
-            let ext = photo.isRAW ? "dng" : "heic"
-            let framePath = "frames/\(SessionFolder.padded(index)).\(ext)"
+            // Índice que no se reutiliza aunque se deshaga una toma: ninguna máscara tardía puede acabar en otra foto.
+            let index = max(lastIssuedIndex + 1, manifest?.nextShotIndex ?? 1)
+            lastIssuedIndex = index
+            let framePath = "frames/\(SessionFolder.padded(index)).\(photo.fileExtension)"
             let frameURL = try folder.resolve(framePath)
-            try photo.fileData.write(to: frameURL)
+            let depthPath = photo.depth == nil ? nil : SessionFolder.depthFileName(index: index)
+            let depthURL = try depthPath.map { try folder.resolve($0) }
 
-            var shot = ShotRecord(
-                index: index, frameFile: framePath,
-                sha256: FileHasher.sha256Hex(of: photo.fileData), byteCount: Int64(photo.fileData.count),
-                imageSize: photo.uprightSize, ring: ring
-            )
+            // Escritura y SHA-256 fuera del hilo principal: la interfaz y la guía no se paran.
+            let stored = try await Task.detached(priority: .userInitiated) { () throws -> (sha: String, depthSHA: String?) in
+                try photo.fileData.write(to: frameURL, options: .atomic)
+                var depthSHA: String?
+                if let depth = photo.depth, let depthURL {
+                    try depth.write(to: depthURL)
+                    depthSHA = try FileHasher.sha256Hex(of: depthURL)
+                }
+                return (FileHasher.sha256Hex(of: photo.fileData), depthSHA)
+            }.value
+
+            // Se relee el manifest actual: una máscara puede haberse añadido mientras tanto.
+            guard var manifest, manifest.sessionID == sessionID else {
+                for url in [frameURL, depthURL].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) }
+                return
+            }
+            var shot = ShotRecord(index: index, frameFile: framePath, sha256: stored.sha, byteCount: Int64(photo.fileData.count),
+                                  imageSize: photo.uprightSize, ring: ringAtShutter)
             if let m = motionAtShutter {
-                if yawReference == nil { yawReference = m.yawDegrees }
+                if yawReference == nil { yawReference = m.headingDegrees }
                 shot.gravity = m.gravity
-                shot.yawDegrees = relativeYaw(m.yawDegrees)
+                shot.yawDegrees = relativeYaw(m.headingDegrees)
                 shot.pitchDegrees = m.elevationDegrees
             }
-            if let depthData = photo.depthData {
-                let processed = DepthCapture.process(depthData, exifOrientation: photo.orientation)
-                let depthPath = SessionFolder.depthFileName(index: index)
-                let depthURL = try folder.resolve(depthPath)
-                try AuxiliaryImageIO.writeDepthTIFF(processed.depth, to: depthURL)
+            shot.intrinsics = photo.depth?.intrinsics ?? photo.intrinsics
+            if let depthPath {
                 shot.depthFile = depthPath
-                shot.depthSHA256 = try FileHasher.sha256Hex(of: depthURL)
-                shot.intrinsics = processed.intrinsics
+                shot.depthSHA256 = stored.depthSHA
             }
-            // Se relee el manifest actual: una máscara puede haberse añadido mientras se esperaba la captura.
-            guard var manifest = self.manifest else { return }
             manifest.shots.append(shot)
             try folder.writeManifest(manifest)
-            self.manifest = manifest
+            store(manifest)
+
             if wantsDepth, shot.depthFile == nil {
                 say("#\(index) guardada, pero sin profundidad LiDAR", warning: true)
+            } else if let softWarning {
+                say("#\(index) guardada: \(softWarning)", warning: true)
             } else {
-                say("#\(index) \(ring.displayName)\(shot.depthFile != nil ? " + LiDAR" : "")")
+                say("#\(index) \(ringAtShutter.displayName)\(shot.depthFile != nil ? " + LiDAR" : "")")
             }
 
-            if generateMasks { scheduleMask(index: index, frameURL: frameURL, folder: folder) }
+            if generateMasks { scheduleMask(sessionID: sessionID, folder: folder, shot: shot, frameURL: frameURL) }
+            pushState(force: true)
+            requestSync()
         } catch {
             say(error.localizedDescription, warning: true)
         }
     }
 
-    private func scheduleMask(index: Int, frameURL: URL, folder: SessionFolder) {
-        Task.detached(priority: .utility) {
-            do {
-                guard let mask = try await ForegroundMasker.mask(forImageAt: frameURL) else { return }
-                let path = SessionFolder.maskFileName(index: index)
-                let url = try folder.resolve(path)
-                try ForegroundMasker.writeMask(mask, to: url)
-                let sha = try FileHasher.sha256Hex(of: url)
-                await MainActor.run { self.attachMask(index: index, path: path, sha: sha) }
-            } catch {
-                await MainActor.run { self.say("Máscara #\(index): \(error.localizedDescription)", warning: true) }
-            }
-        }
+    private func sharpness(of photo: CapturedPhoto) -> Double? {
+        guard let scorer else { return nil }
+        if let buffer = photo.preview { return try? scorer.score(pixelBuffer: buffer).laplacianVariance }
+        if let image = photo.previewImage { return try? scorer.score(cgImage: image).laplacianVariance }
+        return nil
     }
 
-    private func attachMask(index: Int, path: String, sha: String) {
-        guard let folder, var manifest, let i = manifest.shots.firstIndex(where: { $0.index == index }) else { return }
-        manifest.shots[i].maskFile = path
-        manifest.shots[i].maskSHA256 = sha
-        try? folder.writeManifest(manifest)
-        self.manifest = manifest
+    private func scheduleMask(sessionID: UUID, folder: SessionFolder, shot: ShotRecord, frameURL: URL) {
+        if maskWorker == nil {
+            maskWorker = MaskWorker { [weak self] job, result in
+                await self?.maskFinished(job, result)
+            }
+        }
+        maskWorker?.enqueue(.init(sessionID: sessionID, folder: folder, index: shot.index, frameSHA: shot.sha256,
+                                  frameURL: frameURL, maskPath: SessionFolder.maskFileName(index: shot.index)))
+    }
+
+    private func maskFinished(_ job: MaskWorker.Job, _ result: Result<String?, any Error>) {
+        switch result {
+        case .failure(let error):
+            // Vision no siempre está disponible (p. ej. en el simulador): tras dos fallos seguidos se desactivan
+            // las máscaras en vez de avisar en cada foto. No son imprescindibles: el Mac recorta por su cuenta.
+            maskFailuresInARow += 1
+            if maskFailuresInARow == 2, generateMasks {
+                generateMasks = false
+                say("Máscaras desactivadas: Vision no está disponible aquí (\(error.localizedDescription))", warning: true)
+            }
+        case .success(nil):
+            maskFailuresInARow = 0
+        case .success(let sha?):
+            maskFailuresInARow = 0
+            // La máscara es de esta foto solo si índice y contenido coinciden (la toma pudo deshacerse).
+            func attach(_ m: inout SessionManifest) -> Bool {
+                guard let i = m.shots.firstIndex(where: { $0.index == job.index && $0.sha256 == job.frameSHA }) else { return false }
+                m.shots[i].maskFile = job.maskPath
+                m.shots[i].maskSHA256 = sha
+                return true
+            }
+            var attached = false
+            if var current = manifest, current.sessionID == job.sessionID {
+                attached = attach(&current)
+                if attached {
+                    try? job.folder.writeManifest(current)
+                    store(current)
+                    requestSync()
+                }
+            } else {
+                // La sesión ya no es la que está abierta: nadie más escribe su manifest.
+                try? job.folder.updateManifest { attached = attach(&$0) }
+            }
+            if !attached, let url = try? job.folder.resolve(job.maskPath) { try? FileManager.default.removeItem(at: url) }
+        }
     }
 
     func undoLast() {
         guard let folder, var manifest, let last = manifest.shots.last else { return }
         for path in [last.frameFile, last.maskFile, last.depthFile].compactMap({ $0 }) {
-            try? FileManager.default.removeItem(at: try folder.resolve(path))
+            if let url = try? folder.resolve(path) { try? FileManager.default.removeItem(at: url) }
         }
         manifest.shots.removeLast()
         try? folder.writeManifest(manifest)
-        self.manifest = manifest
+        store(manifest)
+        autoShutter.allowRetry()
         say("Toma #\(last.index) eliminada")
+        pushState(force: true)
+        requestSync()
     }
 
     // MARK: - Cobertura
 
-    func relativeYaw(_ yaw: Double) -> Double {
+    func relativeYaw(_ heading: Double) -> Double {
         guard let ref = yawReference else { return 0 }
-        var d = yaw - ref
-        while d < 0 { d += 360 }
-        return d.truncatingRemainder(dividingBy: 360)
+        return DeviceHeading.relative(heading, to: ref)
     }
 
-    func coveredSectors(_ ring: CaptureRing) -> Set<Int> {
-        Set((manifest?.shots ?? []).filter { $0.ring == ring }.compactMap { shot in
-            shot.yawDegrees.map { Int($0 / (360.0 / Double(Self.sectorsPerRing))) % Self.sectorsPerRing }
-        })
+    private func sector(for snapshot: MotionSnapshot) -> Int? {
+        guard yawReference != nil else { return nil }
+        return DeviceHeading.sector(of: relativeYaw(snapshot.headingDegrees), count: Self.sectorsPerRing)
     }
 
-    func count(_ ring: CaptureRing) -> Int { (manifest?.shots ?? []).filter { $0.ring == ring }.count }
+    func coveredSectors(_ ring: CaptureRing) -> Set<Int> { coverage[ring, default: []] }
+
+    func count(_ ring: CaptureRing) -> Int { ringCounts[ring, default: 0] }
 
     /// Anillo sugerido por la inclinación actual del teléfono.
     var suggestedRing: CaptureRing? {
@@ -307,33 +573,52 @@ final class CaptureModel {
         return e > -22 ? .low : e > -57 ? .mid : .high
     }
 
-    var currentSector: Int? {
-        guard let yaw = live?.yawDegrees, yawReference != nil else { return nil }
-        return Int(relativeYaw(yaw) / (360.0 / Double(Self.sectorsPerRing))) % Self.sectorsPerRing
-    }
+    var currentSector: Int? { live.flatMap(sector(for:)) }
 
     func say(_ text: String, warning: Bool = false) {
         message = text
         messageIsWarning = warning
     }
 
-    // MARK: - Envío Wi‑Fi
+    // MARK: - Enlace en vivo con el Mac
 
-    func startBrowsing() {
+    /// La cámara real solo entrega fotogramas mientras hay un Mac enlazado; la simulada, siempre (es la vista previa).
+    private func updatePreviewHandler() {
+        let simulated = cameraConfig?.isSimulated == true
+        guard simulated || link != nil else {
+            camera.setPreviewHandler(nil)
+            return
+        }
+        let relay = previewRelay
+        camera.setPreviewHandler { [weak self] image in
+            relay.submit(image)
+            if simulated { Task { @MainActor in self?.simulatedPreview = image } }
+        }
+    }
+
+    func startBrowsing(forSheet: Bool = false) {
+        if forSheet { browsingForSheet = true }
         guard browser == nil else { return }
-        let params = NWParameters.tcp
-        params.includePeerToPeer = true
-        let b = NWBrowser(for: .bonjour(type: TransferProtocol.serviceType, domain: nil), using: params)
+        let b = NWBrowser(for: .bonjour(type: TransferProtocol.serviceType, domain: nil), using: .scanitDiscovery())
         b.browseResultsChangedHandler = { [weak self] results, _ in
-            Task { @MainActor in self?.browserResults = Array(results) }
+            Task { @MainActor in
+                guard let self else { return }
+                self.browserResults = results.sorted { Self.name(of: $0) < Self.name(of: $1) }
+                self.autoConnect()
+            }
         }
         b.start(queue: .main)
         browser = b
+        if linkStatus == .off, liveLinkEnabled, linkedMacName != nil { linkStatus = .searching }
     }
 
-    func stopBrowsing() {
+    func stopBrowsing(forSheet: Bool = false) {
+        if forSheet { browsingForSheet = false }
+        // Con un Mac elegido se sigue buscando para reconectar sola; si no, solo mientras la hoja está abierta.
+        guard !browsingForSheet, !(liveLinkEnabled && linkedMacName != nil) else { return }
         browser?.cancel()
         browser = nil
+        browserResults = []
     }
 
     static func name(of result: NWBrowser.Result) -> String {
@@ -341,29 +626,168 @@ final class CaptureModel {
         return "\(result.endpoint)"
     }
 
-    func send(_ folder: SessionFolder, to result: NWBrowser.Result) async {
+    /// Conecta con el Mac recordado en cuanto aparece en la red.
+    private func autoConnect() {
+        guard liveLinkEnabled, let name = linkedMacName, pairingCode.count == 6, link == nil,
+              pairingCode != rejectedPairingCode else { return }
+        if browser == nil { startBrowsing() }
+        if case .failed = linkStatus {} else if linkStatus != .searching { linkStatus = .searching }
+        if let result = browserResults.first(where: { Self.name(of: $0) == name }) { connectLink(to: result) }
+    }
+
+    func connectLink(to result: NWBrowser.Result) {
+        guard pairingCode.count == 6 else { return }
+        disconnectLink()
+        let name = Self.name(of: result)
+        linkedMacName = name
+        linkStatus = .connecting(name)
+        let code = pairingCode
+        let link = LiveLink(endpoint: result.endpoint, pairingCode: code, deviceName: UIDevice.current.name)
+        self.link = link
+        linkTask = Task { [weak self] in
+            do {
+                _ = try await link.connect()
+            } catch {
+                await link.close()
+                if case TransferClientError.wrongPairingCode = error { self?.rejectedPairingCode = code }
+                self?.linkEnded(link, reason: error.localizedDescription, retry: !(error is TransferClientError))
+                return
+            }
+            guard let self, self.link === link else { await link.close(); return }
+            self.linkStatus = .connected(name)
+            self.previewRelay.setLink(link)
+            self.updatePreviewHandler()
+            self.pushState(force: true)
+            self.requestSync()
+            for await feedback in link.feedback { self.apply(feedback) }
+            self.linkEnded(link, reason: "Se perdió el enlace con el Mac", retry: true)
+        }
+    }
+
+    private func linkEnded(_ ended: LiveLink, reason: String, retry: Bool) {
+        guard link === ended else { return }
+        link = nil
+        previewRelay.setLink(nil)
+        updatePreviewHandler()
+        syncRetry?.cancel()
+        linkStatus = .failed(reason)
+        guard retry, liveLinkEnabled else { return }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            self?.autoConnect()
+        }
+    }
+
+    func disconnectLink() {
+        linkTask?.cancel()
+        linkTask = nil
+        syncRetry?.cancel()
+        if let link {
+            self.link = nil
+            Task { await link.close() }
+        }
+        previewRelay.setLink(nil)
+        updatePreviewHandler()
+        linkStatus = liveLinkEnabled && linkedMacName != nil ? .searching : .off
+    }
+
+    func forgetMac() {
+        linkedMacName = nil
+        disconnectLink()
+        linkStatus = .off
+        stopBrowsing()
+    }
+
+    private func apply(_ feedback: LiveLink.Feedback) {
+        // Solo interesa lo que el Mac dice de la sesión abierta.
+        if let id = feedback.info.sessionID, id != manifest?.sessionID { return }
+        macFeedback = feedback.info
+        if let data = feedback.image, let image = UIImage(data: data) { macImage = image }
+    }
+
+    private var captureState: LiveCaptureState {
+        LiveCaptureState(
+            sessionID: manifest?.sessionID, sessionName: manifest?.name, shotCount: shotCount, ring: ring,
+            ringCounts: Dictionary(uniqueKeysWithValues: ringCounts.map { ($0.key.rawValue, $0.value) }),
+            coveredSectors: Dictionary(uniqueKeysWithValues: coverage.map { ($0.key.rawValue, $0.value.sorted()) }),
+            sectorsPerRing: Self.sectorsPerRing, currentSector: currentSector,
+            elevationDegrees: live.map { $0.elevationDegrees.rounded() }, opticsLocked: isLocked, captureMode: captureMode,
+            depthStrategy: depthStrategy, autoShutter: autoShutterEnabled, message: message, messageIsWarning: messageIsWarning,
+            pendingUploads: pendingUploads)
+    }
+
+    /// Manda el estado al Mac si ha cambiado (como mucho ~3 veces por segundo).
+    private func pushState(force: Bool = false) {
+        guard let link, case .connected = linkStatus else { return }
+        let state = captureState
+        guard state != lastStateSent, force || Date().timeIntervalSince(lastStateTime) > 0.3 else { return }
+        lastStateSent = state
+        lastStateTime = Date()
+        Task { try? await link.send(state: state) }
+    }
+
+    /// Sube al Mac lo que le falte de la sesión abierta. Si falla, reintenta mientras el enlace siga vivo.
+    func requestSync() {
+        guard let link, let folder, case .connected = linkStatus else { return }
+        syncRetry?.cancel()
+        syncRetry = Task { [weak self] in
+            var delay = 2.0
+            while !Task.isCancelled {
+                do {
+                    _ = try await link.sync(folder: folder)
+                    let pending = await link.pendingFiles(for: folder)
+                    guard let self, self.folder == folder else { return }
+                    self.pendingUploads = pending
+                    return
+                } catch {
+                    guard let self, self.link === link, self.folder == folder else { return }
+                    self.pendingUploads = await link.pendingFiles(for: folder)
+                    try? await Task.sleep(for: .seconds(delay))
+                    delay = min(delay * 2, 15)
+                }
+            }
+        }
+    }
+
+    // MARK: - Envío manual de una sesión guardada
+
+    func send(_ folder: SessionFolder, to result: NWBrowser.Result) {
+        guard !isSending else { return }
+        if folder == self.folder, case .connected = linkStatus {
+            // El enlace en vivo ya la está subiendo: un segundo envío a la vez escribiría los mismos archivos.
+            sendStatus = pendingUploads == 0 ? "Esta sesión ya está en el Mac (enlace en vivo) ✓" : "Esta sesión se está sincronizando en vivo: faltan \(pendingUploads) archivos"
+            return
+        }
         isSending = true
         sendStatus = "Conectando con \(Self.name(of: result))…"
         sendProgress = nil
         UIApplication.shared.isIdleTimerDisabled = true
-        defer {
-            isSending = false
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
+        let code = pairingCode, device = UIDevice.current.name
         let report: @Sendable (TransferProgress) -> Void = { [weak self] p in
             Task { @MainActor in
-                self?.sendProgress = p
-                self?.sendStatus = "Enviando \(p.filesDone)/\(p.totalFiles) archivos"
+                guard let self, self.isSending else { return }
+                self.sendProgress = p
+                self.sendStatus = "Enviando \(p.filesDone)/\(p.totalFiles) archivos"
             }
         }
-        do {
-            try await TransferClient.send(folder: folder, to: result.endpoint, pairingCode: pairingCode,
-                                          deviceName: UIDevice.current.name, progress: report)
-            sendStatus = "Enviado y verificado (SHA-256) ✓"
-        } catch {
-            sendStatus = error.localizedDescription
+        sendTask = Task { [weak self] in
+            let status: String
+            do {
+                try await TransferClient.send(folder: folder, to: result.endpoint, pairingCode: code, deviceName: device, progress: report)
+                status = "Enviado y verificado (SHA-256) ✓"
+            } catch is CancellationError {
+                status = "Envío cancelado; se reanudará donde quedó"
+            } catch {
+                status = Task.isCancelled ? "Envío cancelado; se reanudará donde quedó" : error.localizedDescription
+            }
+            guard let self else { return }
+            self.isSending = false
+            self.sendStatus = status
+            UIApplication.shared.isIdleTimerDisabled = self.manifest != nil
         }
     }
+
+    func cancelSend() { sendTask?.cancel() }
 
     // MARK: - Sesiones guardadas
 
@@ -378,7 +802,7 @@ final class CaptureModel {
     }
 
     func delete(_ folder: SessionFolder) {
-        try? FileManager.default.removeItem(at: folder.root)
         if self.folder == folder { closeSession() }
+        try? FileManager.default.removeItem(at: folder.root)
     }
 }

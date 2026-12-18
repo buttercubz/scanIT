@@ -110,7 +110,9 @@ public enum OBJReader {
                     // Saltar /vn y cualquier resto del token.
                     while j < n, !isBlank(p[j]), p[j] != newline, p[j] != cr { j += 1 }
                     let resolvedV = vi > 0 ? vi - 1 : positions.count + vi
-                    guard resolvedV >= 0 else { throw ScanCoreError.malformedMesh("índice de vértice \(vi) no válido") }
+                    guard resolvedV >= 0, resolvedV < Int(UInt32.max) else {
+                        throw ScanCoreError.malformedMesh("índice de vértice \(vi) no válido")
+                    }
                     faceV.append(resolvedV)
                     if includeTexturing {
                         let resolvedT = ti > 0 ? ti - 1 : (ti < 0 ? uvs.count + ti : -1)

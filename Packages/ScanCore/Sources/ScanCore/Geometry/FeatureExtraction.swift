@@ -139,14 +139,34 @@ public enum FeatureExtractor {
             }
             let sample = (0..<min(options.scoringSample, remaining.count * 2)).map { _ in pick() }
 
-            var best: (Candidate, Double)?
+            /// Segundo triángulo para un candidato de cilindro, tomado del entorno del primero (BFS acotado).
+            /// Con dos semillas al azar en toda la malla, un agujero pequeño casi nunca recibe las dos a la vez.
+            func neighbor(of t1: Int) -> Int? {
+                var queue = [t1]
+                var seen: Set<Int> = [t1]
+                var head = 0
+                while head < queue.count, queue.count < 160 {
+                    let t = queue[head]
+                    head += 1
+                    for u in adjacency[t] where alive[u] && !seen.contains(u) {
+                        seen.insert(u)
+                        queue.append(u)
+                    }
+                }
+                let usable = queue.dropFirst().filter { simd_length(simd_cross(normals[t1], normals[$0])) > 0.3 }
+                guard !usable.isEmpty else { return nil }
+                return usable[usable.startIndex + min(usable.count - 1, Int(rng.unit() * Double(usable.count)))]
+            }
+
+            var scored: [(candidate: Candidate, score: Double)] = []
             for k in 0..<options.candidates {
                 let t1 = pick()
                 let candidate: Candidate
                 if k % 2 == 0 {
                     candidate = .plane(normal: normals[t1], point: centroids[t1])
                 } else {
-                    let t2 = pick()
+                    // Alterna semilla global (cilindros grandes) y local (agujeros y resaltes pequeños).
+                    guard let t2 = k % 4 == 1 ? pick() : neighbor(of: t1) else { continue }
                     let axisRaw = simd_cross(normals[t1], normals[t2])
                     let la = simd_length(axisRaw)
                     guard la > 0.2 else { continue }
@@ -166,18 +186,26 @@ public enum FeatureExtractor {
                     guard r > eps, r < Double(simd_length(b.max - b.min)) else { continue }
                     candidate = .cylinder(axis: axis, point: center, radius: r)
                 }
-                let score = sample.reduce(0.0) { isInlier($1, candidate) ? $0 + areas[$1] : $0 }
-                if score > (best?.1 ?? 0) { best = (candidate, score) }
+                // La muestra ya está ponderada por área: cada acierto vale 1 (sumar el área la contaría dos veces
+                // y ganaría la región de triángulos más grandes, no la de más superficie).
+                let score = sample.reduce(0.0) { isInlier($1, candidate) ? $0 + 1 : $0 }
+                if score > 0 { scored.append((candidate, score)) }
             }
-            guard let (winner, _) = best else { failures += 1; continue }
+            // Se validan de mejor a peor: que el favorito no pase la validación no impide encontrar el siguiente.
+            let ranked = scored.indices.sorted { scored[$0].score != scored[$1].score ? scored[$0].score > scored[$1].score : $0 < $1 }
 
             // Inliers en toda la malla → mayor componente conexa → reajuste → otra pasada de inliers.
             func component(_ c: Candidate) -> [Int] {
                 largestComponent(remaining.filter { isInlier($0, c) }, adjacency: adjacency)
             }
-            var region = component(winner)
+            var region: [Int] = []
             var accepted = false
-            switch winner {
+            for index in ranked.prefix(12) {
+                let (winner, score) = scored[index]
+                // Área estimada por la muestra: por debajo de la mitad del mínimo no merece la validación completa.
+                if score / Double(sample.count) * remainingArea < 0.5 * minArea { break }
+                region = component(winner)
+                switch winner {
             case .plane:
                 guard region.reduce(0, { $0 + areas[$1] }) >= minPlaneArea else { break }
                 let fit = fitPlane(region, mesh: mesh, p: p, normals: normals, areas: areas)
@@ -197,6 +225,8 @@ public enum FeatureExtractor {
                     cylinderRegions.append(region)
                     accepted = true
                 }
+                }
+                if accepted { break }
             }
             if accepted {
                 for t in region { alive[t] = false }
@@ -296,22 +326,46 @@ public enum FeatureExtractor {
         let rms = sqrt(residuals.reduce(0) { $0 + $1 * $1 } / Double(residuals.count))
         guard rms <= max(0.05, options.maxCylinderRelativeResidual * radius) else { return nil }
 
-        // Cobertura angular (histograma de 36 sectores) y sentido de las normales.
-        var sectors = Set<Int>()
+        // Cobertura angular (36 sectores) y sentido de las normales. Cada triángulo marca todos los sectores que
+        // abarcan sus vértices: contando solo el centroide, un cilindro completo de 12 facetas daba un 67 % de arco.
+        var sectorHit = [Bool](repeating: false, count: 36)
         var towardAxis = 0.0, total = 0.0
+        // Regresión (ponderada por área) de la inclinación de la normal respecto al eje frente a la posición axial.
+        var sh = 0.0, sn = 0.0, shh = 0.0, shn = 0.0, snn = 0.0
         for t in region {
-            let c3 = (0..<3).map { p[Int(mesh.indices[3 * t + $0])] }.reduce(.zero, +) / 3
+            let corners = (0..<3).map { p[Int(mesh.indices[3 * t + $0])] }
+            let c3 = corners.reduce(.zero, +) / 3
             let c2 = SIMD2(simd_dot(c3, u), simd_dot(c3, w)) - center
             let angle = atan2(c2.y, c2.x)
-            sectors.insert(Int(((angle + .pi) / (2 * .pi) * 36).rounded(.down)) % 36)
+            var lo = 0.0, hi = 0.0
+            for v in corners {
+                let q = SIMD2(simd_dot(v, u), simd_dot(v, w)) - center
+                var d = atan2(q.y, q.x) - angle
+                while d > .pi { d -= 2 * .pi }
+                while d <= -.pi { d += 2 * .pi }
+                lo = min(lo, d)
+                hi = max(hi, d)
+            }
+            let first = Int(((angle + lo + .pi) / (2 * .pi) * 36).rounded(.down))
+            let last = Int(((angle + hi + .pi) / (2 * .pi) * 36).rounded(.down))
+            for s in first...max(first, last) { sectorHit[((s % 36) + 36) % 36] = true }
             let radial = simd_normalize(c2.x * u + c2.y * w)
             towardAxis += -simd_dot(normals[t], radial) * areas[t]
             total += areas[t]
+            let h = simd_dot(c3, axis), tilt = simd_dot(normals[t], axis), wgt = areas[t]
+            sh += wgt * h; sn += wgt * tilt; shh += wgt * h * h; shn += wgt * h * tilt; snn += wgt * tilt * tilt
         }
-        let arc = Double(sectors.count) / 36
+        let arc = Double(sectorHit.filter { $0 }.count) / 36
         guard arc >= options.minCylinderArc else { return nil }
         let heights = verts.map { simd_dot($0, axis) }
         let hMin = heights.min()!, hMax = heights.max()!
+        // Una banda de esfera (o un toro) también encaja como cilindro corto, pero sus normales se inclinan hacia el eje
+        // de forma sistemática a lo largo de él. En un cilindro esa inclinación es ruido sin tendencia.
+        if total > 0 {
+            let varH = shh / total - pow(sh / total, 2), varN = snn / total - pow(sn / total, 2)
+            let cov = shn / total - (sh / total) * (sn / total)
+            if varH > 1e-12, varN > 1e-12, abs(cov / varH) * (hMax - hMin) > 0.15, cov * cov / (varH * varN) > 0.6 { return nil }
+        }
         let centerPoint = center.x * u + center.y * w + axis * ((hMin + hMax) / 2)
         return MeshFeatures.Cylinder(
             id: "", axis: Vector3(x: axis.x, y: axis.y, z: axis.z),

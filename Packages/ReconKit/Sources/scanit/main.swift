@@ -26,6 +26,11 @@ USO
               [--tol MM] [--at x,y,z]… [--axis x|y|z]   cotas conocidas (puntos en coordenadas del modelo)
   scanit assist <sesión> [--provider claude|openai|gemini] [--model M] [--no-photos] [--ask "pregunta"]
               [--list-models]   asistente con LLM (clave: ANTHROPIC_API_KEY/OPENAI_API_KEY/GEMINI_API_KEY o Llavero)
+  scanit preview <sesión> [--max-shots 90] [--max-side 1600]   vista previa 3D rápida + cobertura → exports/live
+  scanit serve <carpeta-sesiones> [--code 123456] [--port N] [--no-preview]
+              receptor sin interfaz: recibe sesiones del iPhone, vista previa 3D en vivo y avisos de vuelta
+  scanit live-send <sesión> --code 123456 (--port N [--host H] | --mac "nombre Bonjour") [--interval 0.5]
+              iPhone virtual: reenvía una sesión foto a foto por el enlace en vivo (para probar sin iPhone)
   scanit synth <carpeta> [--views 72] [--no-depth] [--sheet [--print-scale 0.985,0.992]]
                                               sesión sintética con verdad de terreno (pruebas)
 
@@ -68,7 +73,8 @@ struct Args {
     static let valued: Set<String> = ["name", "analysis", "out", "label", "detail", "polys", "texture", "maps", "jpeg",
                                       "max-side", "sensitivity", "ordering", "a", "b", "mm", "factor", "presets", "masks", "views",
                                       "paper", "sheet-h", "sheet-v", "print-scale",
-                                      "kind", "nominal", "tol", "at", "axis", "provider", "model", "ask"]
+                                      "kind", "nominal", "tol", "at", "axis", "provider", "model", "ask",
+                                      "max-shots", "code", "port", "host", "mac", "interval"]
 
     func url(_ n: Int) throws -> URL {
         guard positional.count > n else { throw CLIError.usage }
@@ -106,7 +112,11 @@ func settings(from args: Args) throws -> ReconSettings {
         s.detail = v
         if v != .custom, args.options["max-side"] == nil, !args.flags.contains("full-res") { s.maxInputLongSide = nil }
     }
-    if let p = args.options["polys"], let n = UInt(p) { s.customMaxPolygons = n; s.detail = .custom }
+    if let p = args.options["polys"] {
+        guard let n = UInt(p), n >= 1000 else { throw CLIError.invalid("--polys no válido: \(p) (número entero, p. ej. 500000)") }
+        s.customMaxPolygons = n
+        s.detail = .custom
+    }
     if let t = args.options["texture"] {
         let map: [String: ReconSettings.TextureDimension] = ["1k": .oneK, "2k": .twoK, "4k": .fourK, "8k": .eightK, "16k": .sixteenK]
         guard let v = map[t.lowercased()] else { throw CLIError.invalid("--texture no válido: \(t)") }
@@ -118,8 +128,18 @@ func settings(from args: Args) throws -> ReconSettings {
             return v
         }
     }
-    if let q = args.options["jpeg"], let v = Float(q) { s.customTextureFormat = .jpeg; s.customJPEGQuality = v }
-    if let m = args.options["max-side"], let n = Int(m) { s.maxInputLongSide = n }
+    if let q = args.options["jpeg"] {
+        // Acepta 0–1 o un porcentaje (90 → 0,9). Un valor mal escrito no debe pasar en silencio.
+        guard var v = Float(q), v > 0 else { throw CLIError.invalid("--jpeg no válido: \(q) (calidad entre 0 y 1)") }
+        if v > 1 { v /= 100 }
+        guard v <= 1 else { throw CLIError.invalid("--jpeg no válido: \(q) (calidad entre 0 y 1)") }
+        s.customTextureFormat = .jpeg
+        s.customJPEGQuality = v
+    }
+    if let m = args.options["max-side"] {
+        guard let n = Int(m), n >= 256 else { throw CLIError.invalid("--max-side no válido: \(m) (píxeles, p. ej. 6048)") }
+        s.maxInputLongSide = n
+    }
     if args.flags.contains("full-res") { s.maxInputLongSide = nil }
     if let v = args.options["sensitivity"] {
         guard let x = ReconSettings.Sensitivity(rawValue: v) else { throw CLIError.invalid("--sensitivity: \(v)") }
@@ -200,6 +220,17 @@ func printMarkerReport(_ r: MarkerFusion.Report) {
     if !e.sheet.isMeasured { say("  ⚠︎ Hoja sin medir: se asume impresión al 100 %. Mide A–B y C–D (--sheet-h/--sheet-v).") }
 }
 
+func printPreview(_ r: LivePreview.Result) {
+    say(String(format: "\rVista previa en %.1f s · %d fotos · %d triángulos · escala %@", r.seconds, r.shotsUsed, r.triangles, r.scaleSource.rawValue))
+    if let s = r.sizeMillimeters { say(String(format: "  Tamaño: %.1f × %.1f × %.1f mm", s.x, s.y, s.z)) }
+    if let c = r.coverage {
+        say(String(format: "  Cobertura: %.0f %% bien vista · %.0f %% débil · %d cámaras", c.fractionWellSeen * 100, c.fractionWeak * 100, c.cameras))
+    }
+    if !r.unalignedShots.isEmpty { say("  Sin alinear: \(r.unalignedShots.map(String.init).joined(separator: ", "))") }
+    for h in r.hints { say("  → \(h)") }
+    if let url = r.coverageImageURL { say("  Mapa de cobertura (\(r.view.displayName)): \(url.path)") }
+}
+
 func main() async throws {
     let args = Args(Array(CommandLine.arguments.dropFirst()))
     guard let command = args.positional.first else { say(usageText); return }
@@ -233,13 +264,15 @@ func main() async throws {
             FileHandle.standardOutput.write(Data("\r  analizando \(p.done)/\(p.total)".utf8))
         }
         let sorted = quality.values.map(\.sharpnessScore).sorted()
+        guard !sorted.isEmpty else { say("\nLa sesión no tiene fotos que analizar"); break }
         say(String(format: "\nQA de %d fotos en %.1f s · nitidez mediana %.2f (mín %.2f, máx %.2f)", quality.count,
                    Date().timeIntervalSince(start), sorted[sorted.count / 2], sorted.first ?? 0, sorted.last ?? 0))
         if rest.flags.contains("prune") {
-            var manifest = try folder.readManifest()
-            let decisions = Curation.prune(shots: manifest.shots, quality: quality)
-            Curation.apply(decisions, to: &manifest)
-            try folder.writeManifest(manifest)
+            var decisions: [Curation.Decision] = []
+            try folder.updateManifest { manifest in
+                decisions = Curation.prune(shots: manifest.shots, quality: quality)
+                Curation.apply(decisions, to: &manifest)
+            }
             for d in decisions where !d.keep { say("  − #\(d.index): \(d.reason ?? "")") }
             say("Se quedan \(decisions.filter(\.keep).count) de \(decisions.count) fotos")
         }
@@ -248,7 +281,12 @@ func main() async throws {
         let (folder, manifest) = try openSession(try rest.url(0))
         let s = try settings(from: rest)
         let out = rest.options["out"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-        _ = try await runRecon(folder: folder, settings: s, out: out, label: rest.options["label"] ?? "default")
+        let record = try await runRecon(folder: folder, settings: s, out: out, label: rest.options["label"] ?? "default")
+        if record?.cancelled == true {
+            warn("Reconstrucción cancelada: se conserva lo que había antes")
+            exit(130)
+        }
+        if let errors = record?.errors, !errors.isEmpty { warn("Terminó con \(errors.count) salida(s) con error") }
         if out == nil, s.outputs.poses, await MarkerFusion.sessionHasSheet(folder: folder, manifest: manifest) {
             do {
                 let r = try await MarkerFusion.estimateAndStore(folder: folder)
@@ -311,10 +349,13 @@ func main() async throws {
 
     case "stl":
         let (folder, _) = try openSession(try rest.url(0))
+        // Se guarda en la sesión: el diagnóstico y el STL usan siempre el mismo sistema de coordenadas.
+        if rest.flags.contains("no-align") { try folder.updateManifest { $0.alignToSheet = false } }
+        if rest.flags.contains("align") { try folder.updateManifest { $0.alignToSheet = true } }
         let r = try STLExport.export(
             folder: folder,
             factorOverride: rest.options["factor"].flatMap(Double.init),
-            alignToSheet: rest.flags.contains("no-align") ? false : nil,
+            alignToSheet: nil,
             convertYUpToZUp: !rest.flags.contains("keep-yup"),
             placeOnBed: !rest.flags.contains("no-bed"),
             to: rest.options["out"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
@@ -363,6 +404,28 @@ func main() async throws {
         let t0 = Date()
         try Synth.run(into: root, options: o)
         say(String(format: "Sesión sintética en %@ (%.0f s). Verdad de terreno en truth/truth.json", root.path, Date().timeIntervalSince(t0)))
+
+    case "preview":
+        let (folder, _) = try openSession(try rest.url(0))
+        var options = LivePreview.Options()
+        if let n = rest.options["max-shots"].flatMap(Int.init) { options.maxShots = n }
+        if let n = rest.options["max-side"].flatMap(Int.init) { options.maxLongSide = n }
+        let r = try await LivePreview.run(folder: folder, options: options) { fraction, stage in
+            let line = String(format: "  %5.1f %%", fraction * 100) + (stage.map { " · \($0)" } ?? "")
+            FileHandle.standardOutput.write(Data(("\r" + line.padding(toLength: 60, withPad: " ", startingAt: 0)).utf8))
+        }
+        printPreview(r)
+
+    case "serve":
+        try await Live.serve(root: try rest.url(0), code: rest.options["code"], port: rest.options["port"].flatMap(UInt16.init),
+                             preview: !rest.flags.contains("no-preview"))
+
+    case "live-send":
+        let (folder, _) = try openSession(try rest.url(0))
+        guard let code = rest.options["code"] else { throw CLIError.invalid("falta --code (el código que muestra ReconStudio o scanit serve)") }
+        try await Live.send(folder: folder, code: code, host: rest.options["host"] ?? "127.0.0.1",
+                            port: rest.options["port"].flatMap(UInt16.init), mac: rest.options["mac"],
+                            interval: rest.options["interval"].flatMap(Double.init) ?? 0.5)
 
     case "diagnose":
         let (folder, _) = try openSession(try rest.url(0))

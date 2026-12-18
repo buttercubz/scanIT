@@ -203,6 +203,28 @@ public struct CalibrationSheetInfo: Codable, Sendable, Equatable {
 
     public var isMeasured: Bool { measuredHorizontalMillimeters != nil && measuredVerticalMillimeters != nil }
 
+    /// Desviación máxima creíble respecto a los 140 mm nominales. Una impresora doméstica se desvía 0,5–1,5 %;
+    /// más de un 10 % es casi seguro un error al teclear (cm en vez de mm) o una impresión «ajustada a la página».
+    public static let maxPlausibleDeviation = 0.10
+
+    /// Mayor desviación relativa de lo medido respecto al nominal (0.01 = 1 %); `nil` si no hay medidas.
+    public var maxDeviation: Double? {
+        [measuredHorizontalMillimeters, measuredVerticalMillimeters].compactMap { $0 }
+            .map { abs($0 / CalibrationSheet.nominalCheckDistance - 1) }.max()
+    }
+
+    /// Rechaza medidas imposibles. Es la entrada más peligrosa de la app: la escala por hoja tiene prioridad y, en un
+    /// iPhone sin LiDAR, nada la contradice; una medida mal tecleada daría una pieza de otro tamaño sin ningún aviso.
+    public func validate() throws {
+        for (name, value) in [("A–B", measuredHorizontalMillimeters), ("C–D", measuredVerticalMillimeters)] {
+            guard let value else { continue }
+            guard value.isFinite, value > 0, abs(value / CalibrationSheet.nominalCheckDistance - 1) <= Self.maxPlausibleDeviation else {
+                throw ScanCoreError.invalidCalibration(
+                    "\(name) = \(value) mm no es creíble (la distancia nominal es 140 mm). Escríbela en milímetros; si de verdad mide eso, reimprime la hoja al 100 %, sin «ajustar a la página»")
+            }
+        }
+    }
+
     public var centers: [Int: SIMD2<Double>] {
         CalibrationSheet.centers(measuredHorizontal: measuredHorizontalMillimeters, measuredVertical: measuredVerticalMillimeters)
     }

@@ -22,12 +22,7 @@ public struct ReconStudioScene: SwiftUI.Scene {
             StudioRootView()
                 .environment(model)
                 .frame(minWidth: 1100, minHeight: 700)
-                .onAppear {
-                    // `-autostartReceiver NO` al lanzar evita abrir el puerto (útil en pruebas).
-                    // Los argumentos de arranque llegan como texto ("NO"): `bool(forKey:)` los interpreta bien.
-                    let d = UserDefaults.standard
-                    if d.object(forKey: "autostartReceiver") == nil || d.bool(forKey: "autostartReceiver") { model.startServer() }
-                }
+                .onAppear { model.autostartReceiver() }
         }
         .commands {
             CommandGroup(after: .newItem) {
@@ -61,7 +56,9 @@ struct StudioRootView: View {
             SessionSidebar()
                 .navigationSplitViewColumnWidth(min: 260, ideal: 300)
         } detail: {
-            if let item = model.selected {
+            if model.showLive, model.live != nil {
+                LiveCaptureView()
+            } else if let item = model.selected {
                 SessionDetailView(item: item)
                     .id(item.id)
             } else {
@@ -72,19 +69,31 @@ struct StudioRootView: View {
         .toolbar {
             ToolbarItem {
                 Button { Self.pickFolder(model) } label: { Label("Importar", systemImage: "square.and.arrow.down") }
+                    .disabled(model.isImporting)
+            }
+            ToolbarItem {
+                Button { model.reload() } label: { Label("Actualizar biblioteca", systemImage: "arrow.clockwise") }
+                    .keyboardShortcut("r")
+                    .help("Vuelve a leer la carpeta de sesiones (⌘R)")
             }
         }
         .overlay(alignment: .bottom) {
             if let banner = model.banner {
-                Text(banner)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.regularMaterial, in: Capsule())
-                    .padding(.bottom, 14)
-                    .onTapGesture { model.banner = nil }
-                    .task(id: banner) {
-                        try? await Task.sleep(for: .seconds(6))
-                        if model.banner == banner { model.banner = nil }
+                HStack(spacing: 10) {
+                    Text(banner.text).lineLimit(3)
+                    if let title = banner.actionTitle, let action = banner.action {
+                        Button(title) { model.perform(action) }.buttonStyle(.borderedProminent).controlSize(.small)
                     }
+                }
+                .padding(.horizontal, 14).padding(.vertical, 8)
+                .background(.regularMaterial, in: Capsule())
+                .padding(.bottom, 14)
+                .onTapGesture { model.banner = nil }
+                .task(id: banner) {
+                    // Los avisos con acción duran más: hay que llegar a pulsarla.
+                    try? await Task.sleep(for: .seconds(banner.action == nil ? 6 : 15))
+                    if model.banner == banner { model.banner = nil }
+                }
             }
         }
     }
@@ -107,7 +116,25 @@ struct SessionSidebar: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
-            List(selection: Binding(get: { model.selectedID }, set: { model.select($0) })) {
+            List(selection: Binding(get: { model.showLive ? nil : model.selectedID }, set: { model.select($0) })) {
+                if let live = model.live {
+                    Section("En vivo") {
+                        Button { model.showLive = true } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: live.isConnected ? "dot.radiowaves.left.and.right" : "pause.circle")
+                                    .foregroundStyle(live.isConnected ? .red : .secondary)
+                                    .symbolEffect(.pulse, isActive: live.isConnected)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(live.deviceName).font(.headline)
+                                    Text(live.isConnected ? "\(live.state?.shotCount ?? 0) fotos · capturando" : "Captura terminada")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(model.showLive ? Color.accentColor.opacity(0.25) : nil)
+                    }
+                }
                 Section("Sesiones") {
                     ForEach(model.sessions) { item in
                         VStack(alignment: .leading, spacing: 2) {
@@ -116,9 +143,8 @@ struct SessionSidebar: View {
                                 Text("\(item.manifest.activeShots.count)/\(item.manifest.shots.count) fotos")
                                 Text(item.manifest.captureMode.displayName)
                                 if item.manifest.hasDepth { Image(systemName: "dot.radiowaves.left.and.right").help("Con profundidad LiDAR") }
-                                if FileManager.default.fileExists(atPath: item.folder.modelUSDZURL.path) {
-                                    Image(systemName: "cube.fill").help("Reconstruida")
-                                }
+                                if item.hasModel || item.hasUSDZ { Image(systemName: "cube.fill").help("Reconstruida") }
+                                if model.runningSessionID == item.id { ProgressView().controlSize(.mini) }
                             }
                             .font(.caption).foregroundStyle(.secondary)
                         }
@@ -153,13 +179,25 @@ struct ReceiverCard: View {
                 Text("Código para el iPhone:").font(.caption)
                 Text(model.pairingCode).font(.system(.title3, design: .monospaced)).bold().textSelection(.enabled)
                 Button { model.regeneratePairingCode() } label: { Image(systemName: "arrow.clockwise") }
-                    .buttonStyle(.borderless).help("Generar un código nuevo")
+                    .buttonStyle(.borderless).help("Generar un código nuevo: los iPhone ya enlazados tendrán que teclearlo")
             }
             if model.receivedBytes > 0 {
                 Text("Recibido: \(ByteCountFormatter.string(fromByteCount: model.receivedBytes, countStyle: .file))")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            ForEach(model.transferLog.prefix(3), id: \.self) { Text($0).font(.caption2).lineLimit(1) }
+            ForEach(model.transferLog.prefix(3)) { line in
+                Text(line.text).font(.caption2).lineLimit(1).help(line.text)
+            }
+            if !model.incompleteTransfers.isEmpty {
+                let bytes = model.incompleteTransfers.reduce(Int64(0)) { $0 + $1.bytes }
+                HStack {
+                    Text("\(model.incompleteTransfers.count) envío(s) sin terminar · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
+                        .font(.caption2).foregroundStyle(.orange)
+                    Spacer()
+                    Button("Borrar") { model.deleteIncompleteTransfers() }.controlSize(.mini)
+                        .help("Reenviar la sesión desde el iPhone la reanuda donde quedó; bórralas si ya no las quieres.")
+                }
+            }
         }
     }
 }
@@ -198,9 +236,10 @@ struct PhotosTab: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Button("Analizar nitidez (MPS)") { model.runQA(prune: false) }
-                Button("Analizar y podar automáticamente") { model.runQA(prune: true) }
-                Button("Incluir todas") { model.includeAll() }
+                Button("Analizar nitidez (MPS)") { model.runQA(prune: false) }.disabled(model.qaProgress != nil)
+                Button("Analizar y podar automáticamente") { model.runQA(prune: true) }.disabled(model.qaProgress != nil)
+                    .help("Descarta fotos movidas, quemadas o repetidas por doble toque. Lo que excluyas a mano se respeta.")
+                Button("Incluir todas") { model.includeAll() }.disabled(model.qaProgress != nil)
                 if let p = model.qaProgress { ProgressView(value: p).frame(width: 160) }
                 Spacer()
                 Text("\(item.manifest.activeShots.count) activas · \(item.manifest.shots.filter(\.excluded).count) excluidas")
@@ -262,20 +301,48 @@ struct ShotCell: View {
                 Text(reason).font(.caption2).foregroundStyle(.red).lineLimit(2)
             }
         }
-        .task(id: shot.sha256) { image = await Self.thumbnail(try? folder.resolve(shot.frameFile)) }
+        .task(id: shot.sha256) { image = await ThumbnailLoader.shared.thumbnail(for: try? folder.resolve(shot.frameFile), key: shot.sha256) }
     }
+}
 
-    static func thumbnail(_ url: URL?) async -> NSImage? {
+/// Miniaturas de la rejilla de fotos: caché por contenido, pocas decodificaciones a la vez y ninguna para celdas
+/// que ya salieron de pantalla. Antes cada celda decodificaba su foto de 48 MP entera, sin límite ni caché.
+actor ThumbnailLoader {
+    static let shared = ThumbnailLoader()
+    private let cache = NSCache<NSString, NSImage>()
+    private var running = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private static let maxConcurrent = 4
+
+    init() { cache.countLimit = 600 }
+
+    func thumbnail(for url: URL?, key: String) async -> NSImage? {
         guard let url else { return nil }
-        return await Task.detached(priority: .utility) {
-            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
-                      kCGImageSourceCreateThumbnailFromImageAlways: true,
-                      kCGImageSourceThumbnailMaxPixelSize: 320,
-                      kCGImageSourceCreateThumbnailWithTransform: true,
-                  ] as CFDictionary) else { return nil }
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        if running >= Self.maxConcurrent {
+            await withCheckedContinuation { waiters.append($0) }
+        } else {
+            running += 1
+        }
+        defer {
+            if waiters.isEmpty { running -= 1 } else { waiters.removeFirst().resume() }
+        }
+        // La celda pudo salir de pantalla mientras esperaba turno.
+        if Task.isCancelled { return nil }
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        let image = await Task.detached(priority: .utility) { () -> NSImage? in
+            guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+            // Las fotos del iPhone llevan una vista previa incrustada: si existe y basta, no se decodifica la foto entera.
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
+                kCGImageSourceThumbnailMaxPixelSize: 320,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+            ]
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
             return NSImage(cgImage: cg, size: .zero)
         }.value
+        if let image { cache.setObject(image, forKey: key as NSString) }
+        return image
     }
 }
 
@@ -341,7 +408,6 @@ struct ReconTab: View {
                     Toggle("Usar profundidad LiDAR", isOn: $model.settings.useLiDARDepth)
                         .disabled(!item.manifest.hasDepth)
                     Toggle("Ignorar caja delimitadora", isOn: $model.settings.ignoreBoundingBox)
-                    Toggle("Checkpoints (reanudar sesiones largas)", isOn: $model.settings.useCheckpoint)
                 }
                 Section("Salidas") {
                     Toggle("USDZ", isOn: $model.settings.outputs.usdz)
@@ -381,7 +447,12 @@ struct ReconMonitor: View {
                 if model.isReconstructing {
                     Button("Cancelar", role: .destructive) { model.cancelRecon() }
                 }
-                if !model.queue.isEmpty { Text("En cola: \(model.queue.count)").foregroundStyle(.secondary) }
+                if !model.queue.isEmpty {
+                    Text("En cola: \(model.queue.count)").foregroundStyle(.secondary)
+                    if model.queue.contains(item.id) {
+                        Button("Quitar de la cola") { model.removeFromQueue(item.id) }.controlSize(.small)
+                    }
+                }
                 Spacer()
                 let limits = PhotogrammetrySessionInfo.limits
                 Text("Límites: \(limits.0) px · \(limits.1) fotos").font(.caption).foregroundStyle(.secondary)
@@ -411,8 +482,12 @@ struct ReconMonitor: View {
                 }
             case .finished:
                 Label("Terminado", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            case .finishedWithWarnings(let m):
+                Label("Terminado con avisos: \(m)", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            case .cancelled:
+                Label("Cancelado: se conserva el modelo anterior", systemImage: "stop.circle.fill").foregroundStyle(.secondary)
             case .failed(let m):
-                Label(m, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
+                Label(m, systemImage: "xmark.octagon.fill").foregroundStyle(.red).textSelection(.enabled)
             }
 
             if let b = model.lastBench {
@@ -475,19 +550,26 @@ struct ModelTab: View {
     @ViewState private var points: [SIMD3<Float>] = []
     @ViewState private var millimeters = ""
 
-    var objURL: URL? { ReconOutputs.objURL(for: item.folder) }
+    /// Clave de carga: cambia la malla (nueva reconstrucción) aunque la ruta del OBJ sea la misma.
+    struct MeshKey: Hashable {
+        var session: URL
+        var stamp: Date?
+    }
 
     var body: some View {
         HSplitView {
             ZStack {
-                if let loaded {
+                if model.selectedIsReconstructing {
+                    ContentUnavailableView("Reconstruyendo…", systemImage: "cube.transparent",
+                                           description: Text("El modelo, la escala y el STL estarán disponibles al terminar."))
+                } else if let loaded {
                     ModelViewer(model: loaded, entity: entity?.entity, markers: points) { p in
                         guard let p else { return }
                         points = points.count >= 2 ? [p] : points + [p]
                     }
                 } else if let loadError {
                     ContentUnavailableView("No se pudo cargar el modelo", systemImage: "exclamationmark.triangle", description: Text(loadError))
-                } else if objURL == nil {
+                } else if !item.hasModel {
                     ContentUnavailableView("Sin modelo", systemImage: "cube.transparent",
                                            description: Text("Reconstruye con la salida OBJ activada para ver, calibrar y exportar STL."))
                 } else {
@@ -495,21 +577,29 @@ struct ModelTab: View {
                 }
             }
             .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
-            .task(id: objURL) { await load() }
+            .task(id: MeshKey(session: item.id, stamp: item.meshStamp)) { await load() }
 
             ScalePanel(item: item, points: $points, millimeters: $millimeters)
                 .frame(minWidth: 320, idealWidth: 360)
+                .disabled(model.selectedIsReconstructing)
         }
     }
 
     func load() async {
-        guard let url = objURL else { return }
+        // La malla anterior, y los puntos marcados sobre ella, no valen para la nueva.
+        loaded = nil
+        entity = nil
+        loadError = nil
+        points = []
+        guard item.hasModel, let url = ReconOutputs.objURL(for: item.folder) else { return }
         do {
             let m = try await MeshEntityBuilder.load(url)
+            let built = try await MeshEntityBuilder.entity(for: m)
+            if Task.isCancelled { return }
             loaded = m
-            entity = ModelEntityBox(entity: try await MeshEntityBuilder.entity(for: m))
+            entity = ModelEntityBox(entity: built)
         } catch {
-            loadError = error.localizedDescription
+            if !Task.isCancelled { loadError = error.localizedDescription }
         }
     }
 }
@@ -531,6 +621,10 @@ struct ScalePanel: View {
                 let s = manifest.effectiveScale
                 LabeledContent("Factor", value: String(format: "×%.5f", s.factor))
                 LabeledContent("Fuente", value: sourceName(s.source))
+                if s.source == .none {
+                    Text("Sin escala métrica, el STL no tendrá medidas reales. Usa la hoja, el LiDAR o el calibre.")
+                        .font(.caption).foregroundStyle(.red)
+                }
                 let available = manifest.availableScales
                 if available.count > 1 {
                     Picker("Preferir", selection: Binding(get: { s.source }, set: { model.setPreferredScale($0) })) {
@@ -557,12 +651,15 @@ struct ScalePanel: View {
                 } else {
                     Text("Esta sesión no tiene LiDAR (p. ej. iPhone 15 Plus): usa la hoja de calibración o el calibre.").font(.caption)
                 }
-                Button("Calcular escala LiDAR") { model.estimateLiDARScale() }
-                    .disabled(!manifest.hasDepth)
+                HStack {
+                    Button("Calcular escala LiDAR") { Task { await model.estimateLiDARScale() } }
+                        .disabled(!manifest.hasDepth || !item.hasModel || model.lidarBusy)
+                    if model.lidarBusy { ProgressView().controlSize(.small) }
+                }
             }
 
             Section("Calibre (2 puntos)") {
-                Text("Haz clic en dos puntos claros de la malla (diámetro, centros de barrenos) y escribe la medida real.")
+                Text("Haz clic en dos puntos claros de la superficie (dos aristas, los extremos de la pieza) y escribe la medida real entre ellos.")
                     .font(.caption).foregroundStyle(.secondary)
                 LabeledContent("Punto A", value: points.first.map(format) ?? "—")
                 LabeledContent("Punto B", value: points.count > 1 ? format(points[1]) : "—")
@@ -581,7 +678,9 @@ struct ScalePanel: View {
                     LabeledContent("Calibre guardado", value: String(format: "×%.5f (%.2f mm)", c.factor, c.measuredMillimeters))
                 }
                 if let d = manifest.scaleDiscrepancy {
-                    LabeledContent("Diferencia LiDAR vs calibre", value: String(format: "%.2f %%", d * 100))
+                    let against = manifest.effectiveScale.source == .caliper
+                        ? (manifest.availableScales.first { $0.source != .caliper }?.source ?? .none) : manifest.effectiveScale.source
+                    LabeledContent("Diferencia \(sourceName(against).lowercased()) vs calibre", value: String(format: "%.2f %%", d * 100))
                         .foregroundStyle(d < 0.01 ? .green : d < 0.03 ? .orange : .red)
                 }
                 Button("Borrar puntos") { points = [] }
@@ -591,11 +690,15 @@ struct ScalePanel: View {
 
             Section("Exportar") {
                 if manifest.markerScale != nil {
-                    Toggle("Apoyar la pieza como estaba sobre la hoja", isOn: Binding(get: { model.alignToSheet },
-                                                                                      set: { model.alignToSheet = $0 }))
+                    Toggle("Apoyar la pieza como estaba sobre la hoja", isOn: Binding(get: { manifest.alignToSheet ?? true },
+                                                                                      set: { model.setAlignToSheet($0) }))
                 }
-                Button("Exportar STL en milímetros") { model.exportSTL() }
-                    .buttonStyle(.borderedProminent)
+                HStack {
+                    Button("Exportar STL en milímetros") { model.exportSTL() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!item.hasModel || model.exportBusy)
+                    if model.exportBusy { ProgressView().controlSize(.small) }
+                }
                 Text("Z arriba, apoyado en la cama, escala ×\(String(format: "%.5f", manifest.effectiveScale.factor)) → part_scaled_mm.stl")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -605,14 +708,7 @@ struct ScalePanel: View {
 
     func format(_ p: SIMD3<Float>) -> String { String(format: "%.4f, %.4f, %.4f", p.x, p.y, p.z) }
 
-    func sourceName(_ s: ScaleSource) -> String {
-        switch s {
-        case .none: "Sin escala (unidades de RealityKit)"
-        case .markers: "Hoja de calibración"
-        case .lidar: "LiDAR"
-        case .caliper: "Calibre"
-        }
-    }
+    func sourceName(_ s: ScaleSource) -> String { StudioModel.scaleName(s) }
 }
 
 /// Hoja de calibración con marcadores: medidas de la hoja impresa, detección y resultado.
@@ -636,13 +732,15 @@ struct SheetSection: View {
             }
             TextField("A–B medido (mm)", text: $model.sheetMeasuredHorizontal)
             TextField("C–D medido (mm)", text: $model.sheetMeasuredVertical)
-            if model.sheetInfo.isMeasured == false {
+            if let warning = model.sheetWarning {
+                Text(warning).font(.caption).foregroundStyle(.red)
+            } else if model.sheetInfo.isMeasured == false {
                 Text("Sin medir la hoja se asume que la impresora imprimió al 100 % (suelen desviarse 0,5–1,5 %).")
                     .font(.caption).foregroundStyle(.orange)
             }
             HStack {
-                Button("Detectar hoja y calcular escala") { model.estimateMarkerScale() }
-                    .disabled(model.markerProgress != nil)
+                Button("Detectar hoja y calcular escala") { Task { await model.estimateMarkerScale() } }
+                    .disabled(model.markerProgress != nil || !item.hasModel)
                 if let p = model.markerProgress { ProgressView(value: p).frame(width: 120) }
             }
             if let e = item.manifest.markerScale {

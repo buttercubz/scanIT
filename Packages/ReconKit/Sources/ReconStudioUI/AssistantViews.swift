@@ -19,12 +19,12 @@ struct DiagnosticsTab: View {
                         Task { await assistant.runDiagnostics(folder: item.folder) }
                     } label: { Label("Generar diagnóstico", systemImage: "stethoscope") }
                     .buttonStyle(.borderedProminent)
-                    .disabled(assistant.diagnosticsStep != nil || ReconOutputs.objURL(for: item.folder) == nil)
+                    .disabled(assistant.diagnosticsStep != nil || !item.hasModel || model.selectedIsReconstructing)
                     if let step = assistant.diagnosticsStep { ProgressView().controlSize(.small); Text(step).foregroundStyle(.secondary) }
                     Spacer()
                     if let r = assistant.report { Text("Generado \(r.generatedAt.formatted(date: .abbreviated, time: .shortened))").foregroundStyle(.secondary) }
                 }
-                if ReconOutputs.objURL(for: item.folder) == nil {
+                if !item.hasModel {
                     Text("Reconstruye primero (con salida OBJ y poses) para poder diagnosticar.").foregroundStyle(.secondary)
                 }
                 if let error = assistant.error { Label(error, systemImage: "xmark.octagon").foregroundStyle(.red) }
@@ -51,9 +51,7 @@ struct DiagnosticsTab: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
                     ForEach(images, id: \.id) { ref in
                         VStack(spacing: 4) {
-                            if let image = NSImage(contentsOf: item.folder.root.appending(path: ref.file)) {
-                                Image(nsImage: image).resizable().scaledToFit().frame(height: 160)
-                            }
+                            DiskImage(url: item.folder.root.appending(path: ref.file)).frame(height: 160)
                             Text("\(ref.view.displayName) · \(ref.mode.rawValue)").font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -165,6 +163,7 @@ struct AssistantTab: View {
                             Picker("Proveedor", selection: $assistant.provider) {
                                 ForEach(ProviderID.allCases, id: \.self) { Text($0.displayName).tag($0) }
                             }
+                            .onChange(of: assistant.provider) { keyInput = "" }
                             HStack {
                                 if assistant.availableModels.isEmpty {
                                     TextField("Modelo", text: Binding(get: { assistant.model }, set: { assistant.model = $0 }))
@@ -188,25 +187,37 @@ struct AssistantTab: View {
                                 }
                             }
                             Toggle("Permitir enviar fotos de la captura (reducidas a 1280 px)", isOn: $assistant.photosAllowed)
-                            Text("Se envían al proveedor elegido el informe, renders de la malla\(assistant.photosAllowed ? " y las fotos que pida" : ""). Los datos salen del Mac: revisa la política de retención del proveedor.")
+                            Text(assistant.photosAllowed
+                                 ? "Se envían al proveedor elegido el informe, renders de la malla (con su textura) y las fotos que pida. Los datos salen del Mac: revisa la política de retención del proveedor."
+                                 : "Se envían al proveedor elegido el informe y renders sombreados de la malla, sin textura ni fotos. Los datos salen del Mac: revisa la política de retención del proveedor.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
+                        // Proveedor, modelo y clave no se tocan a mitad de una revisión.
+                        .disabled(assistant.running)
                     }
 
                     HStack {
                         Button {
-                            Task { await assistant.review(folder: item.folder) }
+                            assistant.review(folder: item.folder)
                         } label: { Label("Revisar escaneo", systemImage: "sparkles") }
                         .buttonStyle(.borderedProminent)
-                        .disabled(!assistant.canRun || ReconOutputs.objURL(for: item.folder) == nil)
-                        if assistant.running { ProgressView().controlSize(.small) }
+                        .disabled(!assistant.canRun || !item.hasModel || model.selectedIsReconstructing)
+                        if assistant.running {
+                            ProgressView().controlSize(.small)
+                            Button("Detener", role: .destructive) { assistant.stop() }
+                        }
                         Spacer()
                         if assistant.usage.input > 0 {
                             Text("\(assistant.usage.input + assistant.usage.output) tokens\(assistant.cost.map { String(format: " · ~%.3f $", $0) } ?? "")")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    if let error = assistant.error { Label(error, systemImage: "xmark.octagon").foregroundStyle(.red).font(.caption) }
+                    if !assistant.running, let reason = assistant.blockedReason ?? (item.hasModel ? nil : "Reconstruye primero la sesión.") {
+                        Text(reason).font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let error = assistant.error {
+                        Label(error, systemImage: "xmark.octagon").foregroundStyle(.red).font(.caption).textSelection(.enabled)
+                    }
 
                     if let report = assistant.assistantReport {
                         GroupBox("Hallazgos · \(report.model)") {
@@ -255,12 +266,18 @@ struct AssistantTab: View {
 
             // Conversación
             VStack(spacing: 0) {
-                List(assistant.chat) { item in ChatRow(item: item) }
-                    .listStyle(.plain)
+                ScrollViewReader { proxy in
+                    List(assistant.chat) { item in ChatRow(item: item).id(item.id) }
+                        .listStyle(.plain)
+                        .onChange(of: assistant.chat.count) {
+                            if let last = assistant.chat.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                        }
+                }
                 HStack {
-                    TextField("Pregunta al asistente sobre este escaneo…", text: $question)
+                    TextField(assistant.canAsk || assistant.running ? "Pregunta al asistente sobre este escaneo…"
+                              : "Lanza una revisión para poder preguntar", text: $question)
                         .onSubmit { send() }
-                    Button("Enviar") { send() }.disabled(question.isEmpty || assistant.running || assistant.chat.isEmpty)
+                    Button("Enviar") { send() }.disabled(question.isEmpty || !assistant.canAsk)
                 }
                 .padding(8)
             }
@@ -270,9 +287,27 @@ struct AssistantTab: View {
     }
 
     func send() {
+        // La tecla Retorno llega aquí aunque el botón esté desactivado: misma condición que el botón.
+        guard assistant.canAsk, !question.isEmpty else { return }
         let q = question
         question = ""
-        Task { await assistant.ask(q) }
+        assistant.ask(q)
+    }
+}
+
+/// Imagen del disco cargada fuera del cuerpo de la vista (antes se releía del disco en cada redibujado).
+struct DiskImage: View {
+    let url: URL
+    @ViewState private var image: NSImage?
+
+    var body: some View {
+        ZStack {
+            if let image { Image(nsImage: image).resizable().scaledToFit() } else { Rectangle().fill(.quaternary) }
+        }
+        .task(id: url) {
+            let url = url
+            image = await Task.detached(priority: .utility) { NSImage(contentsOf: url) }.value
+        }
     }
 }
 

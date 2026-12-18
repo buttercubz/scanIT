@@ -45,7 +45,19 @@ public struct AssistantReport: Codable, Sendable {
 /// Herramientas que el asistente puede llamar. Todas de solo lectura sobre la sesión: no editan la malla ni `session.json`.
 public final class AssistantToolbox: @unchecked Sendable {
     public let context: Diagnostics.Context
-    public let photosAllowed: Bool
+    /// Permiso para enviar fotos reales de la captura. Se puede cambiar a mitad de conversación (la interfaz lo refleja
+    /// al instante: el permiso que vale es el del momento de cada petición de fotos).
+    public var photosAllowed: Bool {
+        get { lock.withLock { _photosAllowed } }
+        set { lock.withLock { _photosAllowed = newValue } }
+    }
+    private var _photosAllowed: Bool
+    /// El informe de diagnóstico ya viaja en el primer mensaje de la revisión.
+    public var reportAlreadySent: Bool {
+        get { lock.withLock { _reportAlreadySent } }
+        set { lock.withLock { _reportAlreadySent = newValue } }
+    }
+    private var _reportAlreadySent = false
     private let lock = NSLock()
     private(set) var findings: (summary: String, items: [AssistantFinding], plan: [RecaptureStep])?
     private(set) var proposals: [DimensionMatchProposal] = []
@@ -54,7 +66,7 @@ public final class AssistantToolbox: @unchecked Sendable {
 
     public init(context: Diagnostics.Context, photosAllowed: Bool) {
         self.context = context
-        self.photosAllowed = photosAllowed
+        self._photosAllowed = photosAllowed
     }
 
     public var reportedFindings: (summary: String, items: [AssistantFinding], plan: [RecaptureStep])? { lock.withLock { findings } }
@@ -139,6 +151,8 @@ public final class AssistantToolbox: @unchecked Sendable {
         let report = context.report
         switch name {
         case "get_diagnostics":
+            // Reenviarlo duplicaría ~25 000 tokens que el modelo ya tiene delante.
+            if reportAlreadySent { return [.text("El informe completo ya está en el primer mensaje de esta conversación y no ha cambiado.")] }
             return [.text(try Self.compactJSON(report))]
 
         case "render_view":

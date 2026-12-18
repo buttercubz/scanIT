@@ -18,29 +18,92 @@ public enum QualityAnalyzer {
         force: Bool = false,
         progress: (@Sendable (Progress) -> Void)? = nil
     ) throws -> [Int: FrameQuality] {
-        var manifest = try folder.readManifest()
+        let shots = try folder.readManifest().shots
+        guard !shots.isEmpty else { return [:] }
         let scorer = try SharpnessScorer(analysisLongSide: analysisLongSide)
-        var result: [Int: FrameQuality] = [:]
-        for (n, shot) in manifest.shots.enumerated() {
-            defer { progress?(Progress(done: n + 1, total: manifest.shots.count, index: shot.index)) }
-            if !force, let cached = folder.readMeta(index: shot.index),
-               cached.scorerVersion == SharpnessScorer.version, cached.frameSHA256 == shot.sha256,
-               let q = cached.quality, q.analysisSize.width * q.analysisSize.height > 0,
-               max(q.analysisSize.width, q.analysisSize.height) <= analysisLongSide {
-                result[shot.index] = q
-                continue
-            }
-            let quality = try autoreleasepool { try scorer.score(imageAt: try folder.resolve(shot.frameFile)) }
-            result[shot.index] = quality
-            let pitch = shot.gravity.map { pitchDegrees(gravity: $0) }
-            try folder.writeMeta(FrameMeta(index: shot.index, quality: quality, estimatedPitchDegrees: pitch,
-                                           scorerVersion: SharpnessScorer.version, frameSHA256: shot.sha256))
-            if let i = manifest.shots.firstIndex(where: { $0.index == shot.index }) {
-                manifest.shots[i].metaFile = SessionFolder.metaFileName(index: shot.index)
+        let state = AnalysisState(total: shots.count, progress: progress)
+        // Varias fotos a la vez: la decodificación (lo lento) va en paralelo y solo el tramo de GPU se serializa.
+        // No más de 4: cada foto de 48 MP ocupa ~200 MB mientras se decodifica.
+        let workers = min(4, max(1, ProcessInfo.processInfo.activeProcessorCount / 2), shots.count)
+        DispatchQueue.concurrentPerform(iterations: workers) { _ in
+            while let n = state.next(), !Task.isCancelled {
+                let shot = shots[n]
+                defer { state.finished(shot.index) }
+                if !force, let cached = folder.readMeta(index: shot.index),
+                   cached.scorerVersion == SharpnessScorer.version, cached.frameSHA256 == shot.sha256,
+                   let q = cached.quality, q.analysisSize.width * q.analysisSize.height > 0,
+                   // Las puntuaciones solo son comparables al mismo tamaño de análisis.
+                   cached.analysisLongSide == analysisLongSide {
+                    state.store(shot, quality: q, written: false)
+                    continue
+                }
+                do {
+                    let quality = try autoreleasepool { try scorer.score(imageAt: try folder.resolve(shot.frameFile)) }
+                    let pitch = shot.gravity.map { pitchDegrees(gravity: $0) }
+                    try folder.writeMeta(FrameMeta(index: shot.index, quality: quality, estimatedPitchDegrees: pitch,
+                                                   scorerVersion: SharpnessScorer.version, frameSHA256: shot.sha256,
+                                                   analysisLongSide: analysisLongSide))
+                    state.store(shot, quality: quality, written: true)
+                } catch {
+                    // Una foto ilegible no tumba el análisis de las demás.
+                    state.fail(shot.index, error.localizedDescription)
+                }
             }
         }
-        try folder.writeManifest(manifest)
+        try Task.checkCancellation()
+        let (result, analyzed, failures) = state.snapshot()
+        if result.isEmpty, let first = failures.first { throw ScanCoreError.imageDecodingFailed("#\(first.key): \(first.value)") }
+        // Se actualiza solo `metaFile`, sobre el manifest actual: durante el análisis el usuario pudo excluir fotos
+        // o el iPhone pudo sincronizar otras nuevas.
+        if !analyzed.isEmpty {
+            try folder.updateManifest { m in
+                for i in m.shots.indices where analyzed[m.shots[i].index] == m.shots[i].sha256 {
+                    m.shots[i].metaFile = SessionFolder.metaFileName(index: m.shots[i].index)
+                }
+            }
+        }
         return result
+    }
+
+    /// Estado compartido del análisis en paralelo.
+    private final class AnalysisState: @unchecked Sendable {
+        private let lock = NSLock()
+        private let total: Int
+        private let progress: (@Sendable (Progress) -> Void)?
+        private var cursor = 0
+        private var done = 0
+        private var result: [Int: FrameQuality] = [:]
+        private var analyzed: [Int: String] = [:]
+        private var failures: [Int: String] = [:]
+
+        init(total: Int, progress: (@Sendable (Progress) -> Void)?) {
+            self.total = total
+            self.progress = progress
+        }
+
+        func next() -> Int? {
+            lock.withLock {
+                guard cursor < total else { return nil }
+                defer { cursor += 1 }
+                return cursor
+            }
+        }
+
+        func store(_ shot: ShotRecord, quality: FrameQuality, written: Bool) {
+            lock.withLock {
+                result[shot.index] = quality
+                if written { analyzed[shot.index] = shot.sha256 }
+            }
+        }
+
+        func fail(_ index: Int, _ reason: String) { lock.withLock { failures[index] = reason } }
+
+        func finished(_ index: Int) {
+            let n = lock.withLock { () -> Int in done += 1; return done }
+            progress?(Progress(done: n, total: total, index: index))
+        }
+
+        func snapshot() -> ([Int: FrameQuality], [Int: String], [Int: String]) { lock.withLock { (result, analyzed, failures) } }
     }
 
     /// Elevación de la cámara trasera sobre el horizonte, en grados (negativo = picado hacia la pieza).
@@ -60,10 +123,10 @@ public enum Curation {
         public var relativeSharpnessFloor = 0.35
         public var maxClippedHighFraction = 0.25
         public var maxClippedLowFraction = 0.45
-        /// Dos tomas consecutivas forman ráfaga si están a menos de este tiempo…
-        public var burstWindowSeconds = 1.5
-        /// …y a menos de este ángulo de guiñada (si se conoce).
-        public var burstYawToleranceDegrees = 6.0
+        /// Una ráfaga son tomas casi idénticas (doble toque): todas a menos de este tiempo de la primera…
+        public var burstWindowSeconds = 0.8
+        /// …y a menos de este ángulo de guiñada de la primera. Sin rumbo conocido no se considera ráfaga.
+        public var burstYawToleranceDegrees = 2.0
         /// Nunca dejar menos fotos que esto: se recuperan las mejores descartadas.
         public var minimumKept = 20
 
@@ -76,8 +139,14 @@ public enum Curation {
         public var reason: String?
     }
 
-    public static func prune(shots: [ShotRecord], quality: [Int: FrameQuality], options: Options = Options()) -> [Decision] {
-        var decisions: [Int: Decision] = Dictionary(uniqueKeysWithValues: shots.map { ($0.index, Decision(index: $0.index, keep: true, reason: nil)) })
+    public static func prune(shots allShots: [ShotRecord], quality: [Int: FrameQuality], options: Options = Options()) -> [Decision] {
+        // Lo que el usuario excluyó a mano no compite: si ganara una ráfaga, se perderían las demás por una foto
+        // que de todos modos no se va a usar.
+        func isManual(_ s: ShotRecord) -> Bool { s.excluded && s.exclusionReason == manualExclusionReason }
+        let shots = allShots.filter { !isManual($0) }
+        var decisions: [Int: Decision] = Dictionary(shots.map { ($0.index, Decision(index: $0.index, keep: true, reason: nil)) },
+                                                    uniquingKeysWith: { a, _ in a })
+        for s in allShots where isManual(s) { decisions[s.index] = Decision(index: s.index, keep: false, reason: manualExclusionReason) }
         let scored = shots.compactMap { quality[$0.index]?.laplacianVariance }.sorted()
         let median = scored.isEmpty ? 0 : scored[scored.count / 2]
 
@@ -110,7 +179,9 @@ public enum Curation {
             }
         }
         for shot in ordered {
-            if let last = group.last, belongsToBurst(shot, after: last, options: options) {
+            // Se compara con la PRIMERA toma del grupo: comparando con la anterior, una vuelta entera a ritmo constante
+            // se encadenaba en una sola "ráfaga" y la sesión se quedaba en 20 fotos.
+            if let first = group.first, belongsToBurst(shot, after: first, options: options) {
                 group.append(shot)
             } else {
                 flush()
@@ -120,7 +191,7 @@ public enum Curation {
         flush()
 
         // 3. Suelo de seguridad.
-        var kept = decisions.values.filter(\.keep).count
+        var kept = shots.filter { decisions[$0.index]?.keep == true }.count
         if kept < min(options.minimumKept, shots.count) {
             let recoverable = shots
                 .filter { decisions[$0.index]?.keep == false }
@@ -130,7 +201,7 @@ public enum Curation {
                 kept += 1
             }
         }
-        return shots.map { decisions[$0.index]! }
+        return allShots.compactMap { decisions[$0.index] }
     }
 
     static func belongsToBurst(_ shot: ShotRecord, after previous: ShotRecord, options: Options) -> Bool {
@@ -139,18 +210,22 @@ public enum Curation {
               shot.imageSize == previous.imageSize,
               shot.capturedAt.timeIntervalSince(previous.capturedAt) <= options.burstWindowSeconds
         else { return false }
-        if let a = shot.yawDegrees, let b = previous.yawDegrees {
-            let d = abs(a - b).truncatingRemainder(dividingBy: 360)
-            return min(d, 360 - d) <= options.burstYawToleranceDegrees
-        }
-        return true
+        // Sin rumbo (fotos importadas, otra cámara) no se puede saber si dos tomas son la misma: no se poda.
+        guard let a = shot.yawDegrees, let b = previous.yawDegrees else { return false }
+        let d = abs(a - b).truncatingRemainder(dividingBy: 360)
+        return min(d, 360 - d) <= options.burstYawToleranceDegrees
     }
 
-    /// Aplica las decisiones al manifest (respeta exclusiones manuales previas solo si `keepManual`).
+    /// Motivo con el que la interfaz marca una foto excluida a mano.
+    public static let manualExclusionReason = "Excluida a mano"
+
+    /// Aplica las decisiones al manifest. Las fotos que el usuario excluyó a mano siguen excluidas:
+    /// la poda automática no deshace una decisión suya.
     public static func apply(_ decisions: [Decision], to manifest: inout SessionManifest) {
-        let byIndex = Dictionary(uniqueKeysWithValues: decisions.map { ($0.index, $0) })
+        let byIndex = Dictionary(decisions.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
         for i in manifest.shots.indices {
             guard let d = byIndex[manifest.shots[i].index] else { continue }
+            if manifest.shots[i].excluded, manifest.shots[i].exclusionReason == manualExclusionReason { continue }
             manifest.shots[i].excluded = !d.keep
             manifest.shots[i].exclusionReason = d.keep ? nil : d.reason
         }

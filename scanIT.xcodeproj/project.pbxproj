@@ -1,0 +1,424 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		3FE207C82EB6F9AC133B5A4E /* ScanCore in Frameworks */ = {isa = PBXBuildFile; productRef = 25AB536CE3B66B6A433F9320 /* ScanCore */; };
+		F58042AFD4F928C71D5B08D1 /* ReconStudioUI in Frameworks */ = {isa = PBXBuildFile; productRef = 3ED6025ED618500DF1454750 /* ReconStudioUI */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		1B4CB340FA88B4839F1C3F9D /* ReconStudio-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "ReconStudio-Info.plist"; sourceTree = "<group>"; };
+		4219E6C426E12EE9C0D3943F /* CaptureApp-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "CaptureApp-Info.plist"; sourceTree = "<group>"; };
+		A6B10ED70B810C0252B40B8A /* ReconStudio.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ReconStudio.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B5A65177110BD491FB106729 /* CaptureApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CaptureApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		30F0716205D4654CED1158DD /* ReconStudio */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = ReconStudio;
+			path = Apps/ReconStudio;
+			sourceTree = "<group>";
+		};
+		4B820D5AD4F921DDA765BACB /* CaptureApp */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = CaptureApp;
+			path = Apps/CaptureApp;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		52B7FB95F809F2390ECA3556 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F58042AFD4F928C71D5B08D1 /* ReconStudioUI in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		56DD57E35F961BD28F3A9FFC /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3FE207C82EB6F9AC133B5A4E /* ScanCore in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		4BB5AC03393514A814DA1083 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				4219E6C426E12EE9C0D3943F /* CaptureApp-Info.plist */,
+				1B4CB340FA88B4839F1C3F9D /* ReconStudio-Info.plist */,
+			);
+			name = Config;
+			path = Apps/Config;
+			sourceTree = "<group>";
+		};
+		86024CAD1E83101D97359D73 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B5A65177110BD491FB106729 /* CaptureApp.app */,
+				A6B10ED70B810C0252B40B8A /* ReconStudio.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		8D3FC6DB5D0827F168A73277 = {
+			isa = PBXGroup;
+			children = (
+				4B820D5AD4F921DDA765BACB /* CaptureApp */,
+				30F0716205D4654CED1158DD /* ReconStudio */,
+				4BB5AC03393514A814DA1083 /* Config */,
+				86024CAD1E83101D97359D73 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		55BF935972739FEA06033775 /* CaptureApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CC032F0211BC564B9A0A475E /* Build configuration list for PBXNativeTarget "CaptureApp" */;
+			buildPhases = (
+				C6EFCC3E57071DF84EB32317 /* Sources */,
+				56DD57E35F961BD28F3A9FFC /* Frameworks */,
+				F074818967CB2ACA3C936D44 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				4B820D5AD4F921DDA765BACB /* CaptureApp */,
+			);
+			name = CaptureApp;
+			packageProductDependencies = (
+				25AB536CE3B66B6A433F9320 /* ScanCore */,
+			);
+			productName = CaptureApp;
+			productReference = B5A65177110BD491FB106729 /* CaptureApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+		625A271AD4F4F0F7AF95C167 /* ReconStudio */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BD1829918703FDB40EA64E20 /* Build configuration list for PBXNativeTarget "ReconStudio" */;
+			buildPhases = (
+				0178205FC7F6D8EC953AC986 /* Sources */,
+				52B7FB95F809F2390ECA3556 /* Frameworks */,
+				737ECE676138DA4025E317CF /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				30F0716205D4654CED1158DD /* ReconStudio */,
+			);
+			name = ReconStudio;
+			packageProductDependencies = (
+				3ED6025ED618500DF1454750 /* ReconStudioUI */,
+			);
+			productName = ReconStudio;
+			productReference = A6B10ED70B810C0252B40B8A /* ReconStudio.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		46F86FAA6BBF9AC94A7E4595 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					55BF935972739FEA06033775 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+					625A271AD4F4F0F7AF95C167 = {
+						CreatedOnToolsVersion = 27.3;
+					};
+				};
+			};
+			buildConfigurationList = 7628E8A748B5F09BA65FA9BF /* Build configuration list for PBXProject "scanIT" */;
+			developmentRegion = es;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				es,
+				Base,
+			);
+			mainGroup = 8D3FC6DB5D0827F168A73277;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				2BBAD5372E1523AAC18CFDD6 /* XCLocalSwiftPackageReference "Packages/ScanCore" */,
+				731B005A850DFB84D926E1AA /* XCLocalSwiftPackageReference "Packages/ReconKit" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 86024CAD1E83101D97359D73 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				55BF935972739FEA06033775 /* CaptureApp */,
+				625A271AD4F4F0F7AF95C167 /* ReconStudio */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		737ECE676138DA4025E317CF /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F074818967CB2ACA3C936D44 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		0178205FC7F6D8EC953AC986 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C6EFCC3E57071DF84EB32317 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		133A040E26D8C96BD97E6988 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEVELOPMENT_TEAM = V6X9QP25Z6;
+				INFOPLIST_FILE = "Apps/Config/CaptureApp-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = scanIT;
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSCameraUsageDescription = "scanIT usa la cámara trasera con foco, exposición y balance de blancos bloqueados para fotogrametría.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Para enviar las sesiones y la vista previa en vivo a ReconStudio en tu Mac por Wi‑Fi.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "La gravedad y la orientación de cada foto ayudan a reconstruir y a guiar los anillos de captura.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIFileSharingEnabled = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIRequiresFullScreen = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.scanit.capture;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		180F96A0E9C1B955D033405D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = "Apps/Config/ReconStudio-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = ReconStudio;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Para recibir sesiones de fotogrametría y la vista previa en vivo desde scanIT en el iPhone.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.scanit.reconstudio;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+			};
+			name = Debug;
+		};
+		4257995D5FEB097455192277 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.2;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		4C37A3A059B039938C21D537 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "-";
+				COMBINE_HIDPI_IMAGES = YES;
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = "Apps/Config/ReconStudio-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = ReconStudio;
+				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
+				INFOPLIST_KEY_NSHumanReadableCopyright = "";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Para recibir sesiones de fotogrametría y la vista previa en vivo desde scanIT en el iPhone.";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.scanit.reconstudio;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+			};
+			name = Release;
+		};
+		84AC9CA9CB42B73E834FA803 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEVELOPMENT_TEAM = V6X9QP25Z6;
+				INFOPLIST_FILE = "Apps/Config/CaptureApp-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = scanIT;
+				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
+				INFOPLIST_KEY_NSCameraUsageDescription = "scanIT usa la cámara trasera con foco, exposición y balance de blancos bloqueados para fotogrametría.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Para enviar las sesiones y la vista previa en vivo a ReconStudio en tu Mac por Wi‑Fi.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "La gravedad y la orientación de cada foto ayudan a reconstruir y a guiar los anillos de captura.";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UIFileSharingEnabled = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UIRequiresFullScreen = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.scanit.capture;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		CE7A3CB3B7BB14CB7E72BBF7 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_STYLE = Automatic;
+				COPY_PHASE_STRIP = NO;
+				CURRENT_PROJECT_VERSION = 1;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				DEVELOPMENT_TEAM = "";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 18.0;
+				LOCALIZATION_PREFERS_STRING_CATALOGS = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.2;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		7628E8A748B5F09BA65FA9BF /* Build configuration list for PBXProject "scanIT" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4257995D5FEB097455192277 /* Debug */,
+				CE7A3CB3B7BB14CB7E72BBF7 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BD1829918703FDB40EA64E20 /* Build configuration list for PBXNativeTarget "ReconStudio" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				180F96A0E9C1B955D033405D /* Debug */,
+				4C37A3A059B039938C21D537 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		CC032F0211BC564B9A0A475E /* Build configuration list for PBXNativeTarget "CaptureApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				84AC9CA9CB42B73E834FA803 /* Debug */,
+				133A040E26D8C96BD97E6988 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		2BBAD5372E1523AAC18CFDD6 /* XCLocalSwiftPackageReference "Packages/ScanCore" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/ScanCore;
+		};
+		731B005A850DFB84D926E1AA /* XCLocalSwiftPackageReference "Packages/ReconKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/ReconKit;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		25AB536CE3B66B6A433F9320 /* ScanCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ScanCore;
+		};
+		3ED6025ED618500DF1454750 /* ReconStudioUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ReconStudioUI;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+}

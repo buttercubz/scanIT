@@ -1,11 +1,13 @@
 import AppKit
 import UniformTypeIdentifiers
 import Foundation
+import ImageIO
+import Network
 import Observation
 import ReconEngine
 import ScanCore
 
-/// Estado de ReconStudio: biblioteca de sesiones, receptor Wi‑Fi, QA, cola de reconstrucción y escala.
+/// Estado de ReconStudio: biblioteca de sesiones, receptor Wi‑Fi, captura en vivo, QA, cola de reconstrucción y escala.
 @MainActor
 @Observable
 public final class StudioModel {
@@ -13,8 +15,16 @@ public final class StudioModel {
         public var id: URL { folder.root }
         public var folder: SessionFolder
         public var manifest: SessionManifest
+        /// Hay una malla OBJ reconstruida (necesaria para escala, STL y diagnóstico).
+        public var hasModel = false
+        public var hasUSDZ = false
+        /// Fecha de la malla: cambia con cada reconstrucción, y con ella todo lo que dependa de sus coordenadas.
+        public var meshStamp: Date?
 
-        public static func == (a: SessionItem, b: SessionItem) -> Bool { a.id == b.id && a.manifest == b.manifest }
+        public static func == (a: SessionItem, b: SessionItem) -> Bool {
+            a.id == b.id && a.manifest == b.manifest && a.hasModel == b.hasModel && a.hasUSDZ == b.hasUSDZ && a.meshStamp == b.meshStamp
+        }
+
         public func hash(into h: inout Hasher) { h.combine(id) }
     }
 
@@ -22,6 +32,9 @@ public final class StudioModel {
         case idle
         case running(label: String)
         case finished
+        /// Terminó, pero con avisos (alguna salida falló).
+        case finishedWithWarnings(String)
+        case cancelled
         case failed(String)
     }
 
@@ -33,13 +46,59 @@ public final class StudioModel {
         public var text: String
     }
 
+    public struct TransferLine: Identifiable {
+        public let id = UUID()
+        public var text: String
+    }
+
+    /// Aviso inferior, con una acción opcional (p. ej. abrir la sesión recién recibida sin robar la selección).
+    public struct Banner: Equatable {
+        public var text: String
+        public var actionTitle: String?
+        public var action: BannerAction?
+    }
+
+    public enum BannerAction: Equatable {
+        case openSession(URL)
+        case showLive
+    }
+
+    /// Carpeta de una transferencia que nunca llegó a completarse (sin `session.json`).
+    public struct IncompleteTransfer: Identifiable, Equatable, Sendable {
+        public var id: URL { url }
+        public var url: URL
+        public var bytes: Int64
+    }
+
+    /// Lo que se sabe de la captura que un iPhone está haciendo ahora mismo.
+    public struct LiveCapture {
+        public var deviceName: String
+        public var isConnected = true
+        public var state: LiveCaptureState?
+        /// Último fotograma de la cámara del iPhone.
+        public var preview: CGImage?
+        public var framesReceived = 0
+        /// Carpeta de la sesión en el Mac, cuando ya ha llegado alguna foto.
+        public var sessionRoot: URL?
+        public var feedback: LiveFeedback?
+        /// Mapa de cobertura de la última vista previa 3D.
+        public var coverage: CGImage?
+        public var previewRunning = false
+        /// Cambia cuando hay un modelo de vista previa nuevo que cargar en el visor.
+        public var previewModelStamp: Date?
+        public var previewSeconds: Double?
+        public var previewTriangles: Int?
+    }
+
     // MARK: Biblioteca
 
     public var sessionsRoot: URL
     public var sessions: [SessionItem] = []
     public var selectedID: URL?
     public var selected: SessionItem? { sessions.first { $0.id == selectedID } }
-    public var banner: String?
+    public var banner: Banner?
+    public var incompleteTransfers: [IncompleteTransfer] = []
+    public var isImporting = false
 
     // MARK: Receptor Wi‑Fi
 
@@ -47,9 +106,22 @@ public final class StudioModel {
     public var serviceName: String
     public var isServerRunning = false
     public var serverStatus = "Detenido"
-    public var transferLog: [String] = []
+    public var transferLog: [TransferLine] = []
     public var receivedBytes: Int64 = 0
     private var server: TransferServer?
+    /// Conexiones de archivos abiertas por sesión (un envío usa varias; se registra una sola línea).
+    private var fileLanes: [UUID: Int] = [:]
+    private var didAutostart = false
+    private var restartAttempts = 0
+
+    // MARK: Captura en vivo
+
+    public var live: LiveCapture?
+    /// El panel de detalle muestra la captura en vivo en vez de la sesión seleccionada.
+    public var showLive = false
+    private var coordinator: LiveCoordinator?
+    private let reconBusy = BusyFlag()
+    private let previewSlot = PreviewSlot()
 
     // MARK: QA
 
@@ -68,14 +140,15 @@ public final class StudioModel {
     public var lastBench: BenchRecord?
     public var queue: [URL] = []
     private var runner: ReconRunner?
-    private var runningSessionID: URL?
+    /// Sesión que se está reconstruyendo (o cuyas escalas se están recalculando tras reconstruir).
+    public private(set) var runningSessionID: URL?
 
     public let memoryTier = ReconSettings.memoryTier()
 
     /// Diagnóstico y asistente con LLM de la sesión seleccionada.
     public let assistant = AssistantModel()
 
-    // MARK: Hoja de calibración
+    // MARK: Hoja de calibración y escala
 
     /// Medidas de la hoja impresa con el calibre (se recuerdan entre sesiones: es la misma hoja).
     public var sheetMeasuredHorizontal = UserDefaults.standard.string(forKey: "sheetMeasuredHorizontal") ?? "" {
@@ -85,12 +158,23 @@ public final class StudioModel {
         didSet { UserDefaults.standard.set(sheetMeasuredVertical, forKey: "sheetMeasuredVertical") }
     }
     public var markerProgress: Double?
-    public var alignToSheet = true
+    public var lidarBusy = false
+    public var exportBusy = false
 
     public var sheetInfo: CalibrationSheetInfo {
         func parse(_ s: String) -> Double? { Double(s.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)) }
         return CalibrationSheetInfo(measuredHorizontalMillimeters: parse(sheetMeasuredHorizontal),
                                     measuredVerticalMillimeters: parse(sheetMeasuredVertical))
+    }
+
+    /// Texto de aviso si las medidas tecleadas de la hoja no son creíbles o se desvían mucho del nominal.
+    public var sheetWarning: String? {
+        let info = sheetInfo
+        do { try info.validate() } catch { return error.localizedDescription }
+        if let d = info.maxDeviation, d > 0.02 {
+            return String(format: "La hoja se desvía un %.1f %% del tamaño nominal: comprueba la medida (lo habitual es 0,5–1,5 %%).", d * 100)
+        }
+        return nil
     }
 
     public init(sessionsRoot: URL? = nil) {
@@ -105,28 +189,68 @@ public final class StudioModel {
         pairingCode = code
         serviceName = "ReconStudio · \(Host.current().localizedName ?? "Mac")"
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        assistant.onSessionChanged = { [weak self] folder in self?.refresh(folder.root) }
+        // Carpetas de trabajo que RealityKit dejó de ejecuciones anteriores cerradas a medias.
+        Task.detached(priority: .utility) { ReconRunner.sweepStaleWorkFolders() }
         reload()
     }
 
     // MARK: - Biblioteca
 
+    private static func makeItem(_ url: URL) -> SessionItem? {
+        let folder = SessionFolder(root: url)
+        guard let manifest = try? folder.readManifest() else { return nil }
+        var item = SessionItem(folder: folder, manifest: manifest)
+        if let obj = ReconOutputs.objURL(for: folder) {
+            item.hasModel = true
+            item.meshStamp = try? obj.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        }
+        item.hasUSDZ = FileManager.default.fileExists(atPath: folder.modelUSDZURL.path)
+        return item
+    }
+
     public func reload() {
         let dirs = (try? FileManager.default.contentsOfDirectory(at: sessionsRoot, includingPropertiesForKeys: [.isDirectoryKey],
                                                                  options: [.skipsHiddenFiles])) ?? []
-        sessions = dirs.compactMap { url in
-            let folder = SessionFolder(root: url)
-            guard let m = try? folder.readManifest() else { return nil }
-            return SessionItem(folder: folder, manifest: m)
-        }
-        .sorted { $0.manifest.createdAt > $1.manifest.createdAt }
-        if selectedID == nil || selected == nil {
+        sessions = dirs.compactMap(Self.makeItem).sorted { $0.manifest.createdAt > $1.manifest.createdAt }
+        scanIncompleteTransfers(dirs)
+        if selected == nil {
+            selectedID = nil
             select(sessions.first?.id) // carga también sus ajustes guardados
         } else {
             loadCachedQuality()
         }
     }
 
+    /// Relee una sola sesión del disco (la añade si es nueva, la quita si ya no existe).
+    public func refresh(_ id: URL) {
+        let index = sessions.firstIndex { $0.id == id }
+        guard let item = Self.makeItem(id) else {
+            if let index {
+                sessions.remove(at: index)
+                if selectedID == id {
+                    selectedID = nil
+                    select(sessions.first?.id)
+                }
+            }
+            return
+        }
+        if let index {
+            if sessions[index] != item { sessions[index] = item }
+        } else {
+            sessions.append(item)
+            sessions.sort { $0.manifest.createdAt > $1.manifest.createdAt }
+        }
+    }
+
     public func select(_ id: URL?) {
+        // Un clic en el hueco vacío de la lista no deselecciona: se quedaría la app sin nada que mostrar.
+        guard let id else {
+            if sessions.isEmpty { selectedID = nil; quality = [:] }
+            return
+        }
+        showLive = false
+        guard id != selectedID else { return }
         selectedID = id
         loadCachedQuality()
         if let s = selected, let saved = ReconSettings.load(from: s.folder.exportsDirectory.appending(path: "recon_settings.json")) {
@@ -134,39 +258,55 @@ public final class StudioModel {
         }
     }
 
-    func refreshSelected() {
-        guard let i = sessions.firstIndex(where: { $0.id == selectedID }),
-              let m = try? sessions[i].folder.readManifest() else { return }
-        sessions[i].manifest = m
-    }
-
     private func loadCachedQuality() {
         guard let s = selected else { quality = [:]; return }
-        var q: [Int: FrameQuality] = [:]
-        for shot in s.manifest.shots {
-            if let meta = s.folder.readMeta(index: shot.index), meta.frameSHA256 == shot.sha256, let quality = meta.quality {
-                q[shot.index] = quality
-            }
+        let folder = s.folder, shots = s.manifest.shots, id = s.id
+        // Cientos de `meta/*.json`: fuera del hilo principal.
+        Task {
+            let loaded = await Task.detached(priority: .userInitiated) { () -> [Int: FrameQuality] in
+                var q: [Int: FrameQuality] = [:]
+                for shot in shots {
+                    if let meta = folder.readMeta(index: shot.index), meta.frameSHA256 == shot.sha256, let quality = meta.quality {
+                        q[shot.index] = quality
+                    }
+                }
+                return q
+            }.value
+            if selectedID == id { quality = loaded }
         }
-        quality = q
     }
 
     /// Importa una carpeta: una sesión completa (con `session.json`) o fotos sueltas (AirDrop, app Cámara).
+    /// Copiar y calcular el SHA-256 de cientos de fotos tarda: se hace fuera del hilo principal.
     public func importFolder(_ url: URL) {
-        let fm = FileManager.default
-        let source = SessionFolder(root: url)
+        guard !isImporting else { return }
+        isImporting = true
         let destination = sessionsRoot.appending(path: "\(url.lastPathComponent)-\(UUID().uuidString.prefix(6))", directoryHint: .isDirectory)
-        do {
-            if source.hasManifest {
-                try fm.copyItem(at: url, to: destination)
-            } else {
-                try SessionFolder.importLooseImages(from: url, into: destination, name: url.lastPathComponent)
+        say("Importando «\(url.lastPathComponent)»…")
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<Void, any Error> in
+                let fm = FileManager.default
+                do {
+                    if SessionFolder(root: url).hasManifest {
+                        try fm.copyItem(at: url, to: destination)
+                    } else {
+                        try SessionFolder.importLooseImages(from: url, into: destination, name: url.lastPathComponent)
+                    }
+                    return .success(())
+                } catch {
+                    try? fm.removeItem(at: destination) // nada a medias en la biblioteca
+                    return .failure(error)
+                }
+            }.value
+            isImporting = false
+            switch result {
+            case .success:
+                refresh(destination.standardizedFileURL)
+                select(destination.standardizedFileURL)
+                say("Importada «\(url.lastPathComponent)»")
+            case .failure(let error):
+                say("No se pudo importar: \(error.localizedDescription)")
             }
-            reload()
-            selectedID = destination.standardizedFileURL
-            banner = "Importada «\(url.lastPathComponent)»"
-        } catch {
-            banner = "No se pudo importar: \(error.localizedDescription)"
         }
     }
 
@@ -174,14 +314,73 @@ public final class StudioModel {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    public func say(_ text: String, actionTitle: String? = nil, action: BannerAction? = nil) {
+        banner = Banner(text: text, actionTitle: actionTitle, action: action)
+    }
+
+    public func perform(_ action: BannerAction) {
+        switch action {
+        case .openSession(let id): select(id)
+        case .showLive: showLive = true
+        }
+        banner = nil
+    }
+
+    // MARK: - Transferencias incompletas
+
+    private func scanIncompleteTransfers(_ dirs: [URL]) {
+        let receiving = Set(fileLanes.keys.map(\.uuidString))
+        let candidates = dirs.filter {
+            !SessionFolder(root: $0).hasManifest && !receiving.contains($0.lastPathComponent) && UUID(uuidString: $0.lastPathComponent) != nil
+        }
+        guard !candidates.isEmpty else { incompleteTransfers = []; return }
+        Task {
+            let found = await Task.detached(priority: .utility) {
+                candidates.map { IncompleteTransfer(url: $0, bytes: FolderSize.bytes($0)) }.filter { $0.bytes > 0 }
+            }.value
+            incompleteTransfers = found
+        }
+    }
+
+    /// Borra las carpetas de transferencias que se cortaron y nunca se completaron.
+    public func deleteIncompleteTransfers() {
+        let urls = incompleteTransfers.map(\.url)
+        incompleteTransfers = []
+        Task.detached(priority: .utility) { for url in urls { try? FileManager.default.removeItem(at: url) } }
+    }
+
     // MARK: - Receptor Wi‑Fi
+
+    /// Arranca el receptor al abrir la app, una sola vez (no cada vez que se abre una ventana).
+    public func autostartReceiver() {
+        guard !didAutostart else { return }
+        didAutostart = true
+        // `-autostartReceiver NO` al lanzar evita abrir el puerto (útil en pruebas).
+        // Los argumentos de arranque llegan como texto ("NO"): `bool(forKey:)` los interpreta bien.
+        let d = UserDefaults.standard
+        if d.object(forKey: "autostartReceiver") == nil || d.bool(forKey: "autostartReceiver") { startServer() }
+    }
 
     public func startServer() {
         guard server == nil else { return }
         let server = TransferServer(sessionsRoot: sessionsRoot, serviceName: serviceName, pairingCode: pairingCode)
+        let slot = previewSlot
+        // Para pruebas: `-advertiseReceiver NO` no anuncia por Bonjour y `-receiverPort N` fija el puerto.
+        let defaults = UserDefaults.standard
+        let advertise = defaults.object(forKey: "advertiseReceiver") == nil || defaults.bool(forKey: "advertiseReceiver")
+        let port = UInt16(exactly: defaults.integer(forKey: "receiverPort")).flatMap { $0 > 0 ? NWEndpoint.Port(rawValue: $0) : nil } ?? .any
         do {
-            try server.start { [weak self] event in
-                Task { @MainActor in self?.handle(event) }
+            try server.start(port: port, advertise: advertise) { [weak self, weak server] event in
+                // Los fotogramas de la vista previa llegan varias veces por segundo: solo el último viaja al hilo principal.
+                if case .receiver(let e, _) = event, case .livePreview(let jpeg, _, _) = e.kind {
+                    if slot.put(jpeg) { Task { @MainActor in self?.consumePreview() } }
+                    return
+                }
+                Task { @MainActor in
+                    // Avisos de un receptor ya sustituido (p. ej. al regenerar el código) no cuentan.
+                    guard let self, let server, self.server === server else { return }
+                    self.handle(event)
+                }
             }
             self.server = server
             isServerRunning = true
@@ -196,6 +395,8 @@ public final class StudioModel {
         server = nil
         isServerRunning = false
         serverStatus = "Detenido"
+        fileLanes = [:]
+        endLive()
     }
 
     public func regeneratePairingCode() {
@@ -207,17 +408,42 @@ public final class StudioModel {
     private func handle(_ event: TransferServer.Event) {
         switch event {
         case .listening(let port):
-            serverStatus = "Escuchando por Bonjour" + (port.map { " (puerto \($0))" } ?? "")
+            restartAttempts = 0
+            serverStatus = "Escuchando" + (port.map { " en el puerto \($0)" } ?? "")
         case .stopped(let error):
-            isServerRunning = false
+            // Solo llega si el receptor se cae solo (cambio de red, reposo): se reintenta un par de veces.
+            server?.stop()
             server = nil
+            isServerRunning = false
             serverStatus = error.map { "Detenido: \($0)" } ?? "Detenido"
+            fileLanes = [:]
+            endLive()
+            if error != nil, restartAttempts < 3 {
+                restartAttempts += 1
+                Task {
+                    try? await Task.sleep(for: .seconds(2))
+                    if self.server == nil { self.startServer() }
+                }
+            }
         case .connectionError(let m):
             appendTransfer("✗ \(m)")
         case .receiver(let e, let peer):
             switch e.kind {
             case .accepted(let hello):
-                appendTransfer("↓ \(hello.deviceName): «\(hello.sessionName)» (\(hello.fileCount) archivos, \(ByteCountFormatter.string(fromByteCount: hello.totalBytes, countStyle: .file)))")
+                if hello.isLive {
+                    live = LiveCapture(deviceName: hello.deviceName)
+                    appendTransfer("● En vivo: \(hello.deviceName)")
+                    if !showLive { say("\(hello.deviceName) está capturando en vivo", actionTitle: "Ver", action: .showLive) }
+                    startCoordinator()
+                } else {
+                    let lanes = fileLanes[hello.sessionID, default: 0]
+                    fileLanes[hello.sessionID] = lanes + 1
+                    if lanes == 0, live?.isConnected != true {
+                        let size = hello.totalBytes > 0
+                            ? " (\(hello.fileCount) archivos, \(ByteCountFormatter.string(fromByteCount: hello.totalBytes, countStyle: .file)))" : ""
+                        appendTransfer("↓ \(hello.deviceName): «\(hello.sessionName)»\(size)")
+                    }
+                }
             case .rejected(let reason):
                 appendTransfer("✗ Rechazado \(peer): \(reason)")
             case .chunk(let bytes):
@@ -227,76 +453,209 @@ public final class StudioModel {
             case .fileFailed(let path, let reason):
                 appendTransfer("✗ \(path): \(reason)")
             case .sessionCompleted(let folder):
-                appendTransfer("✓ Sesión completa: \(folder.root.lastPathComponent)")
-                reload()
-                selectedID = folder.root
-                banner = "Sesión recibida del iPhone"
+                sessionSynced(folder)
+            case .liveState(let state):
+                live?.state = state
+            case .livePreview:
+                break // se atiende en `consumePreview`
+            case .disconnected(let hello):
+                guard let hello else { break }
+                if hello.isLive {
+                    appendTransfer("○ Fin del enlace en vivo con \(hello.deviceName)")
+                    endLive()
+                } else if let lanes = fileLanes[hello.sessionID] {
+                    fileLanes[hello.sessionID] = lanes > 1 ? lanes - 1 : nil
+                }
             }
         }
     }
 
     private func appendTransfer(_ s: String) {
-        transferLog.insert(s, at: 0)
+        transferLog.insert(TransferLine(text: s), at: 0)
         if transferLog.count > 50 { transferLog.removeLast() }
+    }
+
+    /// Una sesión terminó de llegar (envío completo) o de sincronizar una tanda (captura en vivo).
+    private func sessionSynced(_ folder: SessionFolder) {
+        let isNew = !sessions.contains { $0.id == folder.root }
+        refresh(folder.root)
+        let name = sessions.first { $0.id == folder.root }?.manifest.name ?? folder.root.lastPathComponent
+        if live?.isConnected == true {
+            // Captura en vivo: cada foto dispara este aviso. No se anuncia ni se cambia la selección.
+            live?.sessionRoot = folder.root
+            if let coordinator { Task { await coordinator.sessionSynced(folder) } }
+            return
+        }
+        appendTransfer("✓ Sesión completa: \(name)")
+        if selected == nil {
+            select(folder.root)
+            say("Sesión recibida del iPhone")
+        } else if selectedID == folder.root {
+            loadCachedQuality()
+            say("«\(name)» actualizada desde el iPhone")
+        } else {
+            // No se roba la selección: puede haber puntos de calibre a medio marcar en otra sesión.
+            say(isNew ? "Sesión recibida: «\(name)»" : "«\(name)» actualizada desde el iPhone", actionTitle: "Abrir", action: .openSession(folder.root))
+        }
+    }
+
+    // MARK: - Captura en vivo
+
+    private func consumePreview() {
+        guard let jpeg = previewSlot.take(), live != nil,
+              let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
+        live?.preview = image
+        live?.framesReceived += 1
+    }
+
+    private func startCoordinator() {
+        guard coordinator == nil else { return }
+        let busy = reconBusy
+        coordinator = LiveCoordinator(isBusy: { busy.value }) { [weak self] update in
+            Task { @MainActor in self?.apply(update) }
+        }
+    }
+
+    private func apply(_ update: LiveCoordinator.Update) {
+        guard live != nil else { return }
+        live?.feedback = update.feedback
+        live?.previewRunning = update.isRunning
+        live?.sessionRoot = update.folder.root
+        if let data = update.image, let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
+            live?.coverage = image
+        }
+        if let result = update.result {
+            live?.previewModelStamp = Date()
+            live?.previewSeconds = result.seconds
+            live?.previewTriangles = result.triangles
+        }
+        server?.sendFeedback(update.feedback, image: update.image)
+    }
+
+    /// Rehace ahora la vista previa 3D de la captura en vivo.
+    public func refreshLivePreview() {
+        guard let coordinator else { return }
+        Task { await coordinator.refresh() }
+    }
+
+    private func endLive() {
+        guard live != nil else { return }
+        live?.isConnected = false
+        live?.preview = nil
+        live?.previewRunning = false
+        if let coordinator { Task { await coordinator.cancel() } }
+        coordinator = nil
+    }
+
+    /// Cierra el panel en vivo y abre la sesión que se estaba capturando.
+    public func openLiveSession() {
+        guard let root = live?.sessionRoot else { showLive = false; return }
+        refresh(root)
+        select(root)
+    }
+
+    public func dismissLive() {
+        showLive = false
+        if live?.isConnected == false { live = nil }
     }
 
     // MARK: - QA y poda
 
     public func runQA(prune: Bool) {
-        guard let s = selected else { return }
+        guard let s = selected, qaProgress == nil else { return }
         qaProgress = 0
-        let folder = s.folder
+        let folder = s.folder, id = s.id
         let report: @Sendable (QualityAnalyzer.Progress) -> Void = { [weak self] p in
-            Task { @MainActor in self?.qaProgress = Double(p.done) / Double(max(1, p.total)) }
+            Task { @MainActor in
+                guard let self, self.qaProgress != nil else { return }
+                self.qaProgress = Double(p.done) / Double(max(1, p.total))
+            }
         }
         Task {
             do {
                 let q = try await Task.detached(priority: .userInitiated) {
                     try QualityAnalyzer.analyze(folder: folder, progress: report)
                 }.value
-                quality = q
+                // El resultado es de la sesión para la que se lanzó, no de la que esté ahora en pantalla.
+                if selectedID == id { quality = q }
                 if prune {
-                    var m = try folder.readManifest()
-                    let decisions = Curation.prune(shots: m.shots, quality: q)
-                    Curation.apply(decisions, to: &m)
-                    try folder.writeManifest(m)
-                    banner = "Poda automática: se quedan \(decisions.filter(\.keep).count) de \(decisions.count) fotos"
+                    var kept = 0, total = 0
+                    // La poda se decide sobre el manifest actual (pudo cambiar durante el análisis) y se guarda en la
+                    // misma operación.
+                    try folder.updateManifest { m in
+                        let decisions = Curation.prune(shots: m.shots, quality: q)
+                        Curation.apply(decisions, to: &m)
+                        total = m.shots.count
+                        kept = m.shots.filter { !$0.excluded }.count
+                    }
+                    say("Poda automática: se quedan \(kept) de \(total) fotos")
                 }
-                refreshSelected()
+                refresh(id)
             } catch {
-                banner = "QA falló: \(error.localizedDescription)"
+                say("QA falló: \(error.localizedDescription)")
             }
             qaProgress = nil
         }
     }
 
+    /// Guarda un cambio en `session.json` de la sesión seleccionada; si falla, lo dice.
+    @discardableResult
+    private func mutateSelected(invalidating: Bool = false, _ body: (inout SessionManifest) -> Void) -> Bool {
+        guard let s = selected else { return false }
+        do {
+            try s.folder.updateManifest(body)
+            refresh(s.id)
+            if invalidating { assistant.invalidate(folder: s.folder) }
+            return true
+        } catch {
+            say("No se pudo guardar el cambio: \(error.localizedDescription)")
+            return false
+        }
+    }
+
     public func toggleExcluded(_ index: Int) {
-        guard let s = selected else { return }
-        try? s.folder.updateManifest { m in
+        mutateSelected { m in
             guard let i = m.shots.firstIndex(where: { $0.index == index }) else { return }
             m.shots[i].excluded.toggle()
-            m.shots[i].exclusionReason = m.shots[i].excluded ? "Excluida a mano" : nil
+            m.shots[i].exclusionReason = m.shots[i].excluded ? Curation.manualExclusionReason : nil
         }
-        refreshSelected()
     }
 
     public func includeAll() {
-        guard let s = selected else { return }
-        try? s.folder.updateManifest { m in
+        mutateSelected { m in
             for i in m.shots.indices { m.shots[i].excluded = false; m.shots[i].exclusionReason = nil }
         }
-        refreshSelected()
     }
 
     // MARK: - Cola de reconstrucción
 
     public var isReconstructing: Bool { if case .running = phase { true } else { false } }
 
+    /// La sesión seleccionada es la que se está reconstruyendo: su malla va a cambiar.
+    public var selectedIsReconstructing: Bool { runningSessionID != nil && runningSessionID == selectedID }
+
     public func enqueueRecon() {
         guard let s = selected else { return }
-        try? settings.save(to: s.folder.exportsDirectory.appending(path: "recon_settings.json"))
-        if !queue.contains(s.id), runningSessionID != s.id { queue.append(s.id) }
+        do {
+            try FileManager.default.createDirectory(at: s.folder.exportsDirectory, withIntermediateDirectories: true)
+            try settings.save(to: s.folder.exportsDirectory.appending(path: "recon_settings.json"))
+        } catch {
+            say("No se pudieron guardar los ajustes: \(error.localizedDescription)")
+        }
+        if runningSessionID == s.id {
+            say("«\(s.manifest.name)» ya se está reconstruyendo")
+        } else if queue.contains(s.id) {
+            say("«\(s.manifest.name)» ya está en la cola")
+        } else {
+            queue.append(s.id)
+        }
         startNextIfIdle()
+    }
+
+    public func removeFromQueue(_ id: URL) {
+        queue.removeAll { $0 == id }
     }
 
     public func cancelRecon() {
@@ -304,13 +663,14 @@ public final class StudioModel {
     }
 
     private func startNextIfIdle() {
-        guard !isReconstructing, !queue.isEmpty else { return }
+        guard !isReconstructing, runningSessionID == nil, !queue.isEmpty else { return }
         let id = queue.removeFirst()
         guard let item = sessions.first(where: { $0.id == id }) else { startNextIfIdle(); return }
         let settings = ReconSettings.load(from: item.folder.exportsDirectory.appending(path: "recon_settings.json")) ?? self.settings
         let runner = ReconRunner(folder: item.folder, settings: settings, label: item.manifest.name)
         self.runner = runner
         runningSessionID = id
+        reconBusy.value = true
         phase = .running(label: item.manifest.name)
         progress = 0
         stage = nil
@@ -319,22 +679,44 @@ public final class StudioModel {
         log = [LogLine(kind: .info, text: "«\(item.manifest.name)»: \(settings.summary)")]
 
         Task {
+            var record: BenchRecord?
             do {
-                for try await event in runner.run() { apply(event) }
-                if item.manifest.hasDepth, settings.outputs.poses, settings.outputs.obj {
-                    estimateLiDARScale(for: item.folder, quiet: true)
+                for try await event in runner.run() {
+                    if case .finished(let r) = event { record = r }
+                    apply(event)
                 }
-                if settings.outputs.poses, await MarkerFusion.sessionHasSheet(folder: item.folder, manifest: item.manifest) {
-                    estimateMarkerScale(for: item.folder, quiet: true)
+                if record?.cancelled == true {
+                    phase = .cancelled
+                } else {
+                    // La malla es nueva: el diagnóstico y el informe del asistente en memoria ya no valen.
+                    assistant.invalidate(folder: item.folder)
+                    refresh(id)
+                    // Las escalas se recalculan una detrás de otra y ANTES de pasar a la siguiente de la cola: en paralelo
+                    // competirían por memoria con la siguiente reconstrucción y se pisarían al guardar.
+                    if ReconOutputs.objURL(for: item.folder) != nil, settings.outputs.poses {
+                        stage = "Calculando la escala"
+                        if item.manifest.hasDepth { await estimateLiDARScale(for: item.folder, quiet: true) }
+                        if await MarkerFusion.sessionHasSheet(folder: item.folder, manifest: item.manifest) {
+                            await estimateMarkerScale(for: item.folder, quiet: true)
+                        }
+                    }
+                    if let errors = record?.errors, !errors.isEmpty {
+                        phase = .finishedWithWarnings("\(errors.count) salida(s) con error: \(errors[0])")
+                    } else {
+                        phase = .finished
+                    }
                 }
-                phase = .finished
+            } catch is CancellationError {
+                phase = .cancelled
             } catch {
                 phase = .failed(error.localizedDescription)
                 log.append(LogLine(kind: .error, text: error.localizedDescription))
             }
+            if phase == .cancelled { log.append(LogLine(kind: .info, text: "Cancelada: se conserva el modelo anterior")) }
             self.runner = nil
             runningSessionID = nil
-            reload()
+            reconBusy.value = false
+            refresh(id)
             startNextIfIdle()
         }
     }
@@ -366,53 +748,58 @@ public final class StudioModel {
             log.append(LogLine(kind: .info, text: m))
         case .finished(let record):
             lastBench = record
-            log.append(LogLine(kind: .info, text: String(format: "Terminado en %.0f s · memoria pico %.1f GB",
-                                                         record.wallSeconds, Double(record.peakMemoryBytes) / 1_073_741_824)))
+            if !record.cancelled {
+                log.append(LogLine(kind: .info, text: String(format: "Terminado en %.0f s · memoria pico %.1f GB",
+                                                             record.wallSeconds, Double(record.peakMemoryBytes) / 1_073_741_824)))
+            }
         }
     }
 
     // MARK: - Escala y exportación
 
-    public func estimateLiDARScale(for folder: SessionFolder? = nil, quiet: Bool = false) {
-        guard let folder = folder ?? selected?.folder else { return }
-        Task {
-            do {
-                let report = try await Task.detached { try DepthFusion.estimateAndStore(folder: folder) }.value
-                let e = report.result.estimate
-                let text = String(format: "Escala LiDAR ×%.4f · residuo RMS %.2f mm (P90 %.2f mm) · %d tomas",
-                                  e.factor, e.residualRMSMillimeters, e.residualP90Millimeters, e.shotsUsed)
-                log.append(LogLine(kind: .info, text: text))
-                if !quiet { banner = text }
-                reload()
-            } catch {
-                log.append(LogLine(kind: .warning, text: "Escala LiDAR: \(error.localizedDescription)"))
-                if !quiet { banner = "Escala LiDAR: \(error.localizedDescription)" }
-            }
+    public func estimateLiDARScale(for folder: SessionFolder? = nil, quiet: Bool = false) async {
+        guard let folder = folder ?? selected?.folder, !lidarBusy else { return }
+        lidarBusy = true
+        defer { lidarBusy = false }
+        do {
+            let report = try await Task.detached { try DepthFusion.estimateAndStore(folder: folder) }.value
+            let e = report.result.estimate
+            let text = String(format: "Escala LiDAR ×%.4f · residuo RMS %.2f mm (P90 %.2f mm) · %d tomas",
+                              e.factor, e.residualRMSMillimeters, e.residualP90Millimeters, e.shotsUsed)
+            log.append(LogLine(kind: .info, text: text))
+            if !quiet { say(text) }
+            assistant.invalidate(folder: folder)
+            refresh(folder.root)
+        } catch {
+            log.append(LogLine(kind: .warning, text: "Escala LiDAR: \(error.localizedDescription)"))
+            if !quiet { say("Escala LiDAR: \(error.localizedDescription)") }
         }
     }
 
-    public func estimateMarkerScale(for folder: SessionFolder? = nil, quiet: Bool = false) {
-        guard let folder = folder ?? selected?.folder else { return }
+    public func estimateMarkerScale(for folder: SessionFolder? = nil, quiet: Bool = false) async {
+        guard let folder = folder ?? selected?.folder, markerProgress == nil else { return }
         // Sin medidas tecleadas aquí, se usan las guardadas en la sesión (si las hay).
         let sheet: CalibrationSheetInfo? = sheetInfo.isMeasured ? sheetInfo : nil
         markerProgress = 0
+        defer { markerProgress = nil }
         let report: @Sendable (Int, Int) -> Void = { [weak self] done, total in
-            Task { @MainActor in self?.markerProgress = Double(done) / Double(max(1, total)) }
-        }
-        Task {
-            do {
-                let r = try await MarkerFusion.estimateAndStore(folder: folder, sheet: sheet, progress: report)
-                let e = r.result.estimate
-                let text = String(format: "Escala por hoja ×%.5f · residuo %.2f mm · %d marcadores en %d fotos",
-                                  e.factor, e.residualRMSMillimeters, e.markersUsed, r.framesWithMarkers)
-                log.append(LogLine(kind: .info, text: text))
-                if !quiet { banner = text }
-                reload()
-            } catch {
-                log.append(LogLine(kind: .warning, text: "Hoja de calibración: \(error.localizedDescription)"))
-                if !quiet { banner = "Hoja de calibración: \(error.localizedDescription)" }
+            Task { @MainActor in
+                guard let self, self.markerProgress != nil else { return }
+                self.markerProgress = Double(done) / Double(max(1, total))
             }
-            markerProgress = nil
+        }
+        do {
+            let r = try await MarkerFusion.estimateAndStore(folder: folder, sheet: sheet, progress: report)
+            let e = r.result.estimate
+            let text = String(format: "Escala por hoja ×%.5f · residuo %.2f mm · %d marcadores en %d fotos",
+                              e.factor, e.residualRMSMillimeters, e.markersUsed, r.framesWithMarkers)
+            log.append(LogLine(kind: .info, text: text))
+            if !quiet { say(text) }
+            assistant.invalidate(folder: folder)
+            refresh(folder.root)
+        } catch {
+            log.append(LogLine(kind: .warning, text: "Hoja de calibración: \(error.localizedDescription)"))
+            if !quiet { say("Hoja de calibración: \(error.localizedDescription)") }
         }
     }
 
@@ -424,23 +811,35 @@ public final class StudioModel {
         do {
             try CalibrationSheet.writePDF(to: url, paper: paper)
             NSWorkspace.shared.open(url)
-            banner = "Imprime la hoja al 100 % (tamaño real) y mide A–B y C–D"
+            say("Imprime la hoja al 100 % (tamaño real) y mide A–B y C–D")
         } catch {
-            banner = "No se pudo guardar el PDF: \(error.localizedDescription)"
+            say("No se pudo guardar el PDF: \(error.localizedDescription)")
         }
     }
 
     public func calibrate(a: SIMD3<Float>, b: SIMD3<Float>, millimeters: Double) {
-        guard let s = selected else { return }
+        guard selected != nil else { return }
+        // Durante una reconstrucción la malla en pantalla es la antigua: sus coordenadas no valdrán para la nueva.
+        guard !selectedIsReconstructing else { say("Espera a que termine la reconstrucción para calibrar"); return }
         do {
             let cal = try Calibration.make(pointA: a, pointB: b, measuredMillimeters: millimeters)
-            try s.folder.updateManifest { $0.calibration = cal }
-            refreshSelected()
-            let m = selected!.manifest
-            banner = String(format: "Calibre: ×%.5f", cal.factor)
-                + (m.scaleDiscrepancy.map { String(format: " · diferencia con LiDAR %.2f %%", $0 * 100) } ?? "")
+            guard mutateSelected(invalidating: true, { $0.calibration = cal }), let m = selected?.manifest else { return }
+            var text = String(format: "Calibre: ×%.5f", cal.factor)
+            if let other = m.availableScales.first(where: { $0.source != .caliper }), let d = m.scaleDifference(other.source, .caliper) {
+                text += String(format: " · diferencia con %@ %.2f %%", Self.scaleName(other.source).lowercased(), d * 100)
+            }
+            say(text)
         } catch {
-            banner = error.localizedDescription
+            say(error.localizedDescription)
+        }
+    }
+
+    public static func scaleName(_ s: ScaleSource) -> String {
+        switch s {
+        case .none: "Sin escala (unidades de RealityKit)"
+        case .markers: "Hoja de calibración"
+        case .lidar: "LiDAR"
+        case .caliper: "Calibre"
         }
     }
 
@@ -448,41 +847,90 @@ public final class StudioModel {
 
     public func addKnownDimension(name: String, kind: KnownDimension.Kind, nominal: String, tolerance: String,
                                   anchors: [SIMD3<Float>], axis: String?) {
-        guard let s = selected, let value = Double(nominal.replacingOccurrences(of: ",", with: ".")) else { return }
+        guard let value = Double(nominal.replacingOccurrences(of: ",", with: ".")), value > 0 else { return }
         let tol = Double(tolerance.replacingOccurrences(of: ",", with: ".")) ?? 0.2
-        try? s.folder.updateManifest { m in
+        let saved = mutateSelected(invalidating: true) { m in
             m.knownDimensions.append(KnownDimension(id: m.nextDimensionID, name: name, kind: kind, nominalMillimeters: value,
                                                     toleranceMillimeters: tol, anchors: anchors.map { Vector3($0) }, axis: axis))
         }
-        refreshSelected()
-        banner = "Cota añadida: genera el diagnóstico para comprobarla"
+        if saved { say("Cota añadida: genera el diagnóstico para comprobarla") }
     }
 
     public func deleteKnownDimension(_ id: String) {
-        guard let s = selected else { return }
-        try? s.folder.updateManifest { $0.knownDimensions.removeAll { $0.id == id } }
-        refreshSelected()
+        mutateSelected(invalidating: true) { $0.knownDimensions.removeAll { $0.id == id } }
     }
 
     public func setPreferredScale(_ source: ScaleSource?) {
-        guard let s = selected else { return }
-        try? s.folder.updateManifest { $0.preferredScaleSource = source }
-        refreshSelected()
+        mutateSelected(invalidating: true) { $0.preferredScaleSource = source }
+    }
+
+    /// Orientar la pieza como estaba sobre la hoja (se guarda en la sesión: STL y diagnóstico usan lo mismo).
+    public func setAlignToSheet(_ align: Bool) {
+        mutateSelected(invalidating: true) { $0.alignToSheet = align }
     }
 
     public func exportSTL() {
-        guard let s = selected else { return }
+        guard let s = selected, !exportBusy else { return }
+        guard !selectedIsReconstructing else { say("Espera a que termine la reconstrucción para exportar"); return }
+        exportBusy = true
         let folder = s.folder
         Task {
+            defer { exportBusy = false }
             do {
-                let align = alignToSheet
-                let r = try await Task.detached { try STLExport.export(folder: folder, alignToSheet: align) }.value
-                banner = String(format: "STL %.1f × %.1f × %.1f mm (escala %@)", r.summary.size.x, r.summary.size.y, r.summary.size.z,
-                                r.source.rawValue)
+                let r = try await Task.detached { try STLExport.export(folder: folder) }.value
+                let size = String(format: "STL %.1f × %.1f × %.1f mm", r.summary.size.x, r.summary.size.y, r.summary.size.z)
+                say(r.source == .none
+                    ? "\(size) — SIN escala métrica: las medidas no son milímetros reales. Usa la hoja, el LiDAR o el calibre."
+                    : "\(size) (escala: \(Self.scaleName(r.source).lowercased()))")
                 reveal(r.url)
             } catch {
-                banner = "STL: \(error.localizedDescription)"
+                say("STL: \(error.localizedDescription)")
             }
         }
+    }
+}
+
+/// Indicador que se puede leer desde cualquier hilo (el coordinador en vivo pregunta si hay una reconstrucción en marcha).
+final class BusyFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var value: Bool {
+        get { lock.withLock { flag } }
+        set { lock.withLock { flag = newValue } }
+    }
+}
+
+/// Último fotograma de la vista previa en vivo pendiente de mostrar.
+final class PreviewSlot: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latest: Data?
+    private var scheduled = false
+
+    /// Guarda el fotograma. Devuelve `true` si hay que avisar al hilo principal (no había ya un aviso pendiente).
+    func put(_ data: Data) -> Bool {
+        lock.withLock {
+            latest = data
+            if scheduled { return false }
+            scheduled = true
+            return true
+        }
+    }
+
+    func take() -> Data? {
+        lock.withLock {
+            scheduled = false
+            defer { latest = nil }
+            return latest
+        }
+    }
+}
+
+enum FolderSize {
+    /// Tamaño en disco de una carpeta.
+    static func bytes(_ url: URL) -> Int64 {
+        guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let f as URL in e { total += Int64((try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        return total
     }
 }

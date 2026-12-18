@@ -81,9 +81,12 @@ public enum MarkerScaleEstimator {
     public enum EstimationError: Error, LocalizedError, Equatable {
         case notEnoughMarkers(found: Int)
         case camerasBelowSheet
+        case collinearMarkers
 
         public var errorDescription: String? {
             switch self {
+            case .collinearMarkers:
+                "Los marcadores localizados están en línea recta: no definen el plano de la hoja. Añade fotos en las que se vean marcadores de otro lado de la hoja."
             case .notEnoughMarkers(let n):
                 "Solo se pudieron situar \(n) marcadores de la hoja (hacen falta 3, vistos en al menos 2 fotos cada uno)."
             case .camerasBelowSheet:
@@ -101,7 +104,14 @@ public enum MarkerScaleEstimator {
 
     public static func estimate(observations: [MarkerObservation], sheet: CalibrationSheetInfo,
                                 options: Options = Options()) throws -> Result {
+        try sheet.validate()
         let allHaveIntrinsics = !observations.isEmpty && observations.allSatisfy { $0.intrinsics != nil }
+        // En modo LiDAR alterno solo algunas tomas traen intrínsecos: su focal es mejor punto de partida que el EXIF.
+        let knownFocals = observations.compactMap { o -> Double? in
+            guard let k = o.intrinsics?.scaled(to: o.imageSize) else { return nil }
+            return k.fx / Double(max(o.imageSize.width, o.imageSize.height))
+        }
+        let seedFocal = knownFocals.isEmpty ? options.initialFocal : median(knownFocals)
         var best: (cost: Double, fn: Double, convention: CameraAxisConvention, solution: Triangulation)?
         for convention in CameraAxisConvention.allCases {
             let fn: Double
@@ -113,8 +123,10 @@ public enum MarkerScaleEstimator {
                 })
             } else {
                 var range = options.focalRange
-                if let f0 = options.initialFocal {
-                    range = max(range.lowerBound, f0 * 0.7)...min(range.upperBound, f0 * 1.3)
+                if let f0 = seedFocal, f0.isFinite, f0 > 0 {
+                    // Un teleobjetivo o un macro quedan fuera del intervalo por defecto: entonces manda la focal de partida.
+                    let lo = max(range.lowerBound, f0 * 0.7), hi = min(range.upperBound, f0 * 1.3)
+                    range = lo <= hi ? lo...hi : (f0 * 0.7)...(f0 * 1.3)
                 }
                 fn = goldenSection(range) { triangulate(observations, fn: $0, convention: convention, options: options).cost }
             }
@@ -125,7 +137,7 @@ public enum MarkerScaleEstimator {
         }
         guard let best else {
             let n = CameraAxisConvention.allCases
-                .map { triangulate(observations, fn: options.initialFocal ?? 0.75, convention: $0, options: options).positions.count }
+                .map { triangulate(observations, fn: seedFocal ?? 0.75, convention: $0, options: options).positions.count }
                 .max() ?? 0
             throw EstimationError.notEnoughMarkers(found: n)
         }
@@ -144,6 +156,8 @@ public enum MarkerScaleEstimator {
             ids.remove(at: worst)
             fit = similarity(ids: ids, model: best.solution.positions, sheet: centers)
         }
+        // Tres marcadores en fila fijan la escala pero no el plano: la pieza saldría inclinada sin ningún aviso.
+        guard spansPlane(ids.compactMap { centers[$0] }) else { throw EstimationError.collinearMarkers }
 
         // Ajuste conjunto con la hoja como cuerpo rígido (y la focal si no se conoce).
         let refined = refine(observations: observations, ids: Set(ids), inlierViews: best.solution.inlierViews,
@@ -245,11 +259,13 @@ public enum MarkerScaleEstimator {
             var views = allViews
             var position: SIMD3<Double>?
             var viewErrors: [Double] = []
-            for _ in 0..<3 {
+            // Hasta 3 rondas de rechazo; la posición y los errores finales siempre corresponden a las vistas que quedan.
+            for round in 0..<4 {
                 guard views.count >= options.minViewsPerMarker,
                       let x = intersect(views, convention: convention, minAngle: options.minRayAngleDegrees) else { position = nil; break }
                 position = x
                 viewErrors = views.map { reprojectionError(x, $0, convention) }
+                if round == 3 { break }
                 let med = median(viewErrors)
                 let limit = max(options.outlierPixels, 3 * med)
                 let keep = views.indices.filter { viewErrors[$0] <= limit }
@@ -282,11 +298,16 @@ public enum MarkerScaleEstimator {
     /// Punto más cercano a todos los rayos (mínimos cuadrados).
     private static func intersect(_ views: [View], convention: CameraAxisConvention, minAngle: Double) -> SIMD3<Double>? {
         let dirs = views.map { direction($0, convention) }
-        var maxAngle = 0.0
-        for i in dirs.indices { for j in dirs.indices where j > i {
-            maxAngle = max(maxAngle, acos(max(-1, min(1, simd_dot(dirs[i], dirs[j])))) * 180 / .pi)
-        } }
-        guard maxAngle >= minAngle else { return nil }
+        // Basta un par de rayos con ángulo suficiente (se compara el coseno y se sale al primero que cumple).
+        let cosLimit = cos(minAngle * .pi / 180)
+        var wideEnough = false
+        search: for i in dirs.indices {
+            for j in dirs.indices where j > i && simd_dot(dirs[i], dirs[j]) <= cosLimit {
+                wideEnough = true
+                break search
+            }
+        }
+        guard wideEnough else { return nil }
         var a = simd_double3x3(0)
         var b = SIMD3<Double>(repeating: 0)
         for (v, d) in zip(views, dirs) {
@@ -554,6 +575,20 @@ public enum MarkerScaleEstimator {
             else { a = c; c = d; fc = fd; d = a + g * (b - a); fd = f(d) }
         }
         return (a + b) / 2
+    }
+
+    /// Hay tres puntos de la hoja que forman un triángulo con área apreciable (los marcadores no están en fila).
+    static func spansPlane(_ points: [SIMD2<Double>], minimumArea: Double = 500) -> Bool {
+        guard points.count >= 3 else { return false }
+        for i in points.indices {
+            for j in points.indices where j > i {
+                for k in points.indices where k > j {
+                    let a = points[j] - points[i], b = points[k] - points[i]
+                    if abs(a.x * b.y - a.y * b.x) / 2 >= minimumArea { return true }
+                }
+            }
+        }
+        return false
     }
 
     static func median(_ values: [Double]) -> Double {

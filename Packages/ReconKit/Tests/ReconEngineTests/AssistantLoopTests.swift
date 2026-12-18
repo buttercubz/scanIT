@@ -24,7 +24,15 @@ actor ScriptedProvider: LLMProvider {
         return turns.removeFirst()
     }
 
-    func sendUser(_ parts: [ContentPart]) async throws -> ProviderTurnResult { turns.removeFirst() }
+    func sendUser(_ parts: [ContentPart]) async throws -> ProviderTurnResult {
+        userMessages.append(parts)
+        return turns.removeFirst()
+    }
+
+    func closeToolCalls(_ outputs: [ToolOutput]) { closed.append(outputs) }
+
+    private(set) var userMessages: [[ContentPart]] = []
+    private(set) var closed: [[ToolOutput]] = []
 }
 
 func call(_ id: String, _ name: String, _ args: JSONValue) -> ToolCall {
@@ -146,6 +154,73 @@ struct AssistantLoopTests {
         #expect(d1.status == .ok)
         #expect(d1.featureIDs == ["C1"])
         #expect(abs((d1.measuredMillimeters ?? 0) - 8) < 0.05)
+    }
+
+    static let findings: JSONValue = [
+        "summary": "ok",
+        "findings": [["severity": "info", "category": "coverage", "title": "t", "evidence": ["Z1"], "recommendation": "r"]],
+        "recapture_plan": [],
+    ]
+
+    @Test func truncatedToolCallIsAnsweredWithoutRunningIt() async throws {
+        let ctx = try Diagnostics.run(folder: try Self.makeSession(), renderImages: false)
+        // La respuesta se cortó por el límite de tokens justo en una llamada: sus argumentos pueden estar incompletos.
+        var cut = turn([call("t1", "propose_dimension_match", ["dimension_id": "D1", "feature_ids": ["C1"], "explanation": "x"])])
+        cut.stop = .maxTokens
+        let provider = ScriptedProvider([cut, turn([call("t2", "report_findings", Self.findings)]), turn([], text: "fin")])
+        let toolbox = AssistantToolbox(context: ctx, photosAllowed: false)
+        let report = try await AssistantSession(provider: provider, toolbox: toolbox).review { _ in }
+        let received = await provider.received
+        // La llamada cortada recibió su resultado (un error) y NO se ejecutó: no hay propuesta registrada.
+        #expect(received[0].map(\.callID) == ["t1"] && received[0][0].isError)
+        #expect(report?.dimensionProposals.isEmpty == true)
+        #expect(report?.summary == "ok")
+    }
+
+    @Test func modelThatForgetsTheReportIsAskedOnce() async throws {
+        let ctx = try Diagnostics.run(folder: try Self.makeSession(), renderImages: false)
+        let provider = ScriptedProvider([
+            turn([], text: "Todo bien."),                                  // termina sin informe estructurado
+            turn([call("t1", "report_findings", Self.findings)]),          // tras el recordatorio lo entrega
+            turn([], text: "Listo."),
+        ])
+        let report = try await AssistantSession(provider: provider, toolbox: AssistantToolbox(context: ctx, photosAllowed: false)).review { _ in }
+        #expect(report?.summary == "ok")
+        let reminders = await provider.userMessages
+        #expect(reminders.count == 1)
+    }
+
+    @Test func runawayToolUseEndsWithEveryCallAnswered() async throws {
+        let ctx = try Diagnostics.run(folder: try Self.makeSession(), renderImages: false)
+        // El modelo nunca deja de pedir herramientas.
+        let endless = (0..<10).map { turn([call("t\($0)", "check_known_dimensions", [:])]) }
+        let provider = ScriptedProvider(endless)
+        let events = EventLog()
+        let session = AssistantSession(provider: provider, toolbox: AssistantToolbox(context: ctx, photosAllowed: false), maxToolRounds: 2)
+        let report = try await session.review { events.append($0) }
+        #expect(report == nil)
+        let received = await provider.received
+        let closed = await provider.closed
+        // Rondas 1–4 contestadas por envío normal y la 5.ª cerrada sin enviar: ninguna llamada queda sin resultado.
+        #expect(received.count == 4)
+        #expect(closed.count == 1 && closed[0].map(\.callID) == ["t4"])
+        // Pasado el límite ya no se ejecutan herramientas (salvo el informe).
+        #expect(!received[1][0].isError && received[2][0].isError)
+        // Se puede seguir preguntando después: la conversación no quedó rota ni "ocupada".
+        try await session.ask("¿y ahora?") { _ in }
+    }
+
+    @Test func photosPermissionCanChangeMidConversationAndOverviewHasNoTextureWithoutIt() async throws {
+        let ctx = try Diagnostics.run(folder: try Self.makeSession(), renderImages: false)
+        let toolbox = AssistantToolbox(context: ctx, photosAllowed: true)
+        toolbox.photosAllowed = false
+        let out = await toolbox.execute(call("p1", "get_photos", ["indices": [1]]))
+        #expect(out.parts.allSatisfy { if case .image = $0 { false } else { true } })
+        // El informe ya enviado en el primer mensaje no se reenvía entero.
+        toolbox.reportAlreadySent = true
+        let again = await toolbox.execute(call("d1", "get_diagnostics", [:]))
+        #expect(again.parts.count == 1)
+        if case .text(let text)? = again.parts.first { #expect(text.count < 200) }
     }
 
     @Test func injectedHoleAndFloaterAreFlagged() throws {

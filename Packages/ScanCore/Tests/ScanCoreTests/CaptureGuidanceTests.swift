@@ -1,0 +1,114 @@
+import Foundation
+import simd
+import Testing
+@testable import ScanCore
+
+@Suite("Guía de captura")
+struct CaptureGuidanceTests {
+    /// Actitud de un iPhone en vertical mirando con rumbo `heading` y elevación `elevation` (grados),
+    /// como filas de la matriz referencia → dispositivo, más la gravedad en el marco del dispositivo.
+    static func attitude(heading: Double, elevation: Double) -> (rows: (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>), gravity: SIMD3<Double>) {
+        let h = heading * .pi / 180, e = elevation * .pi / 180
+        let forward = SIMD3(cos(h), sin(h), 0), up = SIMD3<Double>(0, 0, 1)
+        let camera = cos(e) * forward + sin(e) * up      // eje óptico = −Z del dispositivo
+        let top = -sin(e) * forward + cos(e) * up        // borde superior = +Y
+        let screen = -camera                             // +Z
+        let right = simd_cross(top, screen)              // +X
+        let gravity = SIMD3(-right.z, -top.z, -screen.z) // R · (0, 0, −1)
+        return ((right, top, screen), gravity)
+    }
+
+    @Test func headingIsStableWithThePhoneUpright() throws {
+        // Justo la postura del anillo bajo, donde `CMAttitude.yaw` no está definido.
+        for heading in stride(from: 0.0, to: 360, by: 15) {
+            for elevation in [-90.0, -75, -45, -10, 0, 10, 45, 80] {
+                let a = Self.attitude(heading: heading, elevation: elevation)
+                let r = try #require(DeviceHeading.compute(rows: a.rows, gravity: a.gravity))
+                #expect(abs(DeviceHeading.relative(r.headingDegrees, to: heading) - 0) < 1e-6
+                        || abs(DeviceHeading.relative(r.headingDegrees, to: heading) - 360) < 1e-6,
+                        "rumbo \(heading)°, elevación \(elevation)° → \(r.headingDegrees)°")
+                #expect(abs(r.elevationDegrees - elevation) < 1e-6)
+            }
+        }
+    }
+
+    @Test func headingDoesNotDependOnMatrixConvention() throws {
+        let a = Self.attitude(heading: 130, elevation: -35)
+        // La misma actitud entregada como dispositivo → referencia (matriz traspuesta).
+        let transposed = (SIMD3(a.rows.0.x, a.rows.1.x, a.rows.2.x), SIMD3(a.rows.0.y, a.rows.1.y, a.rows.2.y),
+                          SIMD3(a.rows.0.z, a.rows.1.z, a.rows.2.z))
+        let direct = try #require(DeviceHeading.compute(rows: a.rows, gravity: a.gravity))
+        let other = try #require(DeviceHeading.compute(rows: transposed, gravity: a.gravity))
+        #expect(abs(direct.headingDegrees - 130) < 1e-6)
+        #expect(abs(other.headingDegrees - 130) < 1e-6)
+        #expect(abs(other.elevationDegrees + 35) < 1e-6)
+    }
+
+    @Test func sectorsWrapAround() {
+        #expect(DeviceHeading.sector(of: 0, count: 24) == 0)
+        #expect(DeviceHeading.sector(of: 14.9, count: 24) == 0)
+        #expect(DeviceHeading.sector(of: 15, count: 24) == 1)
+        #expect(DeviceHeading.sector(of: 359.9, count: 24) == 23)
+        #expect(DeviceHeading.sector(of: -1, count: 24) == 23)
+        #expect(DeviceHeading.relative(10, to: 350) == 20)
+    }
+
+    @Test func autoShutterFiresOnceWhenSteadyOnAnUncoveredSector() {
+        var shutter = AutoShutter()
+        func input(_ t: Double, rate: Double = 0.01, sector: Int? = 3, covered: Bool = false, busy: Bool = false) -> AutoShutter.Input {
+            .init(time: t, rotationRate: rate, acceleration: 0.01, sector: sector, sectorCovered: covered, busy: busy)
+        }
+        func step(_ i: AutoShutter.Input) -> Bool { shutter.update(i) }
+        #expect(!step(input(0)))            // acaba de quedarse quieto
+        #expect(!step(input(0.2)))
+        #expect(step(input(0.4)))           // 0,35 s quieto → dispara
+        #expect(!step(input(0.5)))          // mismo sector: no repite aunque aún no figure cubierto
+        #expect(!step(input(2.0)))
+        // Se mueve al sector siguiente: mientras gira no dispara.
+        #expect(!step(input(2.1, rate: 0.8, sector: 4)))
+        #expect(!step(input(2.2, sector: 4)))
+        #expect(step(input(2.6, sector: 4)))
+        // Sector ya cubierto u ocupado: nada.
+        #expect(!step(input(5, sector: 5, covered: true)))
+        #expect(!step(input(6, sector: 5, covered: true)))
+        #expect(!step(input(7, sector: 6, busy: true)))
+        // Foto descartada por movida: se permite repetir el mismo sector.
+        #expect(!step(input(8, sector: 7)))
+        #expect(step(input(8.5, sector: 7)))
+        shutter.allowRetry()
+        #expect(!step(input(8.6, sector: 7)))
+        #expect(step(input(9.6, sector: 7)))
+    }
+
+    @Test func autoShutterRespectsMinimumInterval() {
+        var shutter = AutoShutter()
+        var fired: [Double] = []
+        var t = 0.0
+        var sector = 0
+        while t < 6 {
+            if shutter.update(.init(time: t, rotationRate: 0, acceleration: 0, sector: sector, sectorCovered: false, busy: false)) {
+                fired.append(t)
+                sector += 1 // el usuario pasa al siguiente sector al instante
+            }
+            t += 0.05
+        }
+        #expect(fired.count >= 4)
+        for (a, b) in zip(fired, fired.dropFirst()) { #expect(b - a >= 1.0 - 1e-9) }
+    }
+
+    #if canImport(SceneKit)
+    @Test func syntheticSceneRendersAndMeasuresDepth() throws {
+        var o = SyntheticScene.Options()
+        o.withSheet = true
+        let scene = try SyntheticScene(options: o)
+        let image = try scene.render(azimuth: 0.3, elevationDegrees: 40, width: 320, height: 240)
+        #expect(image.width == 320 && image.height == 240)
+        let pose = scene.pose(azimuth: 0.3, elevationDegrees: 40)
+        let depth = scene.depth(pose: pose, width: 64, height: 48)
+        let center = depth[24 * 64 + 32]
+        // La cámara está a 33 cm del objetivo; la superficie de la piedra queda algo más cerca.
+        #expect(center > 0.2 && center < 0.33)
+        #expect(depth.filter { $0 > 0 }.count > 100)
+    }
+    #endif
+}

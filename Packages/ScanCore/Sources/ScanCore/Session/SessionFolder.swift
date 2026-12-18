@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 
 /// Carpeta de sesión portable:
@@ -69,6 +70,13 @@ public struct SessionFolder: Sendable, Hashable {
         }
     }
 
+    /// Rutas que el receptor Wi‑Fi acepta de la red: `session.json` y archivos de captura. `exports/` es del Mac:
+    /// un iPhone nunca debe poder sustituir el modelo reconstruido.
+    public static func validateIncomingPath(_ path: String) throws {
+        try validateRelativePath(path)
+        guard path == SessionManifest.fileName || !path.hasPrefix("exports/") else { throw ScanCoreError.invalidPath(path) }
+    }
+
     // MARK: - Creación y manifest
 
     @discardableResult
@@ -101,10 +109,20 @@ public struct SessionFolder: Sendable, Hashable {
         try data.write(to: manifestURL, options: .atomic)
     }
 
+    /// Serializa dentro del proceso todas las modificaciones de `session.json` hechas con `updateManifest`.
+    private static let manifestLock = NSLock()
+
+    /// Lee, modifica y escribe el manifest como una sola operación.
+    ///
+    /// Es la forma correcta de guardar el resultado de un trabajo largo (QA, escalas, sincronización con el iPhone):
+    /// el cierre recibe el manifest tal como está AHORA en disco y cambia solo sus campos. Escribir una copia leída
+    /// minutos antes borraría lo que otros hayan guardado mientras tanto. No anidar llamadas (el cerrojo no es recursivo).
     public func updateManifest(_ body: (inout SessionManifest) throws -> Void) throws {
-        var manifest = try readManifest()
-        try body(&manifest)
-        try writeManifest(manifest)
+        try Self.manifestLock.withLock {
+            var manifest = try readManifest()
+            try body(&manifest)
+            try writeManifest(manifest)
+        }
     }
 
     // MARK: - Meta por foto
@@ -130,7 +148,8 @@ public struct SessionFolder: Sendable, Hashable {
     }
 
     /// Recalcula el SHA-256 de cada foto, máscara y mapa de profundidad declarados en el manifest.
-    public func verifyIntegrity(_ manifest: SessionManifest) -> [IntegrityIssue] {
+    /// Con `cache`, los archivos ya verificados que no han cambiado no se vuelven a leer.
+    public func verifyIntegrity(_ manifest: SessionManifest, cache: VerifiedFileCache? = nil) -> [IntegrityIssue] {
         var issues: [IntegrityIssue] = []
         for shot in manifest.shots {
             var checks: [(String, String?)] = [(shot.frameFile, shot.sha256)]
@@ -144,7 +163,7 @@ public struct SessionFolder: Sendable, Hashable {
                         continue
                     }
                     if let expected {
-                        let actual = try FileHasher.sha256Hex(of: url)
+                        let actual = try cache?.sha256(of: url) ?? FileHasher.sha256Hex(of: url)
                         if actual != expected {
                             issues.append(.init(index: shot.index, file: file, problem: "SHA-256 distinto"))
                         }
@@ -195,7 +214,7 @@ public struct SessionFolder: Sendable, Hashable {
                 sha256: try FileHasher.sha256Hex(of: target),
                 byteCount: (attrs[.size] as? NSNumber)?.int64Value ?? 0,
                 ring: .detail,
-                capturedAt: (attrs[.creationDate] as? Date) ?? Date()
+                capturedAt: Self.captureDate(of: target) ?? (attrs[.creationDate] as? Date) ?? Date()
             ))
         }
         try folder.writeManifest(manifest)
@@ -206,15 +225,40 @@ public struct SessionFolder: Sendable, Hashable {
     public static func openOrAdopt(_ url: URL) throws -> (SessionFolder, SessionManifest) {
         let folder = SessionFolder(root: url)
         if folder.hasManifest { return (folder, try folder.readManifest()) }
+        // Carpeta plana de fotos ya importada antes: se abre la sesión creada entonces en vez de volver a importarla
+        // (lo que le daría otro identificador y perdería exclusiones, calibración y escalas).
+        let nested = SessionFolder(root: url.appending(path: "session", directoryHint: .isDirectory))
+        if nested.hasManifest { return (nested, try nested.readManifest()) }
         if FileManager.default.fileExists(atPath: folder.framesDirectory.path) {
             // Carpeta con frames/ pero sin manifest: se reconstruye el manifest a partir de frames/.
             let adopted = try importLooseImagesInPlace(folder)
             return (folder, adopted)
         }
         // Carpeta plana de fotos: se crea la estructura dentro de <url>/session.
-        let sessionRoot = url.appending(path: "session", directoryHint: .isDirectory)
-        let created = try importLooseImages(from: url, into: sessionRoot)
+        let created = try importLooseImages(from: url, into: nested.root)
         return (created, try created.readManifest())
+    }
+
+    /// Instante del disparo según el EXIF (`DateTimeOriginal` con subsegundos y huso si los hay).
+    /// La fecha del archivo no sirve: al copiar o adoptar una carpeta todas las fotos comparten casi el mismo instante.
+    static func captureDate(of url: URL) -> Date? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any],
+              let text = exif[kCGImagePropertyExifDateTimeOriginal] as? String else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        if let offset = exif[kCGImagePropertyExifOffsetTimeOriginal] as? String, offset.count >= 6,
+           let hours = Int(offset.dropFirst().prefix(2)), let minutes = Int(offset.suffix(2)) {
+            let seconds = (hours * 3600 + minutes * 60) * (offset.hasPrefix("-") ? -1 : 1)
+            formatter.timeZone = TimeZone(secondsFromGMT: seconds)
+        }
+        guard var date = formatter.date(from: text) else { return nil }
+        if let subsec = exif[kCGImagePropertyExifSubsecTimeOriginal] as? String, let fraction = Double("0." + subsec) {
+            date.addTimeInterval(fraction)
+        }
+        return date
     }
 
     private static func importLooseImagesInPlace(_ folder: SessionFolder) throws -> SessionManifest {
@@ -231,7 +275,8 @@ public struct SessionFolder: Sendable, Hashable {
                 frameFile: "frames/\(file.lastPathComponent)",
                 sha256: try FileHasher.sha256Hex(of: file),
                 byteCount: (attrs[.size] as? NSNumber)?.int64Value ?? 0,
-                ring: .detail
+                ring: .detail,
+                capturedAt: Self.captureDate(of: file) ?? (attrs[.creationDate] as? Date) ?? Date()
             ))
         }
         try folder.writeManifest(manifest)

@@ -20,26 +20,40 @@ public enum DepthFusion {
         public var shotsWithPose: Int
     }
 
-    /// Lee poses, malla y mapas de profundidad de la sesión, estima la escala y la guarda en `session.json`.
-    @discardableResult
-    public static func estimateAndStore(folder: SessionFolder, options: DepthScaleEstimator.Options = .init()) throws -> Report {
-        var manifest = try folder.readManifest()
-        guard let objURL = ReconOutputs.objURL(for: folder) else { throw ReconError.missingModel }
-        guard let poseData = try? Data(contentsOf: folder.posesURL) else { throw ReconError.missingPoses }
+    /// Estima la escala LiDAR de una reconstrucción (malla + poses) sin tocar `session.json`.
+    /// - Parameter maxShots: si hay más tomas con profundidad, se usa una muestra repartida (vista previa en vivo).
+    public static func estimate(folder: SessionFolder, manifest: SessionManifest, objURL: URL, posesURL: URL,
+                                options: DepthScaleEstimator.Options = .init(), maxShots: Int? = nil) throws -> Report {
+        guard let poseData = try? Data(contentsOf: posesURL) else { throw ReconError.missingPoses }
         let poses = try ScanJSON.decoder().decode(PoseFile.self, from: poseData).posesByID
         let mesh = RayMesh(mesh: try OBJReader.read(url: objURL).mesh)
 
-        var observations: [DepthObservation] = []
         let depthShots = manifest.shots.filter { $0.depthFile != nil && !$0.excluded }
-        for shot in depthShots {
-            guard let pose = poses[shot.index], let k = shot.intrinsics, let file = shot.depthFile else { continue }
-            let (values, w, h) = try AuxiliaryImageIO.readDepthValues(from: try folder.resolve(file))
+        var usable = depthShots.filter { poses[$0.index] != nil && $0.intrinsics != nil }
+        if let maxShots, usable.count > maxShots {
+            let step = Double(usable.count) / Double(maxShots)
+            usable = (0..<maxShots).map { usable[Int(Double($0) * step)] }
+        }
+        var observations: [DepthObservation] = []
+        for shot in usable {
+            // Un mapa de profundidad ilegible se salta; no invalida la escala de los demás.
+            guard let pose = poses[shot.index], let k = shot.intrinsics, let file = shot.depthFile,
+                  let url = try? folder.resolve(file), let (values, w, h) = try? AuxiliaryImageIO.readDepthValues(from: url) else { continue }
             observations.append(DepthObservation(shotIndex: shot.index, pose: pose, intrinsics: k, depth: values, width: w, height: h))
         }
         let result = try DepthScaleEstimator.estimate(mesh: mesh, observations: observations, options: options)
-        manifest.depthScale = result.estimate
-        try folder.writeManifest(manifest)
         return Report(result: result, shotsWithDepth: depthShots.count, shotsWithPose: observations.count)
+    }
+
+    /// Lee poses, malla y mapas de profundidad de la sesión, estima la escala y la guarda en `session.json`.
+    @discardableResult
+    public static func estimateAndStore(folder: SessionFolder, options: DepthScaleEstimator.Options = .init()) throws -> Report {
+        let manifest = try folder.readManifest()
+        guard let objURL = ReconOutputs.objURL(for: folder) else { throw ReconError.missingModel }
+        let report = try estimate(folder: folder, manifest: manifest, objURL: objURL, posesURL: folder.posesURL, options: options)
+        // Solo se toca este campo: el manifest pudo cambiar durante el cálculo.
+        try folder.updateManifest { $0.depthScale = report.result.estimate }
+        return report
     }
 }
 

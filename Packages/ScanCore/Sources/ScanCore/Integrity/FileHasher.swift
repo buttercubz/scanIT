@@ -7,9 +7,12 @@ public enum FileHasher {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty {
+        // Cada bloque leído queda autoliberado: sin vaciar el pool en cada vuelta, un archivo de 1 GB ocupa 1 GB de RAM.
+        while try autoreleasepool(invoking: { () throws -> Bool in
+            guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else { return false }
             hasher.update(data: chunk)
-        }
+            return true
+        }) {}
         return hasher.finalize().hexString
     }
 

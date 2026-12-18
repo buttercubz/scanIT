@@ -45,12 +45,16 @@ public struct FrameMeta: Codable, Sendable, Equatable {
     public var scorerVersion: Int
     /// SHA-256 de la foto sobre la que se calculó (para invalidar si cambia).
     public var frameSHA256: String?
+    /// Lado largo de análisis pedido: las puntuaciones solo se comparan entre fotos analizadas al mismo tamaño.
+    public var analysisLongSide: Int?
 
-    public init(index: Int, quality: FrameQuality?, estimatedPitchDegrees: Double? = nil, scorerVersion: Int, frameSHA256: String? = nil) {
+    public init(index: Int, quality: FrameQuality?, estimatedPitchDegrees: Double? = nil, scorerVersion: Int, frameSHA256: String? = nil,
+                analysisLongSide: Int? = nil) {
         self.index = index
         self.quality = quality
         self.estimatedPitchDegrees = estimatedPitchDegrees
         self.scorerVersion = scorerVersion
         self.frameSHA256 = frameSHA256
+        self.analysisLongSide = analysisLongSide
     }
 }

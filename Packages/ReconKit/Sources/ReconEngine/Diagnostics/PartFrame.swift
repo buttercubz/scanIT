@@ -33,7 +33,8 @@ public struct PartFrame: Sendable {
     public static func make(manifest: SessionManifest, mesh: TriangleMesh, factorOverride: Double? = nil,
                             alignToSheet: Bool? = nil, convertYUpToZUp: Bool = true, placeOnBed: Bool = true) -> PartFrame {
         let (factor, source) = factorOverride.map { ($0, ScaleSource.caliper) } ?? manifest.effectiveScale
-        let align = (alignToSheet ?? true) && manifest.markerScale != nil
+        // Sin indicación expresa manda lo guardado en la sesión: STL y diagnóstico coinciden siempre.
+        let align = (alignToSheet ?? manifest.alignToSheet ?? true) && manifest.markerScale != nil
         let rotation = align ? manifest.markerScale!.rotation
             : convertYUpToZUp ? yUpToZUp : simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
         var frame = PartFrame(rotation: rotation, scale: 1000 * factor, translation: .zero, factor: factor,

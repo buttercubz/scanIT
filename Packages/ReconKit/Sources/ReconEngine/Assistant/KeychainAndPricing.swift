@@ -23,6 +23,13 @@ public enum KeychainStore {
         return String(data: data, encoding: .utf8)
     }
 
+    /// Hay una clave guardada. No lee su contenido (la interfaz pregunta esto a menudo y no necesita la clave).
+    public static func exists(_ provider: ProviderID) -> Bool {
+        let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service(provider), kSecAttrAccount: "api-key",
+                                      kSecMatchLimit: kSecMatchLimitOne]
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess
+    }
+
     public static func delete(_ provider: ProviderID) {
         let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: service(provider), kSecAttrAccount: "api-key"]
         SecItemDelete(query as CFDictionary)
@@ -59,8 +66,9 @@ public enum Pricing {
     /// `nil` si no se conoce el precio del modelo.
     public static func estimateCostUSD(_ usage: TokenUsage, model: String) -> Double? {
         guard let p = price(for: model) else { return nil }
-        let uncached = max(0, usage.input - usage.cacheRead)
+        let uncached = max(0, usage.input - usage.cacheRead - usage.cacheWrite)
         return (Double(uncached) * p.inputPerMillion + Double(usage.cacheRead) * (p.cacheReadPerMillion ?? p.inputPerMillion)
+            + Double(usage.cacheWrite) * p.inputPerMillion * 1.25
             + Double(usage.output) * p.outputPerMillion) / 1_000_000
     }
 }

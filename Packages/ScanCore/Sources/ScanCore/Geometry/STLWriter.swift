@@ -55,9 +55,17 @@ public enum STLWriter {
         }
 
         // 2. Escribir en bloques para no duplicar en memoria mallas de millones de caras.
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        let handle = try FileHandle(forWritingTo: url)
-        defer { try? handle.close() }
+        // Se escribe en un temporal y se sustituye al final: un fallo a medias no destruye la exportación anterior
+        // ni deja un STL truncado con cabecera válida.
+        let fm = FileManager.default
+        let temporary = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        fm.createFile(atPath: temporary.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: temporary)
+        var finished = false
+        defer {
+            try? handle.close()
+            if !finished { try? fm.removeItem(at: temporary) }
+        }
 
         var header = Data(options.header.utf8.prefix(80))
         header.append(Data(count: 80 - header.count))
@@ -86,6 +94,13 @@ public enum STLWriter {
             }
         }
         if !chunk.isEmpty { try handle.write(contentsOf: chunk) }
+        try handle.close()
+        if fm.fileExists(atPath: url.path) {
+            _ = try fm.replaceItemAt(url, withItemAt: temporary)
+        } else {
+            try fm.moveItem(at: temporary, to: url)
+        }
+        finished = true
         return Summary(triangleCount: mesh.triangleCount, boundsMin: lo, boundsMax: hi)
     }
 
