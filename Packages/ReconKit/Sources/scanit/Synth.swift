@@ -7,14 +7,16 @@ import simd
 import UniformTypeIdentifiers
 
 /// `scanit synth`: genera una sesión sintética con verdad de terreno para probar el pipeline completo
-/// sin iPhone: una "piedra" texturizada de tamaño conocido, fotografiada en anillos con SceneKit,
-/// y opcionalmente profundidad tipo LiDAR exacta (rayos contra la malla real) con intrínsecos.
+/// sin iPhone: una pieza texturizada de tamaño conocido (la "piedra" o, con `--part bracket`, una escuadra mecánica con
+/// agujero y saliente), fotografiada en anillos con SceneKit, y opcionalmente profundidad tipo LiDAR exacta (rayos contra
+/// la malla real) con intrínsecos.
 enum Synth {
     struct Options {
+        var part: SyntheticScene.Part = .rock
         var views = 72
         var width = 1600
         var height = 1200
-        var radius: Float = 0.06 // 12 cm de diámetro nominal
+        var radius: Float = 0.06 // 12 cm de diámetro nominal (solo la piedra)
         var withDepth = true
         var depthWidth = 256
         var depthHeight = 192
@@ -44,6 +46,7 @@ enum Synth {
     }
 
     struct Truth: Codable {
+        var part: SyntheticScene.Part?
         var boundsMinMeters: [Float]
         var boundsMaxMeters: [Float]
         var sizeMillimeters: [Float]
@@ -53,10 +56,40 @@ enum Synth {
         var sheetMeasuredHorizontalMillimeters: Double?
         var sheetMeasuredVerticalMillimeters: Double?
         var sizeInSheetFrameMillimeters: [Float]?
+        /// Solo con la escuadra: sus medidas nominales en el sistema de truth_mm.stl.
+        var bracket: BracketTruth?
+    }
+
+    /// Medidas nominales de la escuadra en el sistema de `truth_mm.stl` (mm, Z arriba, centrada en XY y apoyada en
+    /// Z = 0): lo que una validación compara con lo medido en el STL reconstruido una vez alineado.
+    struct BracketTruth: Codable {
+        var frame = "truth_mm.stl: mm, Z arriba, centrada en XY, cara inferior en Z = 0"
+        /// Placa: [largo X, ancho Y, grosor Z] y sus esquinas.
+        var plateSizeMillimeters: [Double]
+        var plateMinMillimeters: [Double]
+        var plateMaxMillimeters: [Double]
+        /// Agujero pasante vertical (eje paralelo a Z): diámetro, centro [x, y] del eje y tramo [z0, z1].
+        var holeDiameterMillimeters: Double
+        var holeCenterMillimeters: [Double]
+        var holeZRangeMillimeters: [Double]
+        /// Saliente cilíndrico sobre la placa: diámetro, altura sobre la cara superior, centro [x, y] del eje y tramo [z0, z1].
+        var bossDiameterMillimeters: Double
+        var bossHeightMillimeters: Double
+        var bossCenterMillimeters: [Double]
+        var bossZRangeMillimeters: [Double]
+        /// Distancia entre los ejes del agujero y del saliente.
+        var holeToBossAxisDistanceMillimeters: Double
+        /// Volumen con círculos exactos y el de la malla facetada de la verdad.
+        var volumeCubicMillimeters: Double
+        var facetedVolumeCubicMillimeters: Double
+        var circleSegments: Int
+        var modelling = "una sola malla cerrada (género 1) orientada hacia fuera: la pared del saliente arranca del borde "
+            + "de un hueco circular de la cara superior (sin cáscaras solapadas ni caras internas); polígonos inscritos"
     }
 
     static func run(into root: URL, options o: Options) throws {
         var sceneOptions = SyntheticScene.Options()
+        sceneOptions.part = o.part
         sceneOptions.radius = o.radius
         sceneOptions.withSheet = o.withSheet
         sceneOptions.printScale = o.printScale
@@ -64,7 +97,8 @@ enum Synth {
         let scene = try SyntheticScene(options: sceneOptions)
         let mesh = scene.mesh
 
-        var manifest = SessionManifest(name: "Sintética \(o.views) vistas\(o.withDepth ? " + LiDAR" : "")\(o.withSheet ? " + hoja" : "")",
+        var manifest = SessionManifest(name: "Sintética\(o.part == .bracket ? " escuadra" : "") \(o.views) vistas"
+                                           + "\(o.withDepth ? " + LiDAR" : "")\(o.withSheet ? " + hoja" : "")",
                                        captureMode: .heif48, depthSource: o.withDepth ? .lidar : .none,
                                        depthStrategy: o.withDepth ? .perPhoto : nil, source: "synth")
         let folder = try SessionFolder.create(at: root, manifest: manifest)
@@ -151,16 +185,46 @@ enum Synth {
         let truthDir = root.appending(path: "truth", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: truthDir, withIntermediateDirectories: true)
         let size = (b.max - b.min) * 1000
-        let truth = Truth(boundsMinMeters: [b.min.x, b.min.y, b.min.z], boundsMaxMeters: [b.max.x, b.max.y, b.max.z],
+        let truth = Truth(part: o.part, boundsMinMeters: [b.min.x, b.min.y, b.min.z], boundsMaxMeters: [b.max.x, b.max.y, b.max.z],
                           sizeMillimeters: [size.x, size.y, size.z], views: index, withDepth: o.withDepth,
                           sheetMeasuredHorizontalMillimeters: o.withSheet ? CalibrationSheet.nominalCheckDistance * o.printScale.x : nil,
                           sheetMeasuredVerticalMillimeters: o.withSheet ? CalibrationSheet.nominalCheckDistance * o.printScale.y : nil,
                           // Sistema de la hoja: x = x, y = −z, z = y (altura sobre la hoja).
-                          sizeInSheetFrameMillimeters: o.withSheet ? [size.x, size.z, size.y] : nil)
+                          sizeInSheetFrameMillimeters: o.withSheet ? [size.x, size.z, size.y] : nil,
+                          bracket: o.part == .bracket ? bracketTruth(sceneOptions.bracket, bounds: b) : nil)
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys]
         try e.encode(truth).write(to: truthDir.appending(path: "truth.json"))
         try STLWriter.writeBinary(mesh: mesh, to: truthDir.appending(path: "truth_mm.stl"), options: .millimeters(calibrationFactor: 1))
+    }
+
+    /// Medidas nominales de la escuadra llevadas al sistema de `truth_mm.stl`.
+    static func bracketTruth(_ k: SyntheticBracket, bounds b: (min: SIMD3<Float>, max: SIMD3<Float>)) -> BracketTruth {
+        let toSTL = stlFrame(bounds: b)
+        // Sistema de la pieza (mm, Y arriba, huella centrada en XZ) → escena (m): la cara inferior es el punto más bajo.
+        func scene(_ x: Double, _ y: Double, _ z: Double) -> SIMD3<Double> { SIMD3(x / 1000, Double(b.min.y) + y / 1000, z / 1000) }
+        func round(_ v: Double) -> Double { (v * 1e4).rounded() / 1e4 + 0 } // el STL va en Float: fuera el ruido (y el −0)
+        let lo = toSTL(scene(-k.plateLength / 2, 0, k.plateWidth / 2)), hi = toSTL(scene(k.plateLength / 2, k.plateThickness, -k.plateWidth / 2))
+        let hole0 = toSTL(scene(k.holeCenter.x, 0, k.holeCenter.y)), hole1 = toSTL(scene(k.holeCenter.x, k.plateThickness, k.holeCenter.y))
+        let boss0 = toSTL(scene(k.bossCenter.x, k.plateThickness, k.bossCenter.y)), boss1 = toSTL(scene(k.bossCenter.x, k.totalHeight, k.bossCenter.y))
+        return BracketTruth(
+            plateSizeMillimeters: [k.plateLength, k.plateWidth, k.plateThickness],
+            plateMinMillimeters: [lo.x, lo.y, lo.z].map(round), plateMaxMillimeters: [hi.x, hi.y, hi.z].map(round),
+            holeDiameterMillimeters: k.holeDiameter, holeCenterMillimeters: [hole0.x, hole0.y].map(round),
+            holeZRangeMillimeters: [hole0.z, hole1.z].map(round),
+            bossDiameterMillimeters: k.bossDiameter, bossHeightMillimeters: k.bossHeight,
+            bossCenterMillimeters: [boss0.x, boss0.y].map(round), bossZRangeMillimeters: [boss0.z, boss1.z].map(round),
+            holeToBossAxisDistanceMillimeters: round(simd_distance(k.holeCenter, k.bossCenter)),
+            volumeCubicMillimeters: round(k.volume), facetedVolumeCubicMillimeters: round(k.facetedVolume), circleSegments: k.segments)
+    }
+
+    /// Lo mismo que hace `STLWriter` con `.millimeters(calibrationFactor: 1)`: (x, y, z) → (x, −z, y) en mm, centrado en
+    /// XY y apoyado en Z = 0 según los límites de la malla.
+    static func stlFrame(bounds b: (min: SIMD3<Float>, max: SIMD3<Float>)) -> (SIMD3<Double>) -> SIMD3<Double> {
+        let lo = SIMD3<Double>(Double(b.min.x), -Double(b.max.z), Double(b.min.y)) * 1000
+        let hi = SIMD3<Double>(Double(b.max.x), -Double(b.min.z), Double(b.max.y)) * 1000
+        let shift = SIMD3(-(lo.x + hi.x) / 2, -(lo.y + hi.y) / 2, -lo.z)
+        return { p in SIMD3(p.x, -p.z, p.y) * 1000 + shift }
     }
 
     static func writeJPEG(_ image: CGImage, to url: URL, focal35: Int) throws {

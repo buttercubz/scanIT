@@ -172,9 +172,12 @@ swift run -c release reconstudio                    # la app de Mac, sin empaque
 Usa siempre `-c release` para trabajar de verdad: en depuración el análisis de mallas grandes es unas 20 veces más lento
 (un diagnóstico de 1 M de triángulos pasa de ~5 s a más de un minuto).
 
-`scanit synth <carpeta> [--sheet --print-scale 0.985,0.992] [--no-depth] [--arkit [--arkit-scale-error 0.015]]` genera una
-sesión sintética (render SceneKit, profundidad exacta, hoja mal impresa a propósito y, con `--arkit`, poses tipo ARKit con
-rumbo y origen arbitrarios, el error de escala de la IMU que se indique y 1,5 mm de ruido) con verdad de terreno en `truth/`.
+`scanit synth <carpeta> [--part rock|bracket] [--sheet --print-scale 0.985,0.992] [--no-depth] [--arkit [--arkit-scale-error 0.015]]`
+genera una sesión sintética (render SceneKit, profundidad exacta, hoja mal impresa a propósito y, con `--arkit`, poses tipo
+ARKit con rumbo y origen arbitrarios, el error de escala de la IMU que se indique y 1,5 mm de ruido) con verdad de terreno en
+`truth/`. La pieza por defecto es la piedra; `--part bracket` es una escuadra mecánica (placa 70 × 45 × 12 mm con un agujero
+pasante de Ø10 y un saliente de Ø16 × 14 mm) para validar caras planas, diámetros y alturas: `truth/truth.json` añade sus
+medidas nominales en el sistema de `truth_mm.stl`.
 
 ## Con Xcode 26+
 

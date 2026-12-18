@@ -10,13 +10,24 @@ import UIKit
 import AppKit
 #endif
 
-/// Escena sintética con verdad de terreno: una "piedra" texturizada de tamaño conocido, opcionalmente apoyada
-/// sobre la hoja de calibración. La usan `scanit synth` (sesiones de prueba en el Mac) y la cámara simulada de
-/// CaptureApp en el simulador de iOS, donde no hay cámara real.
+/// Escena sintética con verdad de terreno: una pieza texturizada de tamaño conocido (la "piedra" o una escuadra
+/// mecánica), opcionalmente apoyada sobre la hoja de calibración. La usan `scanit synth` (sesiones de prueba en el Mac)
+/// y la cámara simulada de CaptureApp en el simulador de iOS, donde no hay cámara real (siempre con la piedra).
 public final class SyntheticScene: @unchecked Sendable {
+    /// Pieza de la escena.
+    public enum Part: String, Codable, Sendable, CaseIterable {
+        /// Canto rodado texturizado: superficie orgánica (la de siempre).
+        case rock
+        /// Escuadra mecánica (`SyntheticBracket`): caras planas, un agujero pasante y un saliente cilíndrico.
+        case bracket
+    }
+
     public struct Options: Sendable {
-        /// Radio nominal de la piedra en metros.
+        public var part: Part = .rock
+        /// Radio nominal de la piedra en metros (solo `.rock`).
         public var radius: Float = 0.06
+        /// Medidas de la escuadra (solo `.bracket`).
+        public var bracket = SyntheticBracket()
         /// Pieza apoyada sobre la hoja de calibración A4 (plano y = 0).
         public var withSheet = false
         /// Escala real de la impresora (horizontal, vertical) para simular una hoja mal impresa.
@@ -43,23 +54,62 @@ public final class SyntheticScene: @unchecked Sendable {
         guard let device = MTLCreateSystemDefaultDevice() else { throw ScanCoreError.metalUnavailable }
         options = o
         var rng = LCG(seed: 42)
-        var mesh = Self.rock(radius: o.withSheet ? 0.045 : o.radius)
-        if o.withSheet {
-            let minY = mesh.bounds.min.y
-            mesh.positions = mesh.positions.map { $0 - SIMD3(0, minY, 0) }
+        let mesh: TriangleMesh
+        let geometry: SCNGeometry
+        let texture: CGImage
+        switch o.part {
+        case .rock:
+            var rock = Self.rock(radius: o.withSheet ? 0.045 : o.radius)
+            if o.withSheet {
+                let minY = rock.bounds.min.y
+                rock.positions = rock.positions.map { $0 - SIMD3(0, minY, 0) }
+            }
+            mesh = rock
+            orbitDistance = o.withSheet ? 0.33 : o.radius * 4.2
+            geometry = Self.scnGeometry(rock)
+            texture = Self.makeTexture(size: 2048, rng: &rng)
+        case .bracket:
+            // Con hoja, apoyada en y = 0 y centrada como la piedra (lejos de los marcadores); sin hoja, centrada en el origen.
+            let surface = o.bracket.surface(bottomY: o.withSheet ? 0 : -o.bracket.totalHeight / 2)
+            mesh = surface.closedMesh
+            // Con hoja, la misma órbita que la piedra (la que ve los marcadores); sin hoja, más cerca: es más pequeña.
+            orbitDistance = o.withSheet ? 0.33 : 0.16
+            geometry = Self.scnGeometry(surface)
+            texture = Self.makeDenseTexture(size: surface.atlasSide, rng: &rng)
         }
         self.mesh = mesh
         rays = RayMesh(mesh: mesh)
         target = o.withSheet ? SIMD3<Float>(0, mesh.bounds.max.y * 0.35, 0) : .zero
-        orbitDistance = o.withSheet ? 0.33 : o.radius * 4.2
 
         // Material sin iluminación: color idéntico desde todas las vistas.
         let scene = SCNScene()
         scene.background.contents = CGColor(gray: 0.5, alpha: 1)
-        let geometry = Self.scnGeometry(mesh)
         let material = SCNMaterial()
-        material.diffuse.contents = Self.makeTexture(size: 2048, rng: &rng)
+        material.diffuse.contents = texture
         material.lightingModel = .constant
+        if o.part == .bracket {
+            // Atlas a ~12 px/mm visto a ~4 px/mm: con mipmaps la textura no parpadea entre vistas.
+            material.diffuse.mipFilter = .linear
+            // Sombreado difuso con luces fijas en el mundo: sigue siendo idéntico desde todas las vistas (Lambert no
+            // depende del punto de vista), pero las caras planas se distinguen entre sí y el saliente y el agujero se
+            // leen, como en una foto real. La hoja sigue sin iluminación.
+            material.lightingModel = .lambert
+            material.locksAmbientWithDiffuse = true
+            let sun = SCNLight()
+            sun.type = .directional
+            sun.intensity = 750
+            let sunNode = SCNNode()
+            sunNode.light = sun
+            sunNode.simdPosition = [0.4, 1, 0.6]
+            sunNode.simdLook(at: .zero)
+            scene.rootNode.addChildNode(sunNode)
+            let ambient = SCNLight()
+            ambient.type = .ambient
+            ambient.intensity = 350
+            let ambientNode = SCNNode()
+            ambientNode.light = ambient
+            scene.rootNode.addChildNode(ambientNode)
+        }
         material.isDoubleSided = true
         geometry.materials = [material]
         scene.rootNode.addChildNode(SCNNode(geometry: geometry))
@@ -211,6 +261,15 @@ public final class SyntheticScene: @unchecked Sendable {
         return SCNGeometry(sources: [vertices, texcoords], elements: [element])
     }
 
+    /// Escuadra: triángulos con vértices propios por cara y UV en el atlas (ver `SyntheticBracket.Surface`).
+    static func scnGeometry(_ surface: SyntheticBracket.Surface) -> SCNGeometry {
+        let vertices = SCNGeometrySource(vertices: surface.positions.map { SCNVector3($0.x, $0.y, $0.z) })
+        let texcoords = SCNGeometrySource(textureCoordinates: surface.uvs.map { CGPoint(x: Double($0.x), y: Double($0.y)) })
+        let normals = SCNGeometrySource(normals: surface.normals.map { SCNVector3($0.x, $0.y, $0.z) })
+        let element = SCNGeometryElement(indices: surface.indices, primitiveType: .triangles)
+        return SCNGeometry(sources: [vertices, normals, texcoords], elements: [element])
+    }
+
     /// Textura con muchos rasgos distintos (círculos de colores sobre ruido): lo que necesita la fotogrametría.
     static func makeTexture(size: Int, rng: inout LCG) -> CGImage {
         let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
@@ -229,6 +288,38 @@ public final class SyntheticScene: @unchecked Sendable {
             let x = CGFloat(rng.next(in: 0...Double(size))), y = CGFloat(rng.next(in: 0...Double(size)))
             ctx.strokeLineSegments(between: [CGPoint(x: x, y: y),
                                              CGPoint(x: x + CGFloat(rng.next(in: -40...40)), y: y + CGFloat(rng.next(in: -40...40)))])
+        }
+        return ctx.makeImage()!
+    }
+
+    /// Variante densa para la escuadra: manchas grandes de fondo (ninguna zona lisa en las caras planas) y muchos más
+    /// rasgos de 0,4–3 mm a 12 px/mm. Una cara plana no tiene la curvatura de la piedra: lo que se empareja entre fotos
+    /// lo pone la textura.
+    static func makeDenseTexture(size: Int, rng: inout LCG) -> CGImage {
+        let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let s = Double(size)
+        ctx.setFillColor(CGColor(red: 0.5, green: 0.47, blue: 0.42, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        func color(alpha: Double) -> CGColor {
+            CGColor(red: CGFloat(rng.unit()), green: CGFloat(rng.unit()), blue: CGFloat(rng.unit()), alpha: CGFloat(alpha))
+        }
+        let area = s * s / (2048 * 2048)
+        for _ in 0..<Int(1200 * area) {
+            let r = rng.next(in: 30...160)
+            ctx.setFillColor(color(alpha: 0.35))
+            ctx.fillEllipse(in: CGRect(x: rng.next(in: -r...s), y: rng.next(in: -r...s), width: r, height: r * rng.next(in: 0.5...1.5)))
+        }
+        for _ in 0..<Int(16000 * area) {
+            let r = rng.next(in: 5...36)
+            ctx.setFillColor(color(alpha: 0.9))
+            ctx.fillEllipse(in: CGRect(x: rng.next(in: -r...s), y: rng.next(in: -r...s), width: r, height: r * rng.next(in: 0.5...1.5)))
+        }
+        for _ in 0..<Int(5000 * area) {
+            ctx.setStrokeColor(CGColor(gray: CGFloat(rng.unit()), alpha: 0.85))
+            ctx.setLineWidth(CGFloat(rng.next(in: 1.5...5)))
+            let x = rng.next(in: 0...s), y = rng.next(in: 0...s)
+            ctx.strokeLineSegments(between: [CGPoint(x: x, y: y), CGPoint(x: x + rng.next(in: -50...50), y: y + rng.next(in: -50...50))])
         }
         return ctx.makeImage()!
     }
