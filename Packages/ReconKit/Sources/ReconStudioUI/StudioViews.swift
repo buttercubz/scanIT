@@ -96,7 +96,7 @@ struct StudioRootView: View {
                 .navigationSplitViewColumnWidth(min: 250, ideal: 290, max: 380)
         } detail: {
             Group {
-                if model.showLive, model.live != nil {
+                if model.showLive, model.liveActive {
                     LiveCaptureView()
                 } else if let item = model.selected {
                     SessionDetailView(item: item)
@@ -241,14 +241,23 @@ struct BannerView: View {
 
 // MARK: - Barra lateral
 
+/// Fila «En vivo»: lee `live` ella sola, para que sus cambios no redibujen toda la barra lateral.
+struct LiveSidebarRow: View {
+    @Environment(StudioModel.self) private var model
+
+    var body: some View {
+        if let live = model.live { LiveRow(live: live) }
+    }
+}
+
 struct SessionSidebar: View {
     @Environment(StudioModel.self) private var model
 
     var body: some View {
         List(selection: Binding(get: { model.showLive ? nil : model.selectedID }, set: { model.select($0) })) {
-            if let live = model.live {
+            if model.liveActive {
                 Section("En vivo") {
-                    Button { model.showLive = true } label: { LiveRow(live: live) }
+                    Button { model.showLive = true } label: { LiveSidebarRow() }
                         .buttonStyle(.plain)
                         .listRowBackground(model.showLive ? Color.accentColor.opacity(0.2) : nil)
                 }
@@ -304,7 +313,8 @@ struct LiveRow: View {
                 Circle().fill(live.isConnected ? Color.red.gradient : Color.gray.gradient).frame(width: 30, height: 30)
                 Image(systemName: live.isConnected ? "dot.radiowaves.left.and.right" : "pause.fill")
                     .font(.caption.bold()).foregroundStyle(.white)
-                    .symbolEffect(.pulse, isActive: live.isConnected)
+                    // Sin `.symbolEffect(.pulse)`: era una animación infinita mientras el iPhone está conectado y, con Liquid
+                    // Glass, cada fotograma de la barra lateral costaba ~30 % del hilo principal (medido).
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(live.deviceName).font(.headline).lineLimit(1)
@@ -385,7 +395,7 @@ struct StatusBadge: View {
         }
         if model.runningSessionID == item.id { return ("Reconstruyendo \(Int(model.progress * 100)) %", "", .accentColor) }
         if model.autoQueue.contains(item.id) || model.queue.contains(item.id) { return ("En cola", "clock", .secondary) }
-        if model.live?.isConnected == true, model.live?.sessionRoot == item.id, item.manifest.captureFinishedAt == nil {
+        if model.liveCaptureRoot == item.id, item.manifest.captureFinishedAt == nil {
             return ("Capturando", "dot.radiowaves.left.and.right", .red)
         }
         if item.autoUpToDate { return ("STL listo", "checkmark.seal.fill", .green) }

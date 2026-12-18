@@ -61,7 +61,7 @@ struct LiveCaptureView: View {
         VStack(spacing: 12) {
             ZStack {
                 RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.black)
-                if let preview = live.preview {
+                if let preview = model.livePreviewImage {
                     Image(decorative: preview, scale: 1).resizable().scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                 } else {

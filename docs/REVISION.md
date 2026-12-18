@@ -397,3 +397,30 @@ grosor 12,07) y el papel se mide lejos del borde deshilachado de la malla.
 agujeros que no llegan a la base (posible pasante sin fotografiar); el modo manual sigue con el recorte de RealityKit
 (inflado posible: compensar con cotas).
 
+## Rendimiento del Mac (petición del usuario: «al cambiar de pestañas se siente lag»)
+
+Medido con `sample` (1 ms) sobre una compilación Release, la biblioteca copiada del usuario y el simulador del iPhone
+enviando la vista en vivo:
+
+| | Antes | Ahora |
+|---|---|---|
+| CPU en reposo con Modelo abierto | 45–63 % | 0,2–0,4 % |
+| Hilo principal en reposo | 91–99 % ocupado | 0 % |
+| Volver a Modelo | relee y reconstruye todo («Cargando malla…») | al instante |
+| Trabajo por cambio de pestaña | bloqueado por el redibujado continuo | ~70 ms |
+
+Causas y arreglos:
+- **Vista en vivo**: cada fotograma del iPhone (8/s) se decodificaba en el hilo principal y reescribía `model.live`,
+  que leen la raíz, la barra lateral y cada fila: la ventana entera se recalculaba 8 veces por segundo. Ahora el
+  fotograma va en su propia propiedad, se decodifica fuera del hilo principal y solo si se está mirando la cámara; la
+  raíz y las filas leen resúmenes (`liveActive`, `liveCaptureRoot`) que cambian solo cuando hay algo nuevo.
+- **Visor 3D**: RealityKit dibuja a 120 Hz en el hilo principal mientras la vista está en la ventana (la preferencia
+  de fotogramas de `ARView` no hace nada en macOS; ocultarla tampoco basta). Con la pieza quieta 1,2 s, el visor enseña
+  una foto y saca la vista de la ventana; cualquier interacción o cambio la vuelve a poner (sin parpadeo).
+- **Animaciones infinitas**: el pulso del icono «En vivo» (y el de «Procesando») obligaba, con Liquid Glass, a repintar
+  y esperar al servidor de ventanas en cada fotograma (~30 % del hilo principal). Iconos fijos.
+- **Pestaña Modelo**: caché de malla, entidades, capas, pieza aislada y cama de los dos últimos escaneos (antes se leía
+  el OBJ tres veces y se construía la textura en el hilo principal cada vez).
+- **Exportar**: no repite reparación, rasgos y estimación si no cambió nada.
+- Corregido de paso: la cama y la caja no se dibujaban si las capas llegaban antes que la malla.
+

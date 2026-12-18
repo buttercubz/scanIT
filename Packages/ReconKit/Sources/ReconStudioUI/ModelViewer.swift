@@ -212,6 +212,11 @@ final class OrbitARView: ARView {
     private var overlayEntity: Entity?
     private var framed = false
 
+    /// Avisa de que la vista va a cambiar (cámara, modelo, capas, tamaño): el contenedor la vuelve a poner en la ventana.
+    var onActivity: (() -> Void)?
+
+    private func wake() { onActivity?() }
+
     required init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         applyBackground()
@@ -222,6 +227,8 @@ final class OrbitARView: ARView {
         updateCamera()
     }
 
+
+
     @MainActor required dynamic init?(coder decoder: NSCoder) {
         fatalError("init(coder:) no se usa")
     }
@@ -230,6 +237,7 @@ final class OrbitARView: ARView {
         modelEntity?.removeFromParent()
         modelEntity = entity
         rig.addChild(entity)
+        wake()
         // Cambiar de capa (textura, sombreado, cobertura) no mueve la cámara; un modelo nuevo sí la encuadra.
         guard !framed || simd_distance(center, target) > radius * 0.5 || abs(radius - modelRadius) > radius * 0.2 else { return }
         framed = true
@@ -246,6 +254,7 @@ final class OrbitARView: ARView {
         overlayEntity?.removeFromParent()
         overlayEntity = entity
         if let entity { rig.addChild(entity) }
+        wake()
     }
 
     func show(_ preset: Preset) {
@@ -276,6 +285,7 @@ final class OrbitARView: ARView {
             rig.addChild(m)
             return m
         }
+        wake()
     }
 
     private func updateCamera() {
@@ -284,6 +294,7 @@ final class OrbitARView: ARView {
         let offset = SIMD3<Float>(cos(pitch) * sin(yaw), sin(pitch), cos(pitch) * cos(yaw)) * distance
         cameraEntity.look(at: target, from: target + offset, relativeTo: nil)
         light.look(at: target, from: target + offset + SIMD3(0, distance, 0), relativeTo: nil)
+        wake()
     }
 
     /// El fondo sigue al modo claro u oscuro (un color dinámico se resuelve al asignarlo).
@@ -293,6 +304,7 @@ final class OrbitARView: ARView {
             color = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) ?? .gray
         }
         environment.background = .color(color)
+        wake()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -315,6 +327,7 @@ final class OrbitARView: ARView {
     override func mouseDown(with event: NSEvent) {
         dragDistance = 0
         window?.makeFirstResponder(self)
+        wake()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -367,6 +380,100 @@ final class OrbitARView: ARView {
     }
 }
 
+/// Contenedor del visor. RealityKit dibuja a la frecuencia de la pantalla (120 Hz), en el hilo principal, mientras la
+/// vista 3D está en la ventana, aunque nada se mueva: medido, ~40 % del hilo principal con la pestaña Modelo abierta, y
+/// la preferencia de fotogramas de `ARView` no lo cambia en macOS. Con la pieza quieta, el contenedor enseña una foto
+/// fija y saca la vista de la ventana (deja de dibujar del todo); cualquier interacción o cambio la vuelve a poner.
+final class ViewerContainer: NSView {
+    let arView = OrbitARView(frame: .zero)
+    private let still = PassThroughImageView()
+    private var attached = false
+    private var idleWork: DispatchWorkItem?
+    private var revealWork: DispatchWorkItem?
+    /// Cambia con cada actividad: una foto pedida antes de la última actividad ya no vale.
+    private var activity = 0
+    private static let idleDelay: TimeInterval = 1.2
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        for v in [arView, still] as [NSView] {
+            v.frame = bounds
+            v.autoresizingMask = [.width, .height]
+        }
+        still.imageScaling = .scaleAxesIndependently
+        still.isHidden = true
+        addSubview(arView)
+        addSubview(still)
+        attached = true
+        arView.onActivity = { [weak self] in self?.activate() }
+    }
+
+    @MainActor required init?(coder: NSCoder) { fatalError("init(coder:) no se usa") }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { activate() } else { stop() }
+    }
+
+    func stop() {
+        idleWork?.cancel()
+        revealWork?.cancel()
+    }
+
+    /// Vuelve a dibujar en vivo y programa el reposo.
+    func activate() {
+        activity &+= 1
+        if !attached {
+            arView.frame = bounds
+            addSubview(arView, positioned: .below, relativeTo: still)
+            attached = true
+            if window?.firstResponder === self { window?.makeFirstResponder(arView) }
+            // La foto se queda encima hasta que la vista ha dibujado algo (sin parpadeo).
+            revealWork?.cancel()
+            let reveal = DispatchWorkItem { [weak self] in self?.still.isHidden = true }
+            revealWork = reveal
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: reveal)
+        }
+        idleWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.goIdle() }
+        idleWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.idleDelay, execute: work)
+    }
+
+    private func goIdle() {
+        guard attached, window != nil, bounds.width > 1, bounds.height > 1 else { return }
+        let token = activity
+        arView.snapshot(saveToHDR: false) { [weak self] image in
+            guard let self, let image, token == self.activity, self.attached else { return }
+            self.still.image = image
+            self.still.isHidden = false
+            self.revealWork?.cancel()
+            let wasFirstResponder = self.window?.firstResponder === self.arView
+            self.arView.removeFromSuperview()
+            self.attached = false
+            if wasFirstResponder { self.window?.makeFirstResponder(self) }
+        }
+    }
+
+    // Con la vista fuera, los eventos llegan aquí: se vuelve a poner y se le pasan.
+    override func mouseDown(with event: NSEvent) { activate(); arView.mouseDown(with: event) }
+    override func mouseDragged(with event: NSEvent) { activate(); arView.mouseDragged(with: event) }
+    override func mouseUp(with event: NSEvent) { arView.mouseUp(with: event) }
+    override func rightMouseDown(with event: NSEvent) { activate(); arView.rightMouseDown(with: event) }
+    override func rightMouseDragged(with event: NSEvent) { activate(); arView.rightMouseDragged(with: event) }
+    override func otherMouseDragged(with event: NSEvent) { activate(); arView.otherMouseDragged(with: event) }
+    override func scrollWheel(with event: NSEvent) { activate(); arView.scrollWheel(with: event) }
+    override func magnify(with event: NSEvent) { activate(); arView.magnify(with: event) }
+    override func keyDown(with event: NSEvent) { activate(); arView.keyDown(with: event) }
+}
+
+/// La foto fija no se queda con los clics: los recibe el contenedor.
+final class PassThroughImageView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 struct ModelViewer: NSViewRepresentable {
     var model: LoadedModel?
     var entity: ModelEntity?
@@ -393,9 +500,12 @@ struct ModelViewer: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> OrbitARView { OrbitARView(frame: .zero) }
+    func makeNSView(context: Context) -> ViewerContainer { ViewerContainer(frame: .zero) }
 
-    func updateNSView(_ view: OrbitARView, context: Context) {
+    static func dismantleNSView(_ container: ViewerContainer, coordinator: Coordinator) { container.stop() }
+
+    func updateNSView(_ container: ViewerContainer, context: Context) {
+        let view = container.arView
         view.onPick = onPick
         view.rays = pickRays ?? model?.rays
         if let entity, let model, context.coordinator.shownEntity != ObjectIdentifier(entity) {

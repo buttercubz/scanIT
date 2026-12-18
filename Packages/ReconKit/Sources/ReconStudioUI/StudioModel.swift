@@ -118,9 +118,6 @@ public final class StudioModel {
         public var deviceName: String
         public var isConnected = true
         public var state: LiveCaptureState?
-        /// Último fotograma de la cámara del iPhone.
-        public var preview: CGImage?
-        public var framesReceived = 0
         /// Carpeta de la sesión en el Mac, cuando ya ha llegado alguna foto.
         public var sessionRoot: URL?
         public var feedback: LiveFeedback?
@@ -175,9 +172,32 @@ public final class StudioModel {
 
     // MARK: Captura en vivo
 
-    public var live: LiveCapture?
+    /// Mallas y capas que el visor ya cargó (ver `ViewerCache`).
+    @ObservationIgnored let viewerCache = ViewerCache()
+
+    public var live: LiveCapture? {
+        didSet {
+            // Resúmenes que solo cambian cuando hay algo nuevo: la raíz y las filas de la barra lateral leen estos, no
+            // `live` (que cambia con cada estado que manda el iPhone, varias veces por segundo).
+            let active = live != nil
+            if liveActive != active { liveActive = active }
+            let root = live?.isConnected == true ? live?.sessionRoot : nil
+            if liveCaptureRoot != root { liveCaptureRoot = root }
+        }
+    }
+    public private(set) var liveActive = false
+    /// Sesión que el iPhone está capturando ahora mismo (conectado).
+    public private(set) var liveCaptureRoot: URL?
+    /// Último fotograma de la cámara del iPhone. Va aparte de `live` a propósito: llega 8 veces por segundo y, dentro de
+    /// `live`, cada fotograma volvía a dibujar la ventana entera (la raíz, la barra lateral y cada fila leen `live`).
+    public var livePreviewImage: CGImage?
     /// El panel de detalle muestra la captura en vivo en vez de la sesión seleccionada.
-    public var showLive = false
+    public var showLive = false {
+        didSet { if showLive, !oldValue { decodePendingPreview() } }
+    }
+    /// Último fotograma sin decodificar mientras nadie mira la cámara (no se gasta nada en él).
+    @ObservationIgnored private var pendingPreviewJPEG: Data?
+    @ObservationIgnored private var decodingPreview = false
     private var coordinator: LiveCoordinator?
     private let reconBusy = BusyFlag()
     private let previewSlot = PreviewSlot()
@@ -680,12 +700,27 @@ public final class StudioModel {
 
     // MARK: - Captura en vivo
 
+    /// Solo se decodifica si se está viendo la cámara, fuera del hilo principal y ya lista para dibujar; si llegan
+    /// fotogramas mientras se decodifica uno, se salta al último.
     private func consumePreview() {
-        guard let jpeg = previewSlot.take(), live != nil,
-              let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return }
-        live?.preview = image
-        live?.framesReceived += 1
+        guard let jpeg = previewSlot.take(), live != nil else { return }
+        pendingPreviewJPEG = jpeg
+        if showLive { decodePendingPreview() }
+    }
+
+    private func decodePendingPreview() {
+        guard !decodingPreview, let jpeg = pendingPreviewJPEG else { return }
+        pendingPreviewJPEG = nil
+        decodingPreview = true
+        Task {
+            let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil) else { return nil }
+                return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+            }.value
+            decodingPreview = false
+            if live != nil, let image { livePreviewImage = image }
+            if showLive, pendingPreviewJPEG != nil { decodePendingPreview() }
+        }
     }
 
     private func startCoordinator() {
@@ -722,7 +757,8 @@ public final class StudioModel {
     private func endLive() {
         guard live != nil else { return }
         live?.isConnected = false
-        live?.preview = nil
+        livePreviewImage = nil
+        pendingPreviewJPEG = nil
         live?.previewRunning = false
         if let coordinator { Task { await coordinator.cancel() } }
         coordinator = nil
@@ -1425,6 +1461,8 @@ public final class StudioModel {
         public var prep: PrintPrepReport
     }
     public var printStatus: [URL: PrintStatus] = [:]
+    /// Con qué ajustes se calculó cada `printStatus` (para no repetirlo al volver a la pestaña).
+    @ObservationIgnored var printStatusKeys: [URL: AnyHashable] = [:]
 
     /// Calcula la comprobación (reparación + paredes finas) y la estimación con los ajustes de ahora, y deja la
     /// comprobación en `exports/print_check.json` (el asistente la lee).

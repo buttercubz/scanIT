@@ -555,6 +555,18 @@ struct PrintSection: View {
         var material: PrintMaterial
         var shrinkXY, shrinkZ, offset, minWall: Double
         var prep: PrintPrep
+        /// Lo que cambia la pieza en mm: escala, cotas y recorte.
+        var scale: Double
+        var dimensions: [String]
+        var crop: Int
+    }
+
+    private var statusKey: StatusKey {
+        StatusKey(session: item.id, stamp: item.autoReport?.finishedAt ?? item.meshStamp, material: model.printMaterial,
+                  shrinkXY: model.shrinkXYPercent, shrinkZ: model.shrinkZPercent, offset: model.xyOffsetMillimeters,
+                  minWall: model.minWallThickness, prep: prep, scale: item.manifest.effectiveScale.factor,
+                  dimensions: item.manifest.knownDimensions.map { "\($0.id) \($0.kind.rawValue) \($0.nominalMillimeters) \($0.anchors.count) \($0.axis ?? "")" },
+                  crop: model.cropRevision)
     }
 
     private var prep: PrintPrep { item.manifest.printPrep ?? PrintPrep() }
@@ -701,12 +713,14 @@ struct PrintSection: View {
         } header: {
             Text("Estimación · \(model.printMaterial.displayName)")
         }
-        .task(id: StatusKey(session: item.id, stamp: item.autoReport?.finishedAt ?? item.meshStamp, material: model.printMaterial,
-                            shrinkXY: model.shrinkXYPercent, shrinkZ: model.shrinkZPercent, offset: model.xyOffsetMillimeters,
-                            minWall: model.minWallThickness, prep: prep)) {
+        .task(id: statusKey) {
             guard item.hasModel else { return }
+            // Volver a la pestaña con los mismos ajustes no repite la reparación, los rasgos y la estimación.
+            let key = AnyHashable(statusKey)
+            if model.printStatus[item.id] != nil, model.printStatusKeys[item.id] == key { return }
             computing = true
             await model.refreshPrintStatus(item)
+            if !Task.isCancelled { model.printStatusKeys[item.id] = key }
             computing = false
         }
 

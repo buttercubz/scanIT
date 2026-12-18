@@ -81,6 +81,8 @@ struct ModelStage: View {
         var thinCount: Int
         var loaded: Bool
         var guides: Bool
+        /// La capa necesita también la malla: sin esto, si las capas llegaban antes que la malla, no se dibujaban.
+        var mesh: Bool
     }
 
     var meshKey: MeshKey { MeshKey(session: item.id, stamp: item.meshStamp) }
@@ -140,7 +142,7 @@ struct ModelStage: View {
         }
         .task(id: OverlayKey(layers: layersKey, cameras: showCameras, arkit: showARKit, crop: showCrop, dome: showDome, bed: showBed,
                              box: showBox, thin: showThin, thinCount: model.printStatus[item.id]?.thinPointsInModel.count ?? -1,
-                             loaded: layers != nil, guides: guides != nil)) {
+                             loaded: layers != nil, guides: guides != nil, mesh: loaded != nil)) {
             buildOverlay()
         }
         .task(id: surface == .coverage ? meshKey : nil) { await loadCoverage() }
@@ -212,13 +214,22 @@ struct ModelStage: View {
         loaded = nil; render = nil; textured = nil; shaded = nil; coverage = nil; isolatedEntity = nil; isolatedRays = nil; loadError = nil
         model.pickedPoints = []
         guard item.hasModel, let url = ReconOutputs.objURL(for: item.folder) else { return }
+        // Volver a la pestaña Modelo (o a un escaneo recién visto) no vuelve a leer ni a construir la malla.
+        let key = meshKey
+        if let hit = model.viewerCache.mesh(key) {
+            loaded = hit.loaded
+            render = hit.render
+            textured = ModelEntityBox(entity: hit.textured.clone(recursive: true))
+            return
+        }
         do {
             let m = try await MeshEntityBuilder.load(url)
             let built = try await MeshEntityBuilder.entities(for: m)
             if Task.isCancelled { return }
             loaded = m
             render = built.render
-            textured = ModelEntityBox(entity: built.textured)
+            textured = ModelEntityBox(entity: built.textured.clone(recursive: true))
+            model.viewerCache.store(key, mesh: .init(loaded: m, render: built.render, textured: built.textured))
         } catch {
             if !Task.isCancelled { loadError = error.localizedDescription }
         }
@@ -226,6 +237,15 @@ struct ModelStage: View {
 
     private func loadLayers() async {
         let folder = item.folder
+        let key = layersKey
+        if let hit = model.viewerCache.layers(key) {
+            layers = hit.data
+            isolatedEntity = hit.isolated.map { ModelEntityBox(entity: $0.clone(recursive: true)) }
+            isolatedFrame = hit.isolatedFrame
+            isolatedRays = hit.isolatedRays
+            guides = hit.guides
+            return
+        }
         let data = await Task.detached(priority: .userInitiated) { ViewerLayers.load(folder: folder) }.value
         if Task.isCancelled { return }
         layers = data
@@ -233,6 +253,13 @@ struct ModelStage: View {
         isolatedFrame = nil
         isolatedRays = nil
         guides = nil
+        var isolatedSource: ModelEntity?
+        defer {
+            if !Task.isCancelled {
+                model.viewerCache.store(key, layers: .init(data: data, isolated: isolatedSource, isolatedFrame: isolatedFrame,
+                                                           isolatedRays: isolatedRays, guides: guides))
+            }
+        }
         if data.crop?.enabled == true,
            let (mesh, rays) = await Task.detached(priority: .userInitiated, operation: {
                ViewerLayers.croppedMesh(folder: folder).map { ($0, RayMesh(mesh: $0)) }
@@ -241,7 +268,8 @@ struct ModelStage: View {
             let b = mesh.bounds
             isolatedFrame = SIMD4((b.min + b.max) / 2, max(1e-4, simd_length(b.max - b.min) / 2))
             isolatedRays = rays
-            isolatedEntity = ModelEntityBox(entity: entity)
+            isolatedSource = entity
+            isolatedEntity = ModelEntityBox(entity: entity.clone(recursive: true))
         }
         guides = await Task.detached(priority: .utility) { ViewerLayers.bedGuides(folder: folder) }.value
     }
@@ -302,6 +330,46 @@ struct ModelStage: View {
 struct EntityBox { let entity: Entity }
 struct ModelEntityBox { let entity: ModelEntity }
 
+/// Lo que el visor ya cargó de los últimos escaneos: volver a la pestaña Modelo era leer el OBJ dos veces, recortarlo,
+/// construir las entidades y la textura (en el hilo principal) cada vez. Se guardan los originales y se enseñan copias
+/// (comparten malla y materiales).
+@MainActor
+final class ViewerCache {
+    struct Mesh {
+        let loaded: LoadedModel
+        let render: MeshEntityBuilder.RenderMesh
+        let textured: ModelEntity
+    }
+
+    struct Layers {
+        let data: ViewerLayerData
+        let isolated: ModelEntity?
+        let isolatedFrame: SIMD4<Float>?
+        let isolatedRays: RayMesh?
+        let guides: BedGuides?
+    }
+
+    /// Mallas grandes (cientos de MB con la textura): solo las dos últimas.
+    private let capacity = 2
+    private var meshes: [(key: ModelStage.MeshKey, value: Mesh)] = []
+    private var layerEntries: [(key: ModelStage.LayersKey, value: Layers)] = []
+
+    func mesh(_ key: ModelStage.MeshKey) -> Mesh? { meshes.first { $0.key == key }?.value }
+    func layers(_ key: ModelStage.LayersKey) -> Layers? { layerEntries.first { $0.key == key }?.value }
+
+    func store(_ key: ModelStage.MeshKey, mesh: Mesh) {
+        meshes.removeAll { $0.key == key || $0.key.session == key.session }
+        meshes.insert((key, mesh), at: 0)
+        if meshes.count > capacity { meshes.removeLast(meshes.count - capacity) }
+    }
+
+    func store(_ key: ModelStage.LayersKey, layers: Layers) {
+        layerEntries.removeAll { $0.key == key || $0.key.mesh.session == key.mesh.session }
+        layerEntries.insert((key, layers), at: 0)
+        if layerEntries.count > capacity { layerEntries.removeLast(layerEntries.count - capacity) }
+    }
+}
+
 // MARK: - Piezas del escenario
 
 /// Sin modelo todavía: qué hacer.
@@ -334,7 +402,8 @@ struct ProcessingCard: View {
             Image(systemName: "cube.transparent")
                 .font(.system(size: 44, weight: .light))
                 .foregroundStyle(.tint)
-                .symbolEffect(.pulse)
+            // Sin pulso infinito: la barra de progreso ya dice que trabaja y la animación costaba hilo principal mientras
+            // se procesa (que es cuando más falta hace que la app responda).
             Text(model.autoRunningID == item.id ? "Procesando" : "Reconstruyendo").font(.title2.weight(.semibold))
             ProgressView(value: model.progress).frame(width: 280)
             Text(model.stage ?? "Preparando…").font(.callout).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
