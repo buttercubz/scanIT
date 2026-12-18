@@ -164,3 +164,30 @@ escala de la hoja con las medidas tecleadas en el iPhone) y la cola quedó vací
 - Los estados en vivo salen en tareas sueltas (`pushState`); su orden de llegada no está garantizado (inocuo: el Mac
   pinta el último, pero podría pintar uno anterior un instante).
 
+## Vuelta 4 — proceso automático del Mac
+
+Revisado: `AutoPipeline` (calidad y poda, reconstrucción, escalas, recorte, diagnóstico, STL), su cola en `StudioModel`
+y lo que pasa con el STL después.
+
+- **El STL no seguía a la escala.** Si después del proceso cambiaba la escala (recalcular con la hoja medida, el
+  calibre, preferir otra fuente), `exports/part_scaled_mm.stl` y el tamaño de la barra inferior se quedaban con la
+  escala vieja mientras el inspector ya mostraba la nueva: «Mostrar el STL» daba un archivo con la escala equivocada y
+  solo ⌘E lo arreglaba. Ahora se detecta (`AutoPipeline.stlScaleIsStale`, comparando con la escala anotada en
+  `auto.json`) y el STL se rehace solo en un segundo, sin reconstruir (`AutoPipeline.refreshSTL`); se avisa en el
+  registro y, si el iPhone mira ese escaneo, le llega el tamaño bueno. Si falla, no se reintenta con la misma escala.
+  Con test.
+- **Aviso de fuentes de escala con umbral fijo del 2 %**: avisaba de ARKit a un 2,5 % de la hoja (normal: ARKit es
+  ±1,5 %) y callaba LiDAR a un 1,5 % (anormal: ±0,5 %). Ahora usa el mismo criterio que el inspector (2σ combinada).
+- **«ARKit ±0.5 %» en el paso de escala** era la dispersión de la trayectoria, no su precisión (±1,5 % como poco), y
+  con punto decimal: ahora «ARKit ±1,5 %».
+- **Rendimiento**: el diagnóstico parecía tardar 12 s de 29 s, pero era la compilación de depuración; optimizada tarda
+  0,2 s. Sin cambios.
+
+**Verificado**: 105 + 42 tests (1 nuevo), CaptureApp (simulador e iOS genérico) y ReconStudio sin avisos; `scanit auto`
+sobre una sesión sintética con ARKit un 2,5 % desviado: 32 s, STL 110,0 × 95,3 × 80,1 mm por la hoja, sin avisos falsos.
+
+**Pendiente**
+
+- Ver en la app del Mac el STL rehaciéndose al cambiar «Preferir» (el usuario estaba usando el ratón; cubierto por el
+  test del motor).
+

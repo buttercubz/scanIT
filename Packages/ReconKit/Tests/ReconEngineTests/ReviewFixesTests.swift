@@ -243,3 +243,46 @@ enum MeshFixtures {
         return TriangleMesh(positions: positions, indices: indices)
     }
 }
+
+/// Vuelta 4: el STL del proceso automático debe seguir a la escala vigente.
+@Suite("Proceso automático (vuelta 4)")
+struct AutoPipelineRoundFourTests {
+    @Test func theSTLFollowsTheScaleAfterProcessing() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "scanit-stale-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = SessionFolder(root: root)
+        try folder.ensureDirectories()
+        var m = SessionManifest(name: "s", captureMode: .heif48)
+        m.calibration = ScaleCalibration(pointA: .init(x: 0, y: 0, z: 0), pointB: .init(x: 0.1, y: 0, z: 0),
+                                         measuredMillimeters: 100, factor: 1000)
+        try folder.writeManifest(m)
+        try FileManager.default.createDirectory(at: folder.modelOBJDirectory, withIntermediateDirectories: true)
+        var obj = ""
+        for z in [0.0, 0.03] { for y in [0.0, 0.04] { for x in [0.0, 0.05] { obj += "v \(x) \(y) \(z)\n" } } }
+        obj += "f 1 2 4 3\nf 5 7 8 6\nf 1 5 6 2\nf 3 4 8 7\nf 1 3 7 5\nf 2 6 8 4\n"
+        try obj.write(to: folder.modelOBJDirectory.appending(path: "baked_mesh.obj"), atomically: true, encoding: .utf8)
+
+        // Lo que deja el proceso: STL con la escala del calibre.
+        let first = try STLExport.export(folder: folder)
+        var report = AutoReport(fingerprint: "x", startedAt: Date(), settings: "", steps: [], warnings: [], succeeded: true)
+        report.scale = AutoPipeline.scaleInfo(try folder.readManifest())
+        report.stl = .init(path: first.url.path, sizeMillimeters: [Double(first.summary.size.x), Double(first.summary.size.y),
+                                                                     Double(first.summary.size.z)],
+                           triangles: first.summary.triangleCount, cropped: false, orientation: "modelo")
+        try ScanJSON.encoder().encode(report).write(to: AutoPipeline.reportURL(folder))
+        #expect(!AutoPipeline.stlScaleIsStale(report, manifest: try folder.readManifest()))
+
+        // Se vuelve a medir con calibre: un 1 % más. El STL guardado ya no vale…
+        try folder.updateManifest { $0.calibration?.factor = 1010 }
+        let changed = try folder.readManifest()
+        #expect(AutoPipeline.stlScaleIsStale(report, manifest: changed))
+
+        // …y se rehace sin reconstruir.
+        let refreshed = try AutoPipeline.refreshSTL(folder: folder)
+        let before = try #require(report.stl?.sizeMillimeters.max()), after = try #require(refreshed.stl?.sizeMillimeters.max())
+        #expect(abs(after / before - 1.01) < 1e-4)
+        #expect(refreshed.scale?.factor == 1010)
+        #expect(!AutoPipeline.stlScaleIsStale(refreshed, manifest: changed))
+        #expect(AutoPipeline.loadReport(folder) == refreshed)
+    }
+}

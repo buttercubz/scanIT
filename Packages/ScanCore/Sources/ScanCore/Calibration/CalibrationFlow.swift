@@ -104,7 +104,7 @@ public struct ScalePrecision: Sendable, Equatable {
     }
 
     /// Incertidumbre relativa típica de una fuente de escala y en qué se basa.
-    static func uncertainty(of source: ScaleSource, in m: SessionManifest) -> (relative: Double, basis: String)? {
+    public static func uncertainty(of source: ScaleSource, in m: SessionManifest) -> (relative: Double, basis: String)? {
         switch source {
         case .none:
             return nil

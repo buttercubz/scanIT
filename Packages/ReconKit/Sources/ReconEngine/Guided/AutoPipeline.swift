@@ -92,6 +92,39 @@ public enum AutoPipeline {
 
     public static func reportURL(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "auto.json") }
 
+    /// Escala vigente y su diferencia con cada otra fuente disponible.
+    public static func scaleInfo(_ m: SessionManifest) -> AutoReport.ScaleInfo {
+        let effective = m.effectiveScale
+        var checks: [String: Double] = [:]
+        for other in m.availableScales where other.source != effective.source {
+            checks[other.source.rawValue] = m.scaleDifference(other.source, effective.source)
+        }
+        return .init(source: effective.source, factor: effective.factor, crossChecks: checks)
+    }
+
+    /// El STL del proceso se hizo con otra escala que la vigente (hoja recalculada, calibre, otra fuente preferida).
+    public static func stlScaleIsStale(_ report: AutoReport?, manifest: SessionManifest) -> Bool {
+        guard let report, report.succeeded, report.stl != nil, let used = report.scale else { return false }
+        let now = manifest.effectiveScale
+        guard now.source != .none, now.factor > 0, used.factor > 0 else { return false }
+        return now.source != used.source || abs(now.factor / used.factor - 1) > 1e-6
+    }
+
+    /// Rehace el STL con la escala vigente (no reconstruye: es lo que tarda un segundo) y lo anota en `auto.json`.
+    @discardableResult
+    public static func refreshSTL(folder: SessionFolder) throws -> AutoReport {
+        let export = try STLExport.export(folder: folder)
+        let manifest = try folder.readManifest()
+        guard var report = loadReport(folder) else { throw ReconError.missingModel }
+        let size = export.summary.size
+        report.scale = scaleInfo(manifest)
+        report.stl = .init(path: export.url.path, sizeMillimeters: [Double(size.x), Double(size.y), Double(size.z)],
+                           triangles: export.summary.triangleCount, cropped: export.crop != nil,
+                           orientation: export.alignedToSheet ? "hoja" : export.alignedToTable ? "mesa" : "modelo")
+        try ScanJSON.encoder().encode(report).write(to: reportURL(folder), options: .atomic)
+        return report
+    }
+
     public static func loadReport(_ folder: SessionFolder) -> AutoReport? {
         guard let data = try? Data(contentsOf: reportURL(folder)) else { return nil }
         return try? ScanJSON.decoder().decode(AutoReport.self, from: data)
@@ -249,8 +282,10 @@ public enum AutoPipeline {
                     try checkCancelled()
                     if current.shots.contains(where: { $0.arkit != nil }) {
                         do {
-                            let r = try ARKitScale.estimateAndStore(folder: folder)
-                            done.append(String(format: "ARKit ±%.1f %%", r.estimate.relativeMAD * 100))
+                            _ = try ARKitScale.estimateAndStore(folder: folder)
+                            // La precisión de ARKit (±1,5 % como poco, la de la IMU), no la dispersión de su trayectoria.
+                            let precision = ScalePrecision.uncertainty(of: .arkit, in: try folder.readManifest())?.relative ?? 0.015
+                            done.append("ARKit ±" + ScalePrecision.percent(precision))
                         } catch {
                             report.warnings.append("Escala ARKit: \(error.localizedDescription)")
                         }
@@ -261,18 +296,15 @@ public enum AutoPipeline {
                         catch { report.warnings.append("Hoja de calibración: \(error.localizedDescription)") }
                     }
                     let m = try folder.readManifest()
-                    let effective = m.effectiveScale
-                    var checks: [String: Double] = [:]
-                    for other in m.availableScales where other.source != effective.source {
-                        checks[other.source.rawValue] = m.scaleDifference(other.source, effective.source)
-                    }
-                    report.scale = .init(source: effective.source, factor: effective.factor, crossChecks: checks)
-                    if effective.source == .none {
+                    report.scale = AutoPipeline.scaleInfo(m)
+                    if m.effectiveScale.source == .none {
                         report.warnings.append("Sin escala métrica: usa la hoja de calibración, el LiDAR o el calibre")
                         throw Skip(reason: "ninguna fuente de escala disponible")
                     }
-                    if let worst = checks.values.max(), worst > 0.02 {
-                        report.warnings.append(String(format: "Las fuentes de escala difieren un %.1f %%: revisa la hoja o mide con calibre", worst * 100))
+                    // Mismo criterio que el inspector: solo si se apartan más de lo que explican las dos fuentes
+                    // (ARKit a un 2,5 % de la hoja es normal; LiDAR a un 1,5 %, no).
+                    if let precision = ScalePrecision.estimate(m), precision.sourcesDisagree {
+                        report.warnings.append("Las fuentes de escala difieren un \(ScalePrecision.percent(precision.disagreement ?? 0)), más de lo esperable: revisa la hoja o mide con calibre")
                     }
                     return done.joined(separator: " · ")
                 }

@@ -302,6 +302,44 @@ public final class StudioModel {
             sessions.append(item)
             sessions.sort { $0.manifest.createdAt > $1.manifest.createdAt }
         }
+        refreshSTLIfScaleChanged(item)
+    }
+
+    /// Sesiones cuyo STL se está rehaciendo con la escala nueva.
+    private var refreshingSTL: Set<URL> = []
+    /// Escala con la que ya falló rehacer el STL de cada sesión: no se reintenta (ni se repite el aviso) con la misma.
+    private var failedSTLRefresh: [URL: Double] = [:]
+
+    /// Si la escala cambió después del proceso (hoja recalculada, calibre, otra fuente preferida), el STL se rehace
+    /// solo en un segundo. Antes «Mostrar el STL» daba el archivo con la escala vieja mientras el inspector ya
+    /// enseñaba la nueva, y solo ⌘E lo corregía.
+    private func refreshSTLIfScaleChanged(_ item: SessionItem) {
+        guard item.hasSTL, AutoPipeline.stlScaleIsStale(item.autoReport, manifest: item.manifest),
+              !refreshingSTL.contains(item.id), !isQueuedOrProcessing(item.id), runningSessionID != item.id,
+              failedSTLRefresh[item.id] != item.manifest.effectiveScale.factor else { return }
+        refreshingSTL.insert(item.id)
+        let factor = item.manifest.effectiveScale.factor
+        let folder = item.folder, id = item.id, sessionID = item.manifest.sessionID, shots = item.manifest.shots.count
+        Task {
+            defer { refreshingSTL.remove(id) }
+            do {
+                let report = try await Task.detached { try AutoPipeline.refreshSTL(folder: folder) }.value
+                refresh(id)
+                guard let stl = report.stl, let current = sessions.first(where: { $0.id == id }) else { return }
+                let size = String(format: "%.1f × %.1f × %.1f mm", stl.sizeMillimeters[0], stl.sizeMillimeters[1], stl.sizeMillimeters[2])
+                let tolerance = ScalePrecision.estimate(current.manifest)
+                    .map { "±" + ScalePrecision.mm($0.millimeters(over: stl.sizeMillimeters.max() ?? 0)) }
+                log.append(LogLine(kind: .output, text: "STL rehecho con la escala nueva: \(size)" + (tolerance.map { " (\($0))" } ?? "")))
+                say("STL actualizado a la escala nueva: \(size)")
+                // Si el iPhone sigue mirando este escaneo, que vea la medida buena.
+                server?.sendFeedback(LiveFeedback(sessionID: sessionID, receivedShots: shots,
+                                                  status: "STL listo en el Mac · \(size)" + (tolerance.map { " · \($0)" } ?? ""),
+                                                  hints: [], sizeMillimeters: stl.sizeMillimeters))
+            } catch {
+                failedSTLRefresh[id] = factor
+                log.append(LogLine(kind: .warning, text: "No se pudo rehacer el STL con la escala nueva: \(error.localizedDescription). Usa Exportar STL (⌘E)."))
+            }
+        }
     }
 
     public func select(_ id: URL?) {
