@@ -439,6 +439,15 @@ extension AssistantToolbox {
             let cut = crop.planes.isEmpty ? "ninguno (no hay mesa ni hoja: la base no se corta)" : "\(crop.planes.count) plano(s) de apoyo"
             lines.append("\n## Recorte de la pieza\n- \(crop.enabled ? "Activado" : "Desactivado por el usuario") · corte de la base: \(cut)")
         }
+        if let data = try? Data(contentsOf: folder.exportsDirectory.appending(path: "print_check.json")),
+           let check = try? ScanJSON.decoder().decode(MeshRepair.PrintCheck.self, from: data) {
+            lines.append("\n## Comprobación para imprimir (\(check.isPrintReady ? "lista" : "NO lista"))")
+            for issue in check.issues { lines.append("- [\(issue.severity.rawValue)] \(issue.message)") }
+            for r in check.thinRegions.prefix(5) {
+                lines.append(String(format: "- %@: pared de %.2f mm (mediana %.2f) en (%.0f, %.0f, %.0f) mm, %.0f mm²",
+                                    r.id, r.minThickness, r.medianThickness, r.thinnestPoint.x, r.thinnestPoint.y, r.thinnestPoint.z, r.area))
+            }
+        }
         if !m.knownDimensions.isEmpty {
             lines.append("\n## Cotas que dio el usuario: \(m.knownDimensions.count) (ver check_known_dimensions)")
         }

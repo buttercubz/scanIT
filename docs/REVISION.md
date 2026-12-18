@@ -327,7 +327,12 @@ con esa luz, se desvió un 9,7 %. El flash no ayudaría: se mueve con el teléfo
 - Exportar: STL o 3MF, material, contracción y holgura XY, estimación de peso y tiempo, «Abrir en …» y STL para
   arrastrar. Motor nuevo `ReconEngine/Print` (3MF con ZIP propio, ajustes, estimación, laminadores) con tests.
 
-**Pendiente**: reparación de la malla (cerrar huecos, quitar sueltas, paredes finas) — en curso; probar en el iPhone la
-detección de la hoja como mesa; los identificadores de los laminadores no se pudieron comprobar (no hay ninguno
+**Reparación para imprimir** (motor nuevo `MeshRepair` en ScanCore, 29 tests): soldar, quitar triángulos rotos y
+duplicados, quitar piezas sueltas, orientar caras, tapar huecos de hasta 30 mm (marcando lo inventado) y medir paredes
+finas. En el Mac: «Reparar para imprimir» al exportar (sin tocar el modelo de la sesión), «Comprobación para imprimir»
+(lista o qué la bloquea), capa «Paredes finas» en el visor; el proceso automático guarda `print_check.json` y el
+asistente lo recibe.
+
+**Pendiente**: probar en el iPhone la detección de la hoja como mesa; los identificadores de los laminadores no se pudieron comprobar (no hay ninguno
 instalado en este Mac).
 

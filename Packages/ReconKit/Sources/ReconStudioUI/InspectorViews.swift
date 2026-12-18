@@ -487,19 +487,18 @@ struct ExportPane: View {
     }
 }
 
-/// Del escaneo a la impresora: formato, material, ajustes, estimación, exportar y abrir en el laminador.
+/// Del escaneo a la impresora: formato, material, ajustes, comprobación, estimación, exportar y abrir en el laminador.
 struct PrintSection: View {
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
-    @ViewState private var estimate: PrintEstimate.Result?
-    @ViewState private var estimateNote: String?
-    @ViewState private var estimating = false
+    @ViewState private var computing = false
 
-    struct EstimateKey: Hashable {
+    struct StatusKey: Hashable {
         var session: URL
         var stamp: Date?
         var material: PrintMaterial
-        var shrinkXY, shrinkZ, offset: Double
+        var shrinkXY, shrinkZ, offset, minWall: Double
+        var repair: Bool
     }
 
     var body: some View {
@@ -512,6 +511,8 @@ struct PrintSection: View {
             Picker("Material", selection: $model.printMaterial) {
                 ForEach(PrintMaterial.allCases) { Text($0.displayName).tag($0) }
             }
+            Toggle("Reparar para imprimir", isOn: $model.repairForPrint)
+                .help("Cierra huecos de hasta 30 mm de perímetro, quita piezas sueltas y orienta las caras. Lo inventado al tapar se marca en la comprobación.")
             LabeledContent("Contracción XY") {
                 TextField("0", value: $model.shrinkXYPercent, format: .number.precision(.fractionLength(0...2)))
                     .multilineTextAlignment(.trailing).frame(width: 60)
@@ -529,6 +530,12 @@ struct PrintSection: View {
                 Text("mm").foregroundStyle(.secondary)
             }
             .help("Como la «compensación XY» del laminador: positivo engorda las paredes exteriores y estrecha los agujeros; negativo al revés (p. ej. −0,15 para que encaje en un hueco).")
+            LabeledContent("Pared mínima") {
+                TextField("0,8", value: $model.minWallThickness, format: .number.precision(.fractionLength(0...2)))
+                    .multilineTextAlignment(.trailing).frame(width: 60)
+                Text("mm").foregroundStyle(.secondary)
+            }
+            .help("Por debajo se avisa de pared fina (0,8 mm = dos perímetros con boquilla de 0,4).")
         } header: {
             Text("Para imprimir")
         } footer: {
@@ -536,9 +543,31 @@ struct PrintSection: View {
         }
 
         Section {
-            if estimating {
-                HStack { ProgressView().controlSize(.small); Text("Calculando…").foregroundStyle(.secondary) }
-            } else if let e = estimate {
+            if computing && model.printStatus[item.id] == nil {
+                HStack { ProgressView().controlSize(.small); Text("Comprobando la malla…").foregroundStyle(.secondary) }
+            } else if let status = model.printStatus[item.id] {
+                let check = status.check
+                Label(check.isPrintReady ? "Lista para imprimir" : "Aún no está lista para imprimir",
+                      systemImage: check.isPrintReady ? "checkmark.seal.fill" : "exclamationmark.octagon.fill")
+                    .foregroundStyle(check.isPrintReady ? .green : .red)
+                    .font(.callout.weight(.semibold))
+                ForEach(Array(check.issues.enumerated()), id: \.offset) { _, issue in
+                    Label(issue.message, systemImage: issue.severity == .blocker ? "xmark.octagon" : issue.severity == .warning ? "exclamationmark.triangle" : "info.circle")
+                        .font(.caption)
+                        .foregroundStyle(issue.severity == .blocker ? .red : issue.severity == .warning ? .orange : .secondary)
+                }
+                if !check.thinRegions.isEmpty {
+                    Text("Las paredes finas se ven en el visor con la capa «Paredes finas».").font(.caption).foregroundStyle(.secondary)
+                }
+            } else if !item.hasModel {
+                Text("Procesa la sesión para comprobarla.").font(.caption).foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Comprobación para imprimir")
+        }
+
+        Section {
+            if let e = model.printStatus[item.id]?.estimate {
                 LabeledContent("Peso", value: String(format: "≈ %.0f g", e.grams))
                 if let meters = e.filamentMeters {
                     LabeledContent("Filamento", value: String(format: "≈ %.1f m", meters))
@@ -546,15 +575,21 @@ struct PrintSection: View {
                 LabeledContent("Tiempo", value: Duration.seconds(e.seconds).formatted(.units(allowed: [.hours, .minutes], width: .abbreviated)))
                 LabeledContent("Capas", value: "\(e.layerCount)")
                 Text(PrintEstimate.disclaimer).font(.caption).foregroundStyle(.secondary)
-            } else if let estimateNote {
-                Text(estimateNote).font(.caption).foregroundStyle(.secondary)
+            } else if model.printStatus[item.id] != nil {
+                Text(model.repairForPrint ? "La malla sigue abierta tras repararla (huecos grandes): sin volumen no se puede estimar."
+                                          : "La malla no está cerrada: activa «Reparar para imprimir» para estimar.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         } header: {
             Text("Estimación · \(model.printMaterial.displayName)")
         }
-        .task(id: EstimateKey(session: item.id, stamp: item.autoReport?.finishedAt ?? item.meshStamp, material: model.printMaterial,
-                              shrinkXY: model.shrinkXYPercent, shrinkZ: model.shrinkZPercent, offset: model.xyOffsetMillimeters)) {
-            await computeEstimate()
+        .task(id: StatusKey(session: item.id, stamp: item.autoReport?.finishedAt ?? item.meshStamp, material: model.printMaterial,
+                            shrinkXY: model.shrinkXYPercent, shrinkZ: model.shrinkZPercent, offset: model.xyOffsetMillimeters,
+                            minWall: model.minWallThickness, repair: model.repairForPrint)) {
+            guard item.hasModel else { return }
+            computing = true
+            await model.refreshPrintStatus(item)
+            computing = false
         }
 
         Section {
@@ -604,27 +639,5 @@ struct PrintSection: View {
         }
     }
 
-    private func computeEstimate() async {
-        guard item.hasModel else { estimate = nil; estimateNote = "Procesa la sesión para estimar el peso y el tiempo."; return }
-        estimating = true
-        defer { estimating = false }
-        let folder = item.folder, material = model.printMaterial, adjust = model.printAdjust
-        let result: Result<PrintEstimate.Result?, any Error> = await Task.detached(priority: .utility) {
-            Result {
-                let part = try PrintPart.load(folder: folder)
-                let mesh = adjust.isIdentity ? part.mesh : PrintAdjust.apply(part.mesh, options: adjust)
-                return PrintEstimate.estimate(mesh: mesh, analysis: MeshAnalyzer.analyze(mesh), material: material)
-            }
-        }.value
-        if Task.isCancelled { return }
-        switch result {
-        case .success(let e):
-            estimate = e
-            estimateNote = e == nil ? "La malla no está cerrada: sin volumen no se puede estimar. «Reparar para imprimir» la cierra." : nil
-        case .failure(let error):
-            estimate = nil
-            estimateNote = "No se pudo estimar: \(error.localizedDescription)"
-        }
-    }
 }
 

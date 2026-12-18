@@ -38,6 +38,7 @@ struct ModelStage: View {
     @AppStorage("layerDome") private var showDome = false
     @AppStorage("layerBed") private var showBed = true
     @AppStorage("layerBox") private var showBox = false
+    @AppStorage("layerThin") private var showThin = false
     /// Rejilla de la cama y caja de la pieza, en el mismo sistema que el STL.
     @ViewState private var guides: BedGuides?
     @ViewState private var preset: OrbitARView.Preset?
@@ -74,7 +75,8 @@ struct ModelStage: View {
 
     struct OverlayKey: Hashable {
         var layers: LayersKey
-        var cameras, arkit, crop, dome, bed, box: Bool
+        var cameras, arkit, crop, dome, bed, box, thin: Bool
+        var thinCount: Int
         var loaded: Bool
         var guides: Bool
     }
@@ -131,8 +133,12 @@ struct ModelStage: View {
         .overlay(alignment: .topTrailing) {
             if loaded != nil, !model.selectedIsReconstructing { viewPresets.padding(14) }
         }
+        .task(id: showThin ? item.id : nil) {
+            if showThin, item.hasModel, model.printStatus[item.id] == nil { await model.refreshPrintStatus(item) }
+        }
         .task(id: OverlayKey(layers: layersKey, cameras: showCameras, arkit: showARKit, crop: showCrop, dome: showDome, bed: showBed,
-                             box: showBox, loaded: layers != nil, guides: guides != nil)) {
+                             box: showBox, thin: showThin, thinCount: model.printStatus[item.id]?.thinPointsInModel.count ?? -1,
+                             loaded: layers != nil, guides: guides != nil)) {
             buildOverlay()
         }
         .task(id: surface == .coverage ? meshKey : nil) { await loadCoverage() }
@@ -170,6 +176,11 @@ struct ModelStage: View {
                                 help: "Los puntos de la captura guiada: verdes hechos, rojos pendientes")
                     layerToggle("Cama (10 mm)", "squareshape.split.3x3", $showBed, enabled: guides != nil,
                                 help: "La rejilla de la impresora bajo la pieza, cada 10 mm: así se apoyará en el STL")
+                    layerToggle("Paredes finas", "exclamationmark.triangle", $showThin, enabled: item.hasModel,
+                                help: model.printStatus[item.id].map { s in
+                                    s.check.thinRegions.isEmpty ? String(format: "Ninguna pared por debajo de %.1f mm", s.check.minWallThickness)
+                                        : String(format: "%d zona(s) por debajo de %.1f mm (puntos rojos)", s.check.thinRegions.count, s.check.minWallThickness)
+                                } ?? "Dónde la pared es más fina que el mínimo de Exportar › Pared mínima")
                     layerToggle("Caja y medidas", "cube", $showBox, enabled: guides != nil,
                                 help: guides.map { String(format: "La caja que envuelve la pieza: %.1f × %.1f × %.1f mm", $0.sizeMillimeters.x, $0.sizeMillimeters.y, $0.sizeMillimeters.z) }
                                     ?? "La caja que envuelve la pieza")
@@ -273,6 +284,9 @@ struct ModelStage: View {
         if showDome {
             LayerEntities.points(layers.dome.filter(\.captured).map(\.position), radius: size * 0.03, color: .systemGreen).forEach { root.addChild($0) }
             LayerEntities.points(layers.dome.filter { !$0.captured }.map(\.position), radius: size * 0.03, color: .systemRed).forEach { root.addChild($0) }
+        }
+        if showThin, let thin = model.printStatus[item.id]?.thinPointsInModel, !thin.isEmpty {
+            LayerEntities.points(thin, radius: size * 0.035, color: .systemRed).forEach { root.addChild($0) }
         }
         if let guides {
             if showBed, let grid = LayerEntities.flat(guides.grid, color: NSColor.secondaryLabelColor.withAlphaComponent(0.45)) { root.addChild(grid) }
