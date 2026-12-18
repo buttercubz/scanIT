@@ -298,3 +298,36 @@ fuente que ya mandaba, y nunca se guardó `assistant_report.json`: la revisión 
 **Verificado**: 105 + 42 + 2 tests y las tres compilaciones sin avisos; en la copia de pruebas, con una conversación
 guardada, apagar «Aislar la pieza» la deja a la vista con el aviso «Esta revisión se hizo con los datos de antes».
 
+## Las dos capturas del usuario, el flash y la mejora del Mac (petición del usuario)
+
+**Por qué la segunda captura salió peor** (biblioteca, solo lectura): el aerosol se hizo en modo manual a 48 MP, ISO 160,
+con una etiqueta llena de texto y fondo blanco. La segunda (un hub de aluminio gris liso, con su cable, a la sombra del
+monitor) se hizo en modo guiado a 12 MP con ISO 3024. Además el iPhone no consiguió situar la pieza al pulsar «Empezar»
+(pocos puntos y la mesa sin detectar): la supuso «a 30 cm», sin altura de mesa, y el Mac no tuvo por dónde cortar la base:
+la hoja de papel entera acabó en el STL (190 × 178 × 96 mm). La escala por la hoja era buena (0,41 mm de residuo); ARKit,
+con esa luz, se desvió un 9,7 %. El flash no ayudaría: se mueve con el teléfono y cada foto sale iluminada distinta.
+
+**Captura**
+- Mac: sin mesa del iPhone, corte por el plano de la hoja (conocido por los QR) y cilindro desde ella; el recorte
+  guardado se rehace si cambia lo que lo define (`CropVolume.make(…sheet:)`, test con los dos síntomas antiguos).
+- iPhone: la hoja sitúa la mesa y, si no se ve la pieza, la pieza (`CalibrationSheet.place`, test); no se empieza a
+  ciegas (un segundo «Empezar» sigue igualmente); poca luz por el ISO real del sensor; ISO/exposición/apertura en el EXIF
+  de las fotos guiadas; sugerencia del modo manual a 48 MP en piezas pequeñas o lisas. Guía actualizada.
+
+**Asistente**
+- Razonamiento visible (Claude `display: summarized`, OpenAI resumen de `reasoning` con vuelta atrás si el modelo no lo
+  admite, Gemini `includeThoughts`), pasos en vivo con icono y estado, respuestas con formato y composer nuevo.
+- Contexto completo de la sesión en el primer mensaje y en `get_session_context` (captura, ISO, exclusiones, escala con
+  incertidumbres, proceso, recorte), y «Qué recibe el asistente» para verlo.
+- `propose_action`: cambios que se aplican con un botón (escala, recorte, apoyo, excluir fotos, reprocesar).
+
+**Mac**
+- Visor: rejilla de la cama cada 10 mm y caja de la pieza en el sistema del STL; vistas Frente/Lado/Arriba/Iso.
+- Biblioteca: búsqueda, orden y miniatura con el render de la pieza.
+- Exportar: STL o 3MF, material, contracción y holgura XY, estimación de peso y tiempo, «Abrir en …» y STL para
+  arrastrar. Motor nuevo `ReconEngine/Print` (3MF con ZIP propio, ajustes, estimación, laminadores) con tests.
+
+**Pendiente**: reparación de la malla (cerrar huecos, quitar sueltas, paredes finas) — en curso; probar en el iPhone la
+detección de la hoja como mesa; los identificadores de los laminadores no se pudieron comprobar (no hay ninguno
+instalado en este Mac).
+
