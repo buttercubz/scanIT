@@ -78,18 +78,15 @@ public enum STLExport {
     public static func export(folder: SessionFolder, factorOverride: Double? = nil, alignToSheet: Bool? = nil,
                               convertYUpToZUp: Bool = true, placeOnBed: Bool = true,
                               to destination: URL? = nil) throws -> Report {
-        let manifest = try folder.readManifest()
-        // Recortada con el volumen de la captura guiada (mesa, suelo y restos fuera) y orientada con la mesa real.
-        let part = try PartGeometry.load(folder: folder)
-        let mesh = part.mesh
-        // Mismo sistema que el diagnóstico (`PartFrame`): mm, Z arriba, apoyada en la cama.
-        let frame = PartFrame.make(manifest: manifest, mesh: mesh, factorOverride: factorOverride, alignToSheet: alignToSheet,
-                                   convertYUpToZUp: convertYUpToZUp, placeOnBed: placeOnBed, tableUp: part.tableUp)
+        // Misma malla en mm que el 3MF (`PrintPart`): recortada, a escala, Z arriba y apoyada en la cama.
+        let part = try PrintPart.load(folder: folder, factorOverride: factorOverride, alignToSheet: alignToSheet,
+                                      convertYUpToZUp: convertYUpToZUp, placeOnBed: placeOnBed)
+        let frame = part.frame
         var options = STLWriter.Options(scale: 1, convertYUpToZUp: false, placeOnBed: false)
-        options.header = "scanIT \(manifest.name) escala=\(String(format: "%.5f", frame.factor)) (\(frame.source.rawValue)) mm"
+        options.header = "scanIT \(part.name) escala=\(String(format: "%.5f", frame.factor)) (\(frame.source.rawValue)) mm"
             + (frame.alignedToSheet ? " hoja" : frame.alignedToTable ? " mesa" : "") + (part.cropReport != nil ? " recortada" : "")
         let url = destination ?? folder.scaledSTLURL
-        let summary = try STLWriter.writeBinary(mesh: frame.transform(mesh), to: url, options: options)
+        let summary = try STLWriter.writeBinary(mesh: part.mesh, to: url, options: options)
         return Report(url: url, summary: summary, factor: frame.factor, source: frame.source, alignedToSheet: frame.alignedToSheet,
                       alignedToTable: frame.alignedToTable, crop: part.cropReport)
     }
