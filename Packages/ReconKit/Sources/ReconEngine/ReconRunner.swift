@@ -110,6 +110,29 @@ public final class ReconRunner: @unchecked Sendable {
     public let label: String
     private var session: PhotogrammetrySession?
     private let lock = NSLock()
+    /// Volumen de la pieza en el sistema del modelo a partir de las poses (p. ej. con la alineación de ARKit). Si se da,
+    /// la reconstrucción va en dos fases dentro de la misma sesión: primero las poses y, con ellas, la malla solo dentro
+    /// de ese volumen. Así, sin el recorte automático de RealityKit (que infla la superficie), los polígonos no se
+    /// gastan en la mesa y la habitación.
+    public var partVolume: (@Sendable (PoseFile) -> PartVolume?)?
+
+    /// Caja orientada en el sistema del modelo: centro, eje vertical y medidas (ancho, alto, fondo).
+    public struct PartVolume: Sendable, Equatable {
+        public var center: SIMD3<Float>
+        public var up: SIMD3<Float>
+        public var extents: SIMD3<Float>
+        public init(center: SIMD3<Float>, up: SIMD3<Float>, extents: SIMD3<Float>) {
+            self.center = center
+            self.up = up
+            self.extents = extents
+        }
+
+        var geometry: PhotogrammetrySession.Request.Geometry {
+            let rotation = simd_quatf(from: [0, 1, 0], to: simd_normalize(up))
+            return .init(bounds: BoundingBox(min: -extents / 2, max: extents / 2),
+                         transform: Transform(scale: .one, rotation: rotation, translation: center))
+        }
+    }
 
     /// Si no es `nil`, solo se usan estas fotos (la vista previa en vivo reconstruye un subconjunto).
     public let shotIndices: Set<Int>?
@@ -282,18 +305,32 @@ public final class ReconRunner: @unchecked Sendable {
 
         var requests: [PhotogrammetrySession.Request] = []
         var modelKeys: [String] = []
-        if settings.outputs.usdz {
-            let r = PhotogrammetrySession.Request.modelFile(url: staging.appending(path: "model.usdz"), detail: settings.requestDetail)
-            requests.append(r)
-            modelKeys.append(Self.key(r))
+        func modelRequests(_ geometry: PhotogrammetrySession.Request.Geometry?) -> [PhotogrammetrySession.Request] {
+            var out: [PhotogrammetrySession.Request] = []
+            if settings.outputs.usdz {
+                out.append(.modelFile(url: staging.appending(path: "model.usdz"), detail: settings.requestDetail, geometry: geometry))
+            }
+            if settings.outputs.obj { out.append(.modelFile(url: stagedOBJ, detail: settings.requestDetail, geometry: geometry)) }
+            return out
         }
-        if settings.outputs.obj {
-            let r = PhotogrammetrySession.Request.modelFile(url: stagedOBJ, detail: settings.requestDetail)
-            requests.append(r)
-            modelKeys.append(Self.key(r))
-        }
+        // Dos fases si hay que acotar la malla al volumen de la pieza (hace falta conocer antes las poses).
+        let volumeProvider = settings.outputs.poses ? partVolume : nil
+        var deferredModels = volumeProvider != nil
+        let firstModels = modelRequests(nil)
+        modelKeys = firstModels.map(Self.key)
+        if !deferredModels { requests += firstModels }
         if settings.outputs.pointCloud { requests.append(.pointCloud) }
         if settings.outputs.poses { requests.append(.poses) }
+        var modelsDone = 0
+        func issueModels(_ volume: PartVolume?) throws {
+            guard deferredModels else { return }
+            deferredModels = false
+            if let volume {
+                emit(.log(String(format: "Malla acotada a la pieza: %.3f × %.3f × %.3f", volume.extents.x, volume.extents.y, volume.extents.z)))
+                log.write("partVolume", ["extents": [volume.extents.x, volume.extents.y, volume.extents.z].map(Double.init)])
+            }
+            try session.process(requests: modelRequests(volume?.geometry))
+        }
 
         var invalid = 0, skipped = 0, downsampled = false, stitching = false, cancelled = false
         var errors: [String] = []
@@ -342,6 +379,7 @@ public final class ReconRunner: @unchecked Sendable {
                 log.write("stitchingIncomplete", [:])
             case .requestComplete(let request, let result):
                 fractions[Self.key(request)] = 1
+                if modelKeys.contains(Self.key(request)) { modelsDone += 1 }
                 do {
                     let names = try write(result, into: staging)
                     staged += names
@@ -349,6 +387,13 @@ public final class ReconRunner: @unchecked Sendable {
                 } catch {
                     errors.append(error.localizedDescription)
                     emit(.requestFailed(error.localizedDescription))
+                }
+                if deferredModels, case .poses = result, let volumeProvider {
+                    let poses = (try? Data(contentsOf: staging.appending(path: "poses.json")))
+                        .flatMap { try? ScanJSON.decoder().decode(PoseFile.self, from: $0) }
+                    do { try issueModels(poses.flatMap(volumeProvider)) } catch let e as PhotogrammetrySession.Error {
+                        throw ReconError.photogrammetry(Self.describe(e))
+                    }
                 }
             case .requestError(let request, let error):
                 // Tras una cancelación RealityKit informa un error por petición: no son fallos.
@@ -367,8 +412,17 @@ public final class ReconRunner: @unchecked Sendable {
             @unknown default:
                 emit(.log("Salida desconocida: \(output)"))
             }
-            if case .processingComplete = output { break }
             if case .processingCancelled = output { break }
+            if case .processingComplete = output {
+                // Primera fase terminada sin poses (o sin volumen): la malla, sin acotar.
+                if deferredModels, !cancelled, !wasCancelRequested {
+                    do { try issueModels(nil) } catch let e as PhotogrammetrySession.Error { throw ReconError.photogrammetry(Self.describe(e)) }
+                    continue
+                }
+                // Con la malla pedida en una segunda fase, RealityKit puede avisar de «completo» entre las dos.
+                if modelsDone < modelKeys.count, errors.isEmpty, !cancelled { continue }
+                break
+            }
         }
         // Si la tarea que consume los eventos se canceló, el bucle anterior termina sin avisar: hay que parar a RealityKit.
         if !cancelled, Task.isCancelled || wasCancelRequested {

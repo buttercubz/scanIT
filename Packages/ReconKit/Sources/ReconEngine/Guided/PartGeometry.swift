@@ -25,7 +25,8 @@ public enum PartGeometry {
         let tableUp = primary.flatMap { alignment?.alignment(pass: $0.id)?.upInModel }
 
         var loaded = Loaded(mesh: obj.mesh, textured: includeTexturing ? obj : nil, crop: nil, cropReport: nil, tableUp: tableUp)
-        guard applyCrop, let crop = currentCrop(folder: folder, manifest: manifest, alignment: alignment), crop.enabled else {
+        guard applyCrop, let crop = currentCrop(folder: folder, manifest: manifest, alignment: alignment, rawMesh: obj.mesh),
+              crop.enabled else {
             return loaded
         }
         let (mesh, report) = MeshCrop.apply(crop, to: obj.mesh)
@@ -40,10 +41,12 @@ public enum PartGeometry {
 
     /// El volumen guardado en `exports/crop.json` si corresponde a la reconstrucción actual; si no, uno nuevo a partir
     /// de la captura guiada y la alineación (conservando si el usuario lo desactivó).
-    public static func currentCrop(folder: SessionFolder, manifest: SessionManifest?, alignment: ARKitAlignmentFile?) -> CropVolume? {
+    public static func currentCrop(folder: SessionFolder, manifest: SessionManifest?, alignment: ARKitAlignmentFile?,
+                                   rawMesh: TriangleMesh? = nil) -> CropVolume? {
         let saved = CropVolume.load(folder)
+        let paper = manifest?.markerScale == nil ? nil : SurfaceBias.measure(folder: folder, rawMesh: rawMesh)
         guard let guided = manifest?.guided, let alignment,
-              var fresh = CropVolume.make(guided: guided, alignments: alignment, sheet: manifest?.markerScale) else {
+              var fresh = CropVolume.make(guided: guided, alignments: alignment, sheet: manifest?.markerScale, paper: paper) else {
             return nil
         }
         // Se rehace si cambió algo de lo que depende (alineación, hoja medida después…), no solo por fecha; el

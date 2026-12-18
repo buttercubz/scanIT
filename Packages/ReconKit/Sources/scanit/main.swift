@@ -22,6 +22,8 @@ USO
   scanit calibrate <sesión> --a x,y,z --b x,y,z --mm 50.0
   scanit stl <sesión> [--factor F] [--no-align] [--keep-yup] [--no-bed] [--out archivo.stl]
   scanit bench <sesión> --presets full,raw,custom [--masks on,off] [opciones]
+  scanit bias <sesión>                        superficie inflada medida sobre la hoja (solo lectura)
+  scanit compare <sesión sintética>           superficie reconstruida frente a la verdad (escena de `synth --sheet`)
   scanit diagnose <sesión> [--no-images]       diagnóstico: huecos, cobertura, rasgos, cotas → exports/diagnostics.json
   scanit dims <sesión> list | clear | add --name N --kind distance|diameter|thickness|overall --nominal MM
               [--tol MM] [--at x,y,z]… [--axis x|y|z]   cotas conocidas (puntos en coordenadas del modelo)
@@ -73,7 +75,7 @@ struct Args {
         }
     }
 
-    static let valued: Set<String> = ["name", "analysis", "out", "label", "detail", "polys", "texture", "maps", "jpeg",
+    static let valued: Set<String> = ["name", "analysis", "out", "label", "detail", "rk-mask", "polys", "texture", "maps", "jpeg",
                                       "max-side", "sensitivity", "ordering", "a", "b", "mm", "factor", "presets", "masks", "views",
                                       "paper", "sheet-h", "sheet-v", "print-scale",
                                       "kind", "nominal", "tol", "at", "axis", "provider", "model", "ask",
@@ -454,6 +456,10 @@ func main() async throws {
             options.sheet = CalibrationSheetInfo(measuredHorizontalMillimeters: h, measuredVerticalMillimeters: v)
         }
         if rest.flags.contains("no-images") { options.renderDiagnosticImages = false }
+        if let m = rest.options["rk-mask"] {
+            guard ["on", "off"].contains(m) else { throw CLIError.invalid("--rk-mask on|off") }
+            options.objectMasking = m == "on"
+        }
         let run = AutoPipeline.Run(folder: folder, options: options)
         signal(SIGINT, SIG_IGN)
         let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
@@ -632,6 +638,39 @@ func main() async throws {
             say("El asistente no entregó report_findings.")
         }
         if let question = rest.options["ask"] { try await session.ask(question, onEvent: printer) }
+
+    case "bias":
+        // Solo lectura: no escribe nada en la sesión (vale para la biblioteca real).
+        let folder = SessionFolder(root: try rest.url(0))
+        let manifest = try folder.readManifest()
+        guard let estimate = manifest.markerScale else { throw CLIError.invalid("la sesión no tiene escala por hoja de calibración") }
+        guard let objURL = ReconOutputs.objURL(for: folder) else { throw CLIError.invalid("la sesión no tiene malla reconstruida") }
+        let obj = try OBJReader.read(url: objURL, includeTexturing: false)
+        if let m = SurfaceBias.fromSheet(mesh: obj.mesh, estimate: estimate) {
+            say(String(format: "Superficie respecto al papel: %+.2f mm (dispersión %.2f mm, %.0f cm² de hoja, %d triángulos)",
+                       m.millimeters, m.spreadMillimeters, m.areaSquareMillimeters / 100, m.triangles))
+        } else {
+            say("No hay bastante hoja reconstruida alrededor de la pieza para medir.")
+        }
+
+    case "compare":
+        // Sesión sintética con hoja: superficie reconstruida frente a la verdad, en el sistema de la hoja (mm).
+        let folder = SessionFolder(root: try rest.url(0))
+        let manifest = try folder.readManifest()
+        guard let estimate = manifest.markerScale else { throw CLIError.invalid("hace falta la escala por hoja (scanit markers)") }
+        guard let objURL = ReconOutputs.objURL(for: folder) else { throw CLIError.invalid("la sesión no tiene malla reconstruida") }
+        let raw = try OBJReader.read(url: objURL, includeTexturing: false).mesh
+        var sceneOptions = SyntheticScene.Options()
+        sceneOptions.withSheet = true
+        let truthScene = try SyntheticScene(options: sceneOptions)
+        let report = TruthComparison.compare(raw: raw, estimate: estimate, truth: truthScene.mesh)
+        say(report.text)
+        if let m = SurfaceBias.fromSheet(mesh: raw, estimate: estimate) {
+            say(String(format: "Hoja (sin verdad, lo que medirá la app): %+.2f mm (dispersión %.2f, %.0f cm²)",
+                       m.millimeters, m.spreadMillimeters, m.areaSquareMillimeters / 100))
+        } else {
+            say("Hoja: no hay bastante hoja reconstruida para medir.")
+        }
 
     case "help", "-h", "--help":
         say(usageText)

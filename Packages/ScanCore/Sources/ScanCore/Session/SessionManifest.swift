@@ -395,6 +395,8 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     public var arkitScale: ARKitScaleEstimate?
     /// Origen de la sesión: "CaptureApp", "import", etc.
     public var source: String?
+    /// Preparación para imprimir (reparar, compensar, ajustar a cotas…); `nil` = la de por defecto.
+    public var printPrep: PrintPrep?
 
     public init(
         sessionID: UUID = UUID(),
@@ -427,7 +429,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, sessionID, name, createdAt, captureMode, depthSource, depthStrategy, camera, shots, calibration, depthScale, markerScale, calibrationSheet, knownDimensions, preferredScaleSource, alignToSheet, notes, source
-        case guided, captureFinishedAt, arkitScale
+        case guided, captureFinishedAt, arkitScale, printPrep
     }
 
     public init(from decoder: any Decoder) throws {
@@ -458,6 +460,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         guided = (try? c.decodeIfPresent(GuidedCaptureInfo.self, forKey: .guided)) ?? nil
         captureFinishedAt = (try? c.decodeIfPresent(Date.self, forKey: .captureFinishedAt)) ?? nil
         arkitScale = (try? c.decodeIfPresent(ARKitScaleEstimate.self, forKey: .arkitScale)) ?? nil
+        printPrep = (try? c.decodeIfPresent(PrintPrep.self, forKey: .printPrep)) ?? nil
     }
 
     public var activeShots: [ShotRecord] { shots.filter { !$0.excluded } }

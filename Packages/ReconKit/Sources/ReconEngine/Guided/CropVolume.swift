@@ -13,6 +13,9 @@ public struct CropVolume: Codable, Sendable, Equatable {
         public var offset: Double
         /// El corte en este plano es la base de la pieza: el hueco se cierra con una tapa plana.
         public var capsBase: Bool
+        /// Tras tapar, la base baja esto (unidades del modelo, contra la normal) hasta el papel tal como se reconstruyó:
+        /// el corte va por encima de la capa de hoja que deja RealityKit y la pieza conserva su altura.
+        public var baseDrop: Double?
 
         public var n: SIMD3<Double> { SIMD3(normal[0], normal[1], normal[2]) }
         public func distance(_ p: SIMD3<Double>) -> Double { simd_dot(n, p) - offset }
@@ -58,7 +61,10 @@ public struct CropVolume: Codable, Sendable, Equatable {
     ///   la superficie en la que se apoya la pieza: se usa para cortar la base de la pasada sin voltear en vez de la
     ///   mesa de ARKit, y sobre todo cuando el iPhone no llegó a medir la mesa (pieza lisa o con poca luz). Sin él, la
     ///   hoja entera acababa dentro del STL.
-    public static func make(guided: GuidedCaptureInfo, alignments: ARKitAlignmentFile, sheet: MarkerScaleEstimate? = nil) -> CropVolume? {
+    /// - Parameter paper: altura del papel reconstruido sobre el plano de los códigos (`SurfaceBias`). RealityKit deja una
+    ///   capa de hoja algo por encima del papel real (+1 mm en capturas con poca luz): sin esto el corte la dejaba entera.
+    public static func make(guided: GuidedCaptureInfo, alignments: ARKitAlignmentFile, sheet: MarkerScaleEstimate? = nil,
+                            paper: SurfaceBias.Measurement? = nil) -> CropVolume? {
         guard let primary = guided.passes.first(where: { !$0.flipped }) ?? guided.passes.first,
               let a = alignments.alignment(pass: primary.id) else { return nil }
         let s = a.scale // unidades del modelo por metro
@@ -91,9 +97,16 @@ public struct CropVolume: Codable, Sendable, Equatable {
         if let (n, offsetMM, k) = sheetPlane {
             // Mismo criterio que con la mesa: una sola pasada → corte 0,6 mm por encima y tapa; volteada → 1 mm por
             // debajo para conservar la cara de apoyo, que sí se fotografió.
-            let epsilon = (multiPass ? -1.0 : 0.6) / k
+            var epsilon = (multiPass ? -1.0 : 0.6) / k
+            var drop: Double?
+            if !multiPass, let paper, paper.spreadMillimeters < 0.6, abs(paper.millimeters) < 3 {
+                // Corte por encima de la capa de hoja reconstruida (mediana + 3σ + 0,4 mm) y base al nivel de esa hoja.
+                let cut = max(paper.millimeters + 3 * paper.spreadMillimeters + 0.4, 0.6)
+                epsilon = cut / k
+                drop = (cut - paper.millimeters) / k
+            }
             planes.append(Plane(pass: guided.passes.first { !$0.flipped }?.id ?? primary.id, normal: [n.x, n.y, n.z],
-                                offset: offsetMM / k + epsilon, capsBase: !multiPass))
+                                offset: offsetMM / k + epsilon, capsBase: !multiPass, baseDrop: drop))
             // El cilindro empieza en la hoja (si el iPhone situó la pieza a ojo, su «mesa» supuesta podía quedar
             // por encima de la base real y recortarla).
             let along = simd_dot(n, up)
@@ -160,6 +173,13 @@ public enum MeshCrop {
             let cap = capHoles(triangles, positions: &positions, plane: plane)
             capTriangles += cap.count
             triangles += cap
+            // Base al nivel del papel reconstruido: baja el borde del corte y la tapa (la franja más baja se estira).
+            if let drop = plane.baseDrop, drop > 0, !cap.isEmpty {
+                let tolerance = max(volume.radius, 1e-9) * 1e-6
+                var onPlane = Set<UInt32>()
+                for t in triangles { for v in [t.x, t.y, t.z] where abs(plane.distance(positions[Int(v)])) <= tolerance { onPlane.insert(v) } }
+                for v in onPlane { positions[Int(v)] -= drop * plane.n }
+            }
         }
 
         // Compacta: fuera los vértices que ya no usa ningún triángulo.

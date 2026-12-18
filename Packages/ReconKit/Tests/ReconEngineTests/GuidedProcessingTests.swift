@@ -140,6 +140,51 @@ struct GuidedProcessingTests {
         #expect(cropped.positions.contains { $0.y > 0.039 }, "la pieza sigue entera por arriba")
     }
 
+    /// RealityKit deja la hoja reconstruida ~1 mm por encima del papel real (captura del usuario: +1,06 mm): el corte a
+    /// 0,6 mm la dejaba entera en el STL. Con la altura medida, se corta por encima de esa capa y la base baja a ella.
+    @Test func cropRemovesTheReconstructedPaperLayerAndKeepsTheHeight() throws {
+        var (positions, indices) = Self.box(min: [-0.02, -0.003, -0.02], max: [0.02, 0.04, 0.02], offset: 0)
+        // Hoja reconstruida a +1 mm (y = 0,001), rejilla de 20 × 20 celdas en 20 cm.
+        let n = 20, side = 0.2
+        let base = UInt32(positions.count)
+        for i in 0...n { for j in 0...n {
+            positions.append([Float(-side / 2 + side * Double(i) / Double(n)), 0.001, Float(-side / 2 + side * Double(j) / Double(n))])
+        } }
+        for i in 0..<n { for j in 0..<n {
+            let a = base + UInt32(i * (n + 1) + j), b = a + 1, c = a + UInt32(n + 1), d = c + 1
+            indices += [a, b, d, a, d, c]
+        } }
+        let mesh = TriangleMesh(positions: positions, indices: indices)
+        let guided = GuidedCaptureInfo(passes: [.init(id: 1, flipped: false, center: Vector3(x: 0, y: 0.02, z: 0), radius: 0.05,
+                                                      height: 0.1, tableHeight: nil, targetsTotal: 60)])
+        let q = simd_quatd(angle: .pi / 2, axis: [1, 0, 0])
+        let json = """
+        {"factor":1,"relativeMAD":0.001,"markersUsed":8,"sightingsUsed":100,"shotsUsed":30,"reprojectionRMSPixels":1,
+         "residualRMSMillimeters":0.4,"residualMaxMillimeters":0.6,"focalNormalized":0.8,"focalSource":"estimated",
+         "convention":"openGL","sheet":{"layoutVersion":1},
+         "sheetRotation":[\(q.imag.x),\(q.imag.y),\(q.imag.z),\(q.real)],"sheetTranslationMillimeters":[0,0,0],
+         "estimatedAt":"2026-12-18T15:28:14Z"}
+        """
+        let sheet = try ScanJSON.decoder().decode(MarkerScaleEstimate.self, from: Data(json.utf8))
+
+        let paper = try #require(SurfaceBias.fromSheet(mesh: mesh, estimate: sheet))
+        #expect(abs(paper.millimeters - 1) < 0.01, "la hoja reconstruida está 1 mm por encima del papel")
+        #expect(paper.areaSquareMillimeters > 30_000, "sin la huella de la pieza")
+
+        // Antes (sin medir la hoja): corte a 0,6 mm → la capa de hoja se quedaba.
+        let (before, _) = MeshCrop.apply(try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment(), sheet: sheet)), to: mesh)
+        #expect(before.positions.contains { abs($0.x) > 0.05 }, "antes, la hoja se quedaba")
+        // Ahora: sin hoja, la base al nivel del papel reconstruido y la pieza entera por arriba.
+        let volume = try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment(), sheet: sheet, paper: paper))
+        let (after, report) = MeshCrop.apply(volume, to: mesh)
+        #expect(report.capTriangles > 0)
+        #expect(after.positions.allSatisfy { abs($0.x) < 0.021 && abs($0.z) < 0.021 }, "sin hoja")
+        let minY = after.positions.map(\.y).min() ?? 0
+        #expect(abs(minY - 0.001) < 1e-5, "base al nivel de la hoja reconstruida: \(minY)")
+        #expect(after.positions.contains { $0.y > 0.039 })
+        #expect(MeshAnalyzer.analyze(after).boundaryEdges == 0, "cerrada tras bajar la base")
+    }
+
     /// El visor dibuja la cama (cada 10 mm) bajo la pieza y su caja, en el mismo sistema que el STL.
     @Test func bedGuidesSitUnderThePartInMillimetres() {
         let (positions, indices) = Self.box(min: [0, 0, 0], max: [0.04, 0.02, 0.03], offset: 0)

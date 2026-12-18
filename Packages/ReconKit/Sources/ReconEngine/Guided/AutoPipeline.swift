@@ -1,5 +1,6 @@
 import Foundation
 import ScanCore
+import simd
 
 /// `exports/auto.json`: lo que hizo el proceso automático y con qué resultado.
 public struct AutoReport: Codable, Sendable, Equatable {
@@ -83,6 +84,8 @@ public enum AutoPipeline {
         /// Medidas de la hoja impresa (si se midió con calibre).
         public var sheet: CalibrationSheetInfo?
         public var renderDiagnosticImages = true
+        /// Recorte automático de RealityKit forzado (`scanit auto --rk-mask on|off`); `nil` = según la captura.
+        public var objectMasking: Bool?
 
         public init(detail: ReconSettings.Detail? = nil, sheet: CalibrationSheetInfo? = nil) {
             self.detail = detail
@@ -144,8 +147,31 @@ public enum AutoPipeline {
         return true
     }
 
+    /// Volumen de la pieza en el modelo a partir de las poses recién calculadas: alineación con ARKit y el cilindro de
+    /// la captura guiada (el mismo del recorte), con un 15 % de margen. `nil` si no se puede alinear.
+    static func partVolume(manifest: SessionManifest, poses: PoseFile) -> ReconRunner.PartVolume? {
+        guard let guided = manifest.guided, let result = try? ARKitScale.estimate(manifest: manifest, poses: poses) else { return nil }
+        let file = ARKitAlignmentFile(passes: result.alignments, posesFingerprint: "", estimatedAt: Date())
+        guard let crop = CropVolume.make(guided: guided, alignments: file) else { return nil }
+        let up = crop.axisD
+        let center = crop.axisP + up * (crop.bottom + crop.top) / 2
+        let margin = 1.15
+        let width = 2 * crop.radius * margin, height = (crop.top - crop.bottom) * margin
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return nil }
+        return .init(center: SIMD3<Float>(center), up: SIMD3<Float>(simd_normalize(up)),
+                     extents: SIMD3<Float>(Float(width), Float(height), Float(width)))
+    }
+
+    /// Fotos con pose tras reconstruir (`exports/poses.json`).
+    static func alignedPhotos(_ folder: SessionFolder) -> Int? {
+        guard let data = try? Data(contentsOf: folder.exportsDirectory.appending(path: "poses.json")),
+              let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) else { return nil }
+        return poses.entries.count
+    }
+
     /// Ajustes de reconstrucción para el proceso automático.
     public static func settings(for manifest: SessionManifest, base: ReconSettings? = nil, detail: ReconSettings.Detail? = nil,
+                                objectMasking: Bool? = nil,
                                 physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> ReconSettings {
         var s = base ?? ReconSettings.defaults(physicalMemory: physicalMemory)
         let pixels = manifest.activeShots.compactMap { $0.imageSize.map { $0.width * $0.height } }.max() ?? 0
@@ -159,7 +185,10 @@ public enum AutoPipeline {
             s.detail = .full
         }
         s.useCaptureMasks = manifest.shots.contains { $0.maskFile != nil }
-        s.objectMasking = true
+        // El recorte automático de RealityKit infla la superficie: +0,4…0,8 mm en los laterales con escenas sintéticas
+        // con verdad (sin él, ±0,05 mm). Con captura guiada recortamos nosotros (volumen de ARKit y plano de la hoja),
+        // así que se desactiva; en el modo manual no hay otra forma de quitar el entorno y se mantiene.
+        s.objectMasking = objectMasking ?? (manifest.guided == nil)
         s.outputs.obj = true
         s.outputs.poses = true
         return s
@@ -197,7 +226,7 @@ public enum AutoPipeline {
             let manifest = try folder.readManifest()
             try FileManager.default.createDirectory(at: folder.exportsDirectory, withIntermediateDirectories: true)
             let settingsURL = folder.exportsDirectory.appending(path: "recon_settings.json")
-            let settings = AutoPipeline.settings(for: manifest, base: nil, detail: options.detail)
+            let settings = AutoPipeline.settings(for: manifest, base: nil, detail: options.detail, objectMasking: options.objectMasking)
             var report = AutoReport(fingerprint: AutoPipeline.fingerprint(manifest), startedAt: Date(), settings: settings.summary,
                                     steps: [], warnings: [], succeeded: false)
             func save() { try? ScanJSON.encoder().encode(report).write(to: AutoPipeline.reportURL(folder), options: .atomic) }
@@ -246,30 +275,58 @@ public enum AutoPipeline {
                 }
 
                 try await step(.reconstruct) {
-                    try settings.save(to: settingsURL)
-                    let runner = ReconRunner(folder: folder, settings: settings, label: manifest.name)
-                    lock.withLock { self.runner = runner }
-                    try checkCancelled()
-                    let span = Stage.reconstruct.span
-                    var record: BenchRecord?
-                    for try await event in runner.run() {
-                        reconEvents?(event)
-                        switch event {
-                        case .progress(let f, let s, _):
-                            progress(Progress(stage: .reconstruct, fraction: span.lowerBound + (span.upperBound - span.lowerBound) * f, detail: s))
-                        case .automaticDownsampling:
-                            report.warnings.append("RealityKit redujo las fotos por presión de memoria")
-                        case .stitchingIncomplete:
-                            report.warnings.append("Unión incompleta: faltan fotos que conecten partes de la pieza")
-                        case .finished(let r): record = r
-                        default: break
+                    var attempt = settings
+                    var retried: (before: Int, total: Int)?
+                    while true {
+                        try attempt.save(to: settingsURL)
+                        let runner = ReconRunner(folder: folder, settings: attempt, label: manifest.name)
+                        if !attempt.objectMasking, manifest.guided != nil {
+                            runner.partVolume = { poses in AutoPipeline.partVolume(manifest: manifest, poses: poses) }
                         }
+                        lock.withLock { self.runner = runner }
+                        try checkCancelled()
+                        // El reintento ocupa la segunda mitad de la barra.
+                        let full = Stage.reconstruct.span
+                        let half = (full.upperBound - full.lowerBound) / 2
+                        let span = retried == nil ? full : (full.lowerBound + half)...full.upperBound
+                        var record: BenchRecord?
+                        var incomplete = false
+                        for try await event in runner.run() {
+                            reconEvents?(event)
+                            switch event {
+                            case .progress(let f, let s, _):
+                                progress(Progress(stage: .reconstruct, fraction: span.lowerBound + (span.upperBound - span.lowerBound) * f,
+                                                  detail: retried == nil ? s : "Sensibilidad alta · " + (s ?? "")))
+                            case .automaticDownsampling:
+                                report.warnings.append("RealityKit redujo las fotos por presión de memoria")
+                            case .stitchingIncomplete:
+                                incomplete = true
+                            case .finished(let r): record = r
+                            default: break
+                            }
+                        }
+                        lock.withLock { self.runner = nil }
+                        if record?.cancelled == true { throw CancellationError() }
+                        guard ReconOutputs.objURL(for: folder) != nil else { throw ReconError.missingModel }
+                        let total = record?.inputSamples ?? manifest.activeShots.count
+                        let aligned = AutoPipeline.alignedPhotos(folder) ?? total
+                        // Pieza lisa o con poca textura: RealityKit no encuentra bastantes puntos y deja fotos sin alinear.
+                        // `featureSensitivity = .high` es su modo para esos objetos (más lento): se repite una vez.
+                        if retried == nil, attempt.featureSensitivity == .normal, total >= 12,
+                           incomplete || Double(aligned) < 0.75 * Double(total) {
+                            retried = (aligned, total)
+                            attempt.featureSensitivity = .high
+                            continue
+                        }
+                        if incomplete { report.warnings.append("Unión incompleta: faltan fotos que conecten partes de la pieza") }
+                        if let retried {
+                            report.warnings.append("Solo se alinearon \(retried.before) de \(retried.total) fotos: se repitió con sensibilidad alta "
+                                                   + "(pieza con poca textura) → \(aligned) de \(total).")
+                        }
+                        if let errors = record?.errors, !errors.isEmpty { report.warnings += errors }
+                        return record.map { String(format: "%.0f s · %d de %d fotos alineadas · %@", $0.wallSeconds, aligned, $0.inputSamples,
+                                                   attempt.summary) }
                     }
-                    lock.withLock { self.runner = nil }
-                    if record?.cancelled == true { throw CancellationError() }
-                    guard ReconOutputs.objURL(for: folder) != nil else { throw ReconError.missingModel }
-                    if let errors = record?.errors, !errors.isEmpty { report.warnings += errors }
-                    return record.map { String(format: "%.0f s · %d fotos · %@", $0.wallSeconds, $0.inputSamples, settings.summary) }
                 }
 
                 try await step(.scale) {
