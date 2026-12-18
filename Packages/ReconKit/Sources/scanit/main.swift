@@ -23,7 +23,7 @@ USO
   scanit stl <sesión> [--factor F] [--no-align] [--keep-yup] [--no-bed] [--out archivo.stl]
   scanit bench <sesión> --presets full,raw,custom [--masks on,off] [opciones]
   scanit bias <sesión>                        superficie inflada medida sobre la hoja (solo lectura)
-  scanit compare <sesión sintética>           superficie reconstruida frente a la verdad (escena de `synth --sheet`)
+  scanit compare <sesión sintética>           superficie reconstruida frente a la verdad (escena de `synth --sheet [--part bracket]`)
   scanit diagnose <sesión> [--no-images]       diagnóstico: huecos, cobertura, rasgos, cotas → exports/diagnostics.json
   scanit dims <sesión> list | clear | add --name N --kind distance|diameter|thickness|overall --nominal MM
               [--tol MM] [--at x,y,z]… [--axis x|y|z]   cotas conocidas (puntos en coordenadas del modelo)
@@ -674,9 +674,16 @@ func main() async throws {
         let raw = try OBJReader.read(url: objURL, includeTexturing: false).mesh
         var sceneOptions = SyntheticScene.Options()
         sceneOptions.withSheet = true
+        let truthURL = folder.root.appending(path: "truth/truth.json")
+        let truthInfo = try? JSONDecoder().decode(Synth.Truth.self, from: Data(contentsOf: truthURL))
+        sceneOptions.part = truthInfo?.part ?? .rock
         let truthScene = try SyntheticScene(options: sceneOptions)
         let report = TruthComparison.compare(raw: raw, estimate: estimate, truth: truthScene.mesh)
         say(report.text)
+        if let bracket = truthInfo?.bracket {
+            // Las cotas de la escuadra medidas en el STL (lo que se imprimiría), frente a las nominales.
+            say(TruthComparison.bracketDimensions(folder: folder, truth: bracket))
+        }
         if let m = SurfaceBias.fromSheet(mesh: raw, estimate: estimate) {
             say(String(format: "Hoja (sin verdad, lo que medirá la app): %+.2f mm (dispersión %.2f, %.0f cm²)",
                        m.millimeters, m.spreadMillimeters, m.areaSquareMillimeters / 100))

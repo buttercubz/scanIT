@@ -97,4 +97,38 @@ enum TruthComparison {
                      "Triángulos de la pieza: \(tested), sin verdad a < \(Int(maxDistance)) mm: \(misses)"]
         return Report(text: lines.joined(separator: "\n"), median: median)
     }
+
+    /// Cotas de la escuadra en el STL: placa (caja de la pieza sin el resalte), agujero y resalte (cilindros detectados).
+    static func bracketDimensions(folder: SessionFolder, truth: Synth.BracketTruth) -> String {
+        guard let part = try? PrintPart.load(folder: folder) else { return "Cotas: no se pudo cargar la pieza." }
+        let mesh = MeshRepair.repair(part.mesh).mesh
+        let features = FeatureExtractor.extract(mesh)
+        let b = mesh.bounds
+        var lines = ["Cotas en el STL (medido − nominal):"]
+        func line(_ name: String, _ measured: Double?, _ nominal: Double) {
+            guard let measured else { lines.append("  \(name): sin detectar (nominal \(nominal) mm)"); return }
+            lines.append(String(format: "  %@: %.2f mm (nominal %.2f, %+.2f)", name, measured, nominal, measured - nominal))
+        }
+        let size = b.max - b.min
+        let sorted = [Double(size.x), Double(size.y)].sorted(by: >)
+        line("Largo placa", sorted[0], truth.plateSizeMillimeters[0])
+        line("Ancho placa", sorted[1], truth.plateSizeMillimeters[1])
+        line("Alto total (placa + resalte)", Double(size.z), truth.plateSizeMillimeters[2] + truth.bossHeightMillimeters)
+        let hole = features.cylinders.filter { $0.isHole && abs($0.diameter - truth.holeDiameterMillimeters) < 3 }.max { $0.area < $1.area }
+        let boss = features.cylinders.filter { !$0.isHole && abs($0.diameter - truth.bossDiameterMillimeters) < 3 }.max { $0.area < $1.area }
+        line("Ø agujero", hole?.diameter, truth.holeDiameterMillimeters)
+        line("Ø resalte", boss?.diameter, truth.bossDiameterMillimeters)
+        if let hole, let boss {
+            let d = simd_distance(SIMD2(hole.center.x, hole.center.y), SIMD2(boss.center.x, boss.center.y))
+            line("Entre ejes", d, truth.holeToBossAxisDistanceMillimeters)
+        }
+        // Grosor de la placa: entre las dos caras planas horizontales más grandes.
+        let horizontal = features.planes.filter { abs($0.normal.z) > 0.95 }.sorted { $0.area > $1.area }
+        if let top = horizontal.first(where: { $0.normal.z > 0 && $0.centroid.z < Double(b.min.z) + 20 }),
+           let bottom = horizontal.first(where: { $0.normal.z < 0 }) {
+            line("Grosor placa", FeatureExtractor.distance(between: top, and: bottom), truth.plateSizeMillimeters[2])
+        }
+        lines.append("Cilindros detectados: " + features.cylinders.map { String(format: "%@ Ø%.2f%@", $0.id, $0.diameter, $0.isHole ? " (agujero)" : "") }.joined(separator: ", "))
+        return lines.joined(separator: "\n")
+    }
 }
