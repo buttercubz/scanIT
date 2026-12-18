@@ -424,6 +424,18 @@ func main() async throws {
 
     case "synth":
         var o = Synth.Options()
+        // `--part rock|bracket` se lee de los argumentos crudos (no está entre las opciones con valor comunes) y se quita
+        // antes de analizar el resto para que su valor no se tome por la carpeta.
+        var synthRaw = Array(CommandLine.arguments.dropFirst(2))
+        if let i = synthRaw.firstIndex(of: "--part") {
+            let names = SyntheticScene.Part.allCases.map(\.rawValue).joined(separator: "|")
+            guard i + 1 < synthRaw.count, let part = SyntheticScene.Part(rawValue: synthRaw[i + 1]) else {
+                throw CLIError.invalid("--part \(names) (p. ej. --part bracket: escuadra con agujero pasante y saliente)")
+            }
+            o.part = part
+            synthRaw.removeSubrange(i...(i + 1))
+        }
+        let rest = Args(synthRaw)
         if let v = rest.options["views"].flatMap(Int.init) { o.views = v }
         if rest.flags.contains("no-depth") { o.withDepth = false }
         if rest.flags.contains("sheet") { o.withSheet = true }
