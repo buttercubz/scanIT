@@ -155,7 +155,16 @@ Segmento **Diagnóstico**: huecos, partes sueltas, zonas vistas por pocas cámar
 
 - Si conoces medidas de la pieza, añádelas en «Cotas conocidas»: verás cuánto se desvía el escaneo y, con «Ajustar a mis cotas», el STL se corrige con ellas (una cota exterior y un agujero bastan para separar escala e inflado).
 
-### 10. Asistente con IA (opcional)
+### 10. Comprueba la precisión sin calibre
+
+Archivo › **Guardar pieza de referencia para imprimir…**: una placa de 70 × 45 × 12 mm con un agujero Ø10 y un resalte Ø16. Imprímela, escanéala y compárala con su diseño.
+
+- Píntale puntos y rayas con rotulador por todas las caras: el plástico liso de un solo color casi no tiene textura y la fotogrametría necesita detalles.
+- Escanéala con la captura guiada, apoyada en la hoja de calibración.
+- Diagnóstico › Pieza de referencia › **Comparar con el diseño**: largo, ancho, grosor, alto, Ø del agujero, Ø del resalte y distancia entre ejes, con su diferencia.
+- El resultado incluye el error de tu impresora (≈ 0,1–0,2 mm). Para ver el agujero entero, haz también la pasada con la pieza volteada.
+
+### 11. Asistente con IA (opcional)
 
 Segmento **Asistente**: elige proveedor (Claude, OpenAI o Gemini) y guarda tu clave.
 

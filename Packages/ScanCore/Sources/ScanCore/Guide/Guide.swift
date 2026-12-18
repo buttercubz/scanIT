@@ -189,6 +189,15 @@ public enum Guide {
                 "Si conoces medidas de la pieza, añádelas en «Cotas conocidas»: verás cuánto se desvía el escaneo y, con «Ajustar a mis cotas», el STL se corrige con ellas (una cota exterior y un agujero bastan para separar escala e inflado).",
             ]),
         GuideStep(
+            id: "referencia", symbol: "checkmark.seal", title: "Comprueba la precisión sin calibre",
+            text: "Archivo › **Guardar pieza de referencia para imprimir…**: una placa de 70 × 45 × 12 mm con un agujero Ø10 y un resalte Ø16. Imprímela, escanéala y compárala con su diseño.",
+            points: [
+                "Píntale puntos y rayas con rotulador por todas las caras: el plástico liso de un solo color casi no tiene textura y la fotogrametría necesita detalles.",
+                "Escanéala con la captura guiada, apoyada en la hoja de calibración.",
+                "Diagnóstico › Pieza de referencia › **Comparar con el diseño**: largo, ancho, grosor, alto, Ø del agujero, Ø del resalte y distancia entre ejes, con su diferencia.",
+                "El resultado incluye el error de tu impresora (≈ 0,1–0,2 mm). Para ver el agujero entero, haz también la pasada con la pieza volteada.",
+            ]),
+        GuideStep(
             id: "asistente", symbol: "sparkles", title: "Asistente con IA (opcional)",
             text: "Segmento **Asistente**: elige proveedor (Claude, OpenAI o Gemini) y guarda tu clave.",
             points: [

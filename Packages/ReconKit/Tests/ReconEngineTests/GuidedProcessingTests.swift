@@ -334,3 +334,30 @@ struct GuidedProcessingTests {
         #expect(cropped.positions.count == 8)
     }
 }
+
+/// Pieza de referencia: el diseño se mide a sí mismo sin error y un escaneo un 1 % grande se nota en todas las cotas.
+@Suite("Pieza de referencia")
+struct ReferencePartTests {
+    @Test func designMeasuresItselfAndDetectsScaleErrors() throws {
+        let mesh = ReferencePart.mesh()
+        let b = mesh.bounds
+        #expect(abs(b.min.z) < 1e-4 && abs(Double(b.max.z) - 26) < 1e-3 && abs(Double(b.max.x - b.min.x) - 70) < 1e-3)
+        let exact = ReferencePart.compare(mesh: mesh)
+        #expect(exact.recognized)
+        #expect(exact.measures.allSatisfy { $0.measured != nil }, "todas las cotas se encuentran: \(exact.measures)")
+        #expect((exact.meanAbsoluteError ?? 1) < 0.03, "el diseño contra sí mismo: \(exact.meanAbsoluteError ?? -1)")
+
+        var big = mesh
+        big.positions = mesh.positions.map { SIMD3($0.x * 1.01, $0.y * 1.01, $0.z * 1.01) }
+        let scaled = ReferencePart.compare(mesh: big)
+        let length = try #require(scaled.measures.first { $0.name == "Largo de la placa" }?.deviation)
+        #expect(abs(length - 0.7) < 0.05, "1 % de 70 mm: \(length)")
+        let hole = try #require(scaled.measures.first { $0.name == "Ø agujero" }?.deviation)
+        #expect(abs(hole - 0.1) < 0.03)
+
+        let url = FileManager.default.temporaryDirectory.appending(path: "ref-\(UUID().uuidString).stl")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let summary = try ReferencePart.writeSTL(to: url)
+        #expect(summary.triangleCount == mesh.triangleCount)
+    }
+}

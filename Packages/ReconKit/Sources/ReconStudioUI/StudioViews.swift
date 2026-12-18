@@ -36,6 +36,7 @@ public struct ReconStudioScene: SwiftUI.Scene {
                 ForEach(CalibrationSheet.Paper.allCases, id: \.self) { paper in
                     Button("Guardar hoja de calibración en \(paper.displayName)…") { model.saveSheetPDF(paper: paper) }
                 }
+                Button("Guardar pieza de referencia para imprimir…") { model.saveReferenceSTL() }
             }
             CommandMenu("Sesión") {
                 Button("Procesar") { model.process() }

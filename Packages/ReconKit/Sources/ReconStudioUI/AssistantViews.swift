@@ -34,6 +34,7 @@ struct DiagnosticsTab: View {
                         .font(.caption).foregroundStyle(.orange)
                 }
                 if let r = assistant.report { content(r) }
+                if item.hasModel { ReferencePartSection(item: item) }
             }
             .padding()
         }

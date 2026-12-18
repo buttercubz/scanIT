@@ -1275,6 +1275,52 @@ public final class StudioModel {
         }
     }
 
+    // MARK: - Pieza de referencia (precisión sin calibre)
+
+    public var referenceChecks: [URL: ReferencePart.Report] = [:]
+    public var checkingReference: Set<URL> = []
+
+    /// Guarda el STL de la pieza de referencia para imprimirla.
+    public func saveReferenceSTL() {
+        let panel = NSSavePanel()
+        panel.title = "Pieza de referencia"
+        panel.nameFieldStringValue = "scanIT-pieza-referencia.stl"
+        panel.allowedContentTypes = [UTType(filenameExtension: "stl") ?? .data]
+        panel.message = "Placa 70 × 45 × 12 mm con agujero Ø10 y resalte Ø16 × 14. Imprímela, píntale puntos con rotulador y escanéala sobre la hoja."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try ReferencePart.writeSTL(to: url)
+            say("Pieza de referencia guardada: imprímela, píntale puntos con rotulador y escanéala con la captura guiada",
+                actionTitle: "Mostrar", action: .reveal(url))
+        } catch {
+            say("No se pudo guardar el STL: \(error.localizedDescription)")
+        }
+    }
+
+    public func referenceCheck(for item: SessionItem) -> ReferencePart.Report? {
+        referenceChecks[item.id] ?? ReferencePart.load(item.folder)
+    }
+
+    /// Mide el escaneo de la pieza de referencia (el STL tal como se exporta) y lo compara con su diseño.
+    public func compareWithReference(_ item: SessionItem) {
+        guard !checkingReference.contains(item.id) else { return }
+        checkingReference.insert(item.id)
+        let folder = item.folder, id = item.id
+        Task {
+            defer { checkingReference.remove(id) }
+            do {
+                let report = try await Task.detached(priority: .userInitiated) { try ReferencePart.compare(folder: folder) }.value
+                referenceChecks[id] = report
+                assistant.invalidate(folder: folder)
+                if let e = report.meanAbsoluteError {
+                    log.append(LogLine(kind: .output, text: String(format: "Pieza de referencia: error medio %.2f mm", e)))
+                }
+            } catch {
+                say("No se pudo comparar: \(error.localizedDescription)")
+            }
+        }
+    }
+
     public func calibrate(a: SIMD3<Float>, b: SIMD3<Float>, millimeters: Double) {
         guard selected != nil else { return }
         // Durante una reconstrucción la malla en pantalla es la antigua: sus coordenadas no valdrán para la nueva.

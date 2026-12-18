@@ -483,6 +483,13 @@ extension AssistantToolbox {
             if let snap = prep.straighten { lines.append("- Enderezado: \(snap.changes.count) rasgos, máx. \(String(format: "%.2f", snap.maxDisplacement)) mm") }
             lines.append("- Ajustes: reparar \(prep.prep.repair), superficie \(prep.prep.surface), ajustar a cotas \(prep.prep.fitToDimensions), enderezar \(prep.prep.straighten)")
         }
+        if let ref = ReferencePart.load(folder) {
+            lines.append("\n## Comparación con la pieza de referencia impresa (diseño 70 × 45 × 12, Ø10, Ø16 × 14; incluye el error de la impresora)")
+            for m in ref.measures {
+                lines.append("- \(m.name): diseño \(String(format: "%.2f", m.nominal)) → escaneo \(m.measured.map { String(format: "%.2f", $0) } ?? "sin detectar")\(m.deviation.map { String(format: " (%+.2f)", $0) } ?? "")")
+            }
+            if let e = ref.meanAbsoluteError { lines.append(String(format: "- Error medio %.2f mm", e)) }
+        }
         if !m.knownDimensions.isEmpty {
             lines.append("\n## Cotas que dio el usuario: \(m.knownDimensions.count) (ver check_known_dimensions)")
         }

@@ -378,7 +378,15 @@ scratchpad) la hoja reconstruida pasó de +1,06 mm a +0,26 mm sobre el papel rea
 - Hallazgo: en la escuadra, RealityKit cierra el agujero Ø10 a 4,6 mm de la base (desde arriba no se ve el fondo de un
   agujero de 12 mm). Para un agujero pasante completo hace falta la pasada con la pieza volteada.
 
-**Pendiente**: comprobar con calibre una pieza real (el hub: grosor, ancho y alto del cuerpo); avisar en el diagnóstico de
+**Pieza de referencia (el usuario no tiene calibre)**: Archivo › «Guardar pieza de referencia para imprimir…» escribe la
+escuadra de la validación (70 × 45 × 12 mm, Ø10 pasante, resalte Ø16 × 14) en STL; una vez impresa (con puntos de
+rotulador para darle textura) y escaneada, Diagnóstico › Pieza de referencia › «Comparar con el diseño» mide largo, ancho,
+grosor, alto, Ø del agujero, Ø del resalte y distancia entre ejes con los rasgos detectados (`ReferencePart`,
+`exports/reference_check.json`, también en el contexto del asistente; `scanit reference`). Con la escuadra sintética:
+69,87 · 44,94 · 11,99 · 25,94 · Ø9,99 · Ø16,03 · 35,89 → error medio 0,06 mm. El resultado real incluye el error de la
+impresora (≈ 0,1–0,2 mm).
+
+**Pendiente**: escanear la pieza de referencia impresa (validación real); avisar en el diagnóstico de
 agujeros que no llegan a la base (posible pasante sin fotografiar); el modo manual sigue con el recorte de RealityKit
 (inflado posible: compensar con cotas).
 

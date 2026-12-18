@@ -22,6 +22,7 @@ USO
   scanit calibrate <sesión> --a x,y,z --b x,y,z --mm 50.0
   scanit stl <sesión> [--factor F] [--no-align] [--keep-yup] [--no-bed] [--out archivo.stl]
   scanit bench <sesión> --presets full,raw,custom [--masks on,off] [opciones]
+  scanit reference [--out pieza.stl] | <sesión>  pieza de referencia: STL para imprimir, o comparar su escaneo con el diseño
   scanit bias <sesión>                        superficie inflada medida sobre la hoja (solo lectura)
   scanit compare <sesión sintética>           superficie reconstruida frente a la verdad (escena de `synth --sheet [--part bracket]`)
   scanit diagnose <sesión> [--no-images]       diagnóstico: huecos, cobertura, rasgos, cotas → exports/diagnostics.json
@@ -650,6 +651,24 @@ func main() async throws {
             say("El asistente no entregó report_findings.")
         }
         if let question = rest.options["ask"] { try await session.ask(question, onEvent: printer) }
+
+    case "reference":
+        // Sin sesión: escribe el STL para imprimir. Con sesión: compara el escaneo con el diseño.
+        if rest.positional.isEmpty || rest.options["out"] != nil {
+            let url = rest.options["out"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+                ?? URL(fileURLWithPath: "pieza-referencia-scanit.stl")
+            let s = try ReferencePart.writeSTL(to: url)
+            say(String(format: "Pieza de referencia: %@ · %.1f × %.1f × %.1f mm · %d triángulos", url.path, s.size.x, s.size.y, s.size.z, s.triangleCount))
+        } else {
+            let r = try ReferencePart.compare(folder: SessionFolder(root: try rest.url(0)))
+            say("Pieza de referencia (medido − diseño):")
+            for m in r.measures {
+                say(m.measured.map { String(format: "  %@: %.2f mm (diseño %.2f, %+.2f)%@", m.name, $0, m.nominal, $0 - m.nominal, m.note.map { " · " + $0 } ?? "") }
+                    ?? String(format: "  %@: sin detectar (diseño %.2f)", m.name, m.nominal))
+            }
+            if let e = r.meanAbsoluteError { say(String(format: "Error medio: %.2f mm", e)) }
+            r.notes.forEach { say("  · " + $0) }
+        }
 
     case "bias":
         // Solo lectura: no escribe nada en la sesión (vale para la biblioteca real).
