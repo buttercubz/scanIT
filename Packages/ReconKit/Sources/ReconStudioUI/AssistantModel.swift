@@ -4,11 +4,12 @@ import Observation
 import ReconEngine
 import ScanCore
 
-/// Estado del diagnóstico y del asistente con LLM de la sesión seleccionada.
+/// Estado del diagnóstico y del asistente con LLM, por sesión.
 ///
-/// Hay un solo modelo para todas las sesiones, así que cada trabajo largo (diagnóstico, revisión) lleva la sesión
-/// para la que se lanzó y un número de generación: si al terminar la sesión en pantalla es otra, o se pidió
-/// parar, su resultado se descarta en vez de aparecer en la sesión equivocada.
+/// Cada sesión tiene el suyo (`FolderState`). Cambiar de sesión lo aparca, no lo borra: una revisión en marcha sigue,
+/// lo que diga se anota en su sesión y se ve al volver. Si los datos de la sesión cambian (escala, recorte, cotas,
+/// malla), lo calculado no se tira: se marca como de antes (`isStale`) y la próxima revisión recalcula. Antes, ambas
+/// cosas borraban la conversación y cortaban la revisión a medias, con los tokens ya gastados.
 @MainActor
 @Observable
 public final class AssistantModel {
@@ -36,8 +37,8 @@ public final class AssistantModel {
     public var photosAllowed: Bool = UserDefaults.standard.object(forKey: "assistantPhotos") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(photosAllowed, forKey: "assistantPhotos")
-            // El permiso vale desde este instante, también para la conversación abierta.
-            toolbox?.photosAllowed = photosAllowed
+            // El permiso vale desde este instante, también para las conversaciones abiertas.
+            for key in states.keys { states[key]?.toolbox?.photosAllowed = photosAllowed }
         }
     }
     public var availableModels: [String] = []
@@ -58,28 +59,64 @@ public final class AssistantModel {
     /// (varias veces por pulsación de tecla) es lento y puede hacer aparecer el diálogo del Llavero a destiempo.
     public private(set) var hasKey = false
 
-    // MARK: Diagnóstico
+    // MARK: Estado por sesión
 
-    public var diagnostics: Diagnostics.Context?
-    public var report: DiagnosticsReport?
-    public var diagnosticsStep: String?
-    public var diagnosticsFolder: URL?
+    struct FolderState {
+        var diagnostics: Diagnostics.Context?
+        /// Marca de la malla sobre la que se calculó `diagnostics` (nil: hay que recalcular).
+        var diagnosticsStamp: Date?
+        var report: DiagnosticsReport?
+        var diagnosticsStep: String?
+        var chat: [ChatItem] = []
+        var assistantReport: AssistantReport?
+        var usage = TokenUsage()
+        var cost: Double?
+        var error: String?
+        var session: AssistantSession?
+        var toolbox: AssistantToolbox?
+        var task: Task<Void, Never>?
+        var running = false
+        /// Identifica el trabajo en marcha: lo que llegue de uno anterior (parado o sustituido) se descarta.
+        var token = UUID()
+        /// Los datos de la sesión cambiaron después de la revisión / del diagnóstico que se ve.
+        var reviewStale = false
+        var diagnosticsStale = false
+    }
 
-    // MARK: Conversación
+    private var states: [URL: FolderState] = [:]
+    /// Sesiones vistas, la más reciente al final (para soltar lo pesado de las viejas).
+    private var recent: [URL] = []
+    /// Sesión en pantalla.
+    public private(set) var diagnosticsFolder: URL?
+    private var globalError: String?
 
-    public var running = false
-    public var chat: [ChatItem] = []
-    public var assistantReport: AssistantReport?
-    public var usage = TokenUsage()
-    public var cost: Double?
-    public var error: String?
-    private var session: AssistantSession?
-    private var toolbox: AssistantToolbox?
-    private var task: Task<Void, Never>?
-    /// Cambia cada vez que el estado se reinicia; los trabajos en curso comprueban que sigue siendo la suya.
-    private var generation = 0
-    /// Marca de la malla sobre la que se calculó el diagnóstico en memoria.
-    private var diagnosticsStamp: Date?
+    private var current: FolderState { diagnosticsFolder.flatMap { states[$0] } ?? FolderState() }
+
+    private func mutate(_ key: URL, _ body: (inout FolderState) -> Void) {
+        var state = states[key] ?? FolderState()
+        body(&state)
+        states[key] = state
+    }
+
+    public var diagnostics: Diagnostics.Context? { current.diagnostics }
+    public var report: DiagnosticsReport? { current.report }
+    public var diagnosticsStep: String? { current.diagnosticsStep }
+    public var running: Bool { current.running }
+    public var chat: [ChatItem] { current.chat }
+    public var assistantReport: AssistantReport? { current.assistantReport }
+    public var usage: TokenUsage { current.usage }
+    public var cost: Double? { current.cost }
+    /// La revisión que se ve se hizo con datos que ya cambiaron.
+    public var isStale: Bool { current.reviewStale }
+    /// El diagnóstico que se ve se calculó con datos que ya cambiaron.
+    public var diagnosticsIsStale: Bool { current.diagnosticsStale }
+    public var error: String? {
+        get { current.error ?? globalError }
+        set {
+            if let key = diagnosticsFolder { mutate(key) { $0.error = newValue } } else { globalError = newValue }
+        }
+    }
+
     /// Se llama cuando algo guardado en la sesión cambió (p. ej. una cota confirmada) para refrescar la biblioteca.
     public var onSessionChanged: ((SessionFolder) -> Void)?
 
@@ -94,73 +131,126 @@ public final class AssistantModel {
         return try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
-    /// Carga lo guardado de una sesión (informe de diagnóstico e informe del asistente) sin recalcular.
-    /// Al cambiar de sesión se detiene lo que estuviera en marcha para la anterior.
+    private static func decode<T: Decodable>(_ type: T.Type, _ url: URL) -> T? {
+        (try? Data(contentsOf: url)).flatMap { try? ScanJSON.decoder().decode(T.self, from: $0) }
+    }
+
+    /// Muestra una sesión: lo que ya tenía en memoria (aunque haya una revisión en marcha) o lo guardado en disco.
     public func load(folder: SessionFolder) {
-        guard diagnosticsFolder != folder.root else { return }
-        reset(for: folder)
-        report = (try? Data(contentsOf: Diagnostics.reportURL(folder))).flatMap { try? ScanJSON.decoder().decode(DiagnosticsReport.self, from: $0) }
-        assistantReport = (try? Data(contentsOf: AssistantSession.reportURL(folder)))
-            .flatMap { try? ScanJSON.decoder().decode(AssistantReport.self, from: $0) }
+        let key = folder.root
+        guard diagnosticsFolder != key else { return }
+        if let previous = diagnosticsFolder { saveTranscript(previous) }
+        diagnosticsFolder = key
+        globalError = nil
+        recent.removeAll { $0 == key }
+        recent.append(key)
+        if states[key] == nil {
+            var state = FolderState()
+            state.report = Self.decode(DiagnosticsReport.self, Diagnostics.reportURL(folder))
+            state.assistantReport = Self.decode(AssistantReport.self, AssistantSession.reportURL(folder))
+            state.chat = Self.loadTranscript(folder)
+            states[key] = state
+        }
+        trimMemory()
     }
 
-    private func reset(for folder: SessionFolder?) {
-        generation += 1
-        task?.cancel()
-        task = nil
-        running = false
-        diagnosticsStep = nil
-        diagnosticsFolder = folder?.root
-        diagnostics = nil
-        diagnosticsStamp = nil
-        report = nil
-        assistantReport = nil
-        session = nil
-        toolbox = nil
-        chat = []
-        usage = TokenUsage()
-        cost = nil
-        error = nil
+    /// Lo pesado (malla del diagnóstico, conversación con el proveedor) se suelta de las sesiones que no se ven y no
+    /// tienen nada en marcha, salvo las tres más recientes. La conversación escrita y los informes se quedan.
+    private func trimMemory() {
+        let keep = Set(recent.suffix(3))
+        for key in states.keys where !keep.contains(key) && key != diagnosticsFolder && states[key]?.running != true {
+            mutate(key) { $0.diagnostics = nil; $0.diagnosticsStamp = nil; $0.session = nil; $0.toolbox = nil }
+        }
     }
 
-    /// La malla o los datos de la sesión cambiaron (nueva reconstrucción, otra escala, otra cota): lo calculado ya no vale.
+    /// Los datos de la sesión cambiaron (otra escala, recorte, cota o malla): lo que se ve se marca como de antes y
+    /// la próxima revisión recalcula el diagnóstico. No se borra nada ni se corta lo que esté en marcha.
     public func invalidate(folder: SessionFolder) {
-        guard diagnosticsFolder == folder.root else { return }
-        reset(for: folder)
+        guard states[folder.root] != nil else { return }
+        mutate(folder.root) { state in
+            state.diagnosticsStamp = nil
+            if state.report != nil { state.diagnosticsStale = true }
+            if state.assistantReport != nil || !state.chat.isEmpty { state.reviewStale = true }
+        }
     }
 
-    /// El diagnóstico en memoria corresponde a la malla actual de la sesión.
+    /// El diagnóstico en memoria corresponde a la malla y los datos actuales de la sesión.
     private func diagnosticsAreCurrent(for folder: SessionFolder) -> Bool {
-        diagnostics != nil && diagnosticsFolder == folder.root && diagnosticsStamp == Self.meshStamp(folder)
+        guard let state = states[folder.root], state.diagnostics != nil, let stamp = state.diagnosticsStamp else { return false }
+        return stamp == Self.meshStamp(folder)
     }
 
     @discardableResult
     public func runDiagnostics(folder: SessionFolder) async -> Bool {
-        guard diagnosticsStep == nil else { return false }
-        if diagnosticsFolder != folder.root { reset(for: folder) }
-        let mine = generation
-        diagnosticsStep = "Preparando…"
-        error = nil
+        await computeDiagnostics(folder: folder) != nil
+    }
+
+    private func computeDiagnostics(folder: SessionFolder) async -> Diagnostics.Context? {
+        let key = folder.root
+        guard states[key]?.diagnosticsStep == nil else { return nil }
+        mutate(key) { $0.diagnosticsStep = "Preparando…"; $0.error = nil }
         let progress: @Sendable (String) -> Void = { [weak self] step in
             Task { @MainActor in
-                guard let self, self.generation == mine, self.diagnosticsStep != nil else { return }
-                self.diagnosticsStep = step
+                guard let self, self.states[key]?.diagnosticsStep != nil else { return }
+                self.mutate(key) { $0.diagnosticsStep = step }
             }
         }
         let stamp = Self.meshStamp(folder)
         let result = await Task.detached(priority: .userInitiated) { Result { try Diagnostics.run(folder: folder, progress: progress) } }.value
-        // Si mientras tanto se cambió de sesión o se reinició, el resultado no es para lo que hay en pantalla.
-        guard generation == mine else { return false }
-        diagnosticsStep = nil
+        // Si se paró mientras tanto, el resultado no se usa.
+        guard states[key]?.diagnosticsStep != nil else { return nil }
         switch result {
         case .success(let context):
-            diagnostics = context
-            diagnosticsStamp = stamp
-            report = context.report
-            return true
+            mutate(key) { state in
+                state.diagnosticsStep = nil
+                state.diagnostics = context
+                state.diagnosticsStamp = stamp
+                state.report = context.report
+                state.diagnosticsStale = false
+            }
+            return context
         case .failure(let failure):
-            error = failure.localizedDescription
-            return false
+            mutate(key) { $0.diagnosticsStep = nil; $0.error = failure.localizedDescription }
+            return nil
+        }
+    }
+
+    // MARK: Conversación guardada
+
+    /// La conversación (sin imágenes) se guarda en la sesión: sobrevive a cambiar de sesión y a cerrar la app.
+    struct SavedChatItem: Codable {
+        var role: String
+        var text: String
+        var tool: String?
+        var isError: Bool?
+    }
+
+    static func transcriptURL(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "assistant_chat.json") }
+
+    private func saveTranscript(_ key: URL) {
+        guard let chat = states[key]?.chat, !chat.isEmpty else { return }
+        let items: [SavedChatItem] = chat.map { item in
+            switch item.kind {
+            case .user(let t): SavedChatItem(role: "user", text: t)
+            case .assistant(let t): SavedChatItem(role: "assistant", text: t)
+            case .notice(let t): SavedChatItem(role: "notice", text: t)
+            case .tool(let name, let summary, _, let isError): SavedChatItem(role: "tool", text: summary, tool: name, isError: isError)
+            }
+        }
+        let folder = SessionFolder(root: key)
+        try? FileManager.default.createDirectory(at: folder.exportsDirectory, withIntermediateDirectories: true)
+        try? ScanJSON.encoder().encode(items).write(to: Self.transcriptURL(folder), options: .atomic)
+    }
+
+    static func loadTranscript(_ folder: SessionFolder) -> [ChatItem] {
+        guard let items = decode([SavedChatItem].self, transcriptURL(folder)) else { return [] }
+        return items.map { item in
+            switch item.role {
+            case "user": ChatItem(kind: .user(item.text))
+            case "assistant": ChatItem(kind: .assistant(item.text))
+            case "tool": ChatItem(kind: .tool(name: item.tool ?? "", summary: item.text, images: [], isError: item.isError ?? false))
+            default: ChatItem(kind: .notice(item.text))
+            }
         }
     }
 
@@ -207,132 +297,161 @@ public final class AssistantModel {
     }
 
     public func review(folder: SessionFolder) {
-        guard !running else { return }
+        let key = folder.root
+        guard states[key]?.running != true else { return }
         // Proveedor, modelo y clave se fijan AHORA, antes de cualquier espera: si el selector cambia durante el
         // diagnóstico, la clave de un proveedor no puede acabar enviada a otro.
         let provider = provider, model = model, photosAllowed = photosAllowed
-        guard let key = KeychainStore.load(provider) else { error = ProviderError.missingKey(provider).localizedDescription; return }
-        if diagnosticsFolder != folder.root { reset(for: folder) }
-        let mine = generation
-        running = true
-        error = nil
-        chat = [ChatItem(kind: .notice("Revisión con \(provider.displayName) · \(model)\(photosAllowed ? " · fotos permitidas" : " · sin fotos"))"))]
-        task = Task { [weak self] in
+        guard let apiKey = KeychainStore.load(provider) else { error = ProviderError.missingKey(provider).localizedDescription; return }
+        let mine = UUID()
+        mutate(key) { state in
+            state.task?.cancel()
+            state.token = mine
+            state.running = true
+            state.error = nil
+            state.reviewStale = false
+            state.session = nil
+            state.toolbox = nil
+            state.usage = TokenUsage()
+            state.cost = nil
+            state.chat = [ChatItem(kind: .notice("Revisión con \(provider.displayName) · \(model)\(photosAllowed ? " · fotos permitidas" : " · sin fotos")"))]
+        }
+        let task = Task { [weak self] in
             guard let self else { return }
-            defer { if self.generation == mine { self.running = false } }
-            if !self.diagnosticsAreCurrent(for: folder) {
-                self.diagnostics = nil
-                guard await self.runDiagnostics(folder: folder), self.generation == mine else { return }
-            }
-            guard let context = self.diagnostics, !Task.isCancelled else { return }
+            defer { self.finish(key, token: mine) }
+            var context = self.diagnosticsAreCurrent(for: folder) ? self.states[key]?.diagnostics : nil
+            if context == nil { context = await self.computeDiagnostics(folder: folder) }
+            guard let context, self.states[key]?.token == mine, !Task.isCancelled else { return }
             let llm: any LLMProvider = switch provider {
-            case .claude: ClaudeProvider(apiKey: key, model: model)
-            case .openai: OpenAIProvider(apiKey: key, model: model)
-            case .gemini: GeminiProvider(apiKey: key, model: model)
+            case .claude: ClaudeProvider(apiKey: apiKey, model: model)
+            case .openai: OpenAIProvider(apiKey: apiKey, model: model)
+            case .gemini: GeminiProvider(apiKey: apiKey, model: model)
             }
             let toolbox = AssistantToolbox(context: context, photosAllowed: self.photosAllowed)
             let session = AssistantSession(provider: llm, toolbox: toolbox)
-            self.toolbox = toolbox
-            self.session = session
+            self.mutate(key) { $0.toolbox = toolbox; $0.session = session }
             do {
-                let result = try await session.review(onEvent: self.handler(mine))
-                guard self.generation == mine else { return }
-                self.assistantReport = result
-                if result == nil { self.chat.append(ChatItem(kind: .notice("El asistente no entregó el informe estructurado."))) }
+                let result = try await session.review(onEvent: self.handler(key, mine))
+                guard self.states[key]?.token == mine else { return }
+                self.mutate(key) { state in
+                    if let result { state.assistantReport = result }
+                    else { state.chat.append(ChatItem(kind: .notice("El asistente no entregó el informe estructurado."))) }
+                }
             } catch is CancellationError {
-                if self.generation == mine { self.chat.append(ChatItem(kind: .notice("Revisión detenida."))) }
+                if self.states[key]?.token == mine { self.mutate(key) { $0.chat.append(ChatItem(kind: .notice("Revisión detenida."))) } }
             } catch {
-                guard self.generation == mine else { return }
-                self.error = Task.isCancelled ? nil : error.localizedDescription
-                if Task.isCancelled { self.chat.append(ChatItem(kind: .notice("Revisión detenida."))) }
+                guard self.states[key]?.token == mine else { return }
+                let cancelled = Task.isCancelled
+                self.mutate(key) { state in
+                    state.error = cancelled ? nil : error.localizedDescription
+                    if cancelled { state.chat.append(ChatItem(kind: .notice("Revisión detenida."))) }
+                }
             }
         }
+        mutate(key) { $0.task = task }
+    }
+
+    /// Fin de una revisión o pregunta (también si la sesión ya no está en pantalla): se guarda la conversación.
+    private func finish(_ key: URL, token: UUID) {
+        guard states[key]?.token == token else { return }
+        mutate(key) { $0.running = false; $0.task = nil }
+        saveTranscript(key)
+        trimMemory()
     }
 
     /// Se puede preguntar: hay conversación abierta y no hay un turno en marcha.
-    public var canAsk: Bool { session != nil && !running }
+    public var canAsk: Bool { current.session != nil && !current.running }
 
     public func ask(_ question: String) {
-        guard let session, !running, !question.isEmpty else { return }
-        let mine = generation
-        running = true
-        chat.append(ChatItem(kind: .user(question)))
-        task = Task { [weak self] in
+        guard let key = diagnosticsFolder, let session = states[key]?.session, states[key]?.running == false,
+              !question.isEmpty else { return }
+        let mine = UUID()
+        mutate(key) { state in
+            state.token = mine
+            state.running = true
+            state.chat.append(ChatItem(kind: .user(question)))
+        }
+        let task = Task { [weak self] in
             guard let self else { return }
-            defer { if self.generation == mine { self.running = false } }
+            defer { self.finish(key, token: mine) }
             do {
-                try await session.ask(question, onEvent: self.handler(mine))
+                try await session.ask(question, onEvent: self.handler(key, mine))
             } catch {
-                guard self.generation == mine, !Task.isCancelled else { return }
-                self.error = error.localizedDescription
+                guard self.states[key]?.token == mine, !Task.isCancelled else { return }
+                self.mutate(key) { $0.error = error.localizedDescription }
             }
         }
+        mutate(key) { $0.task = task }
     }
 
-    /// Detiene la revisión o la pregunta en curso (la petición al proveedor se cancela: deja de gastar).
+    /// Detiene la revisión o la pregunta en curso de la sesión en pantalla (la petición al proveedor se cancela).
     public func stop() {
-        guard running else { return }
-        task?.cancel()
-        task = nil
-        running = false
-        diagnosticsStep = nil
-        // La conversación puede haber quedado a medias: hay que empezar otra revisión para seguir preguntando.
-        session = nil
-        toolbox = nil
-        generation += 1
-        chat.append(ChatItem(kind: .notice("Detenido. Lanza otra revisión para seguir.")))
+        guard let key = diagnosticsFolder, states[key]?.running == true || states[key]?.diagnosticsStep != nil else { return }
+        mutate(key) { state in
+            state.task?.cancel()
+            state.task = nil
+            state.running = false
+            state.diagnosticsStep = nil
+            // La conversación puede haber quedado a medias: hay que empezar otra revisión para seguir preguntando.
+            state.session = nil
+            state.toolbox = nil
+            state.token = UUID()
+            state.chat.append(ChatItem(kind: .notice("Detenido. Lanza otra revisión para seguir.")))
+        }
+        saveTranscript(key)
     }
 
-    private func handler(_ mine: Int) -> @Sendable (AssistantSession.Event) -> Void {
+    private func handler(_ key: URL, _ mine: UUID) -> @Sendable (AssistantSession.Event) -> Void {
         { [weak self] event in
             Task { @MainActor in
-                guard let self, self.generation == mine else { return }
-                self.apply(event)
+                guard let self, self.states[key]?.token == mine else { return }
+                self.apply(event, to: key)
             }
         }
     }
 
-    private func apply(_ event: AssistantSession.Event) {
-        switch event {
-        case .text(let t):
-            chat.append(ChatItem(kind: .assistant(t)))
-        case .toolCall:
-            break
-        case .toolResult(let name, let summary, let images, let isError):
-            chat.append(ChatItem(kind: .tool(name: name, summary: summary, images: images.compactMap { NSImage(data: $0) }, isError: isError)))
-        case .usage(let u, let c):
-            usage = u
-            cost = c
-        case .stopped(let reason):
-            switch reason {
-            case .refusal(let why): chat.append(ChatItem(kind: .notice("El proveedor rechazó la petición: \(why ?? "sin explicación").")))
-            case .maxTokens: chat.append(ChatItem(kind: .notice("Respuesta cortada por el límite de tokens.")))
-            case .other(let m): chat.append(ChatItem(kind: .notice("Fin: \(m)")))
-            default: break
+    private func apply(_ event: AssistantSession.Event, to key: URL) {
+        mutate(key) { state in
+            switch event {
+            case .text(let t):
+                state.chat.append(ChatItem(kind: .assistant(t)))
+            case .toolCall:
+                break
+            case .toolResult(let name, let summary, let images, let isError):
+                state.chat.append(ChatItem(kind: .tool(name: name, summary: summary, images: images.compactMap { NSImage(data: $0) }, isError: isError)))
+            case .usage(let u, let c):
+                state.usage = u
+                state.cost = c
+            case .stopped(let reason):
+                switch reason {
+                case .refusal(let why): state.chat.append(ChatItem(kind: .notice("El proveedor rechazó la petición: \(why ?? "sin explicación")."))) 
+                case .maxTokens: state.chat.append(ChatItem(kind: .notice("Respuesta cortada por el límite de tokens.")))
+                case .other(let m): state.chat.append(ChatItem(kind: .notice("Fin: \(m)")))
+                default: break
+                }
+            case .finished(let report):
+                if let report { state.assistantReport = report }
             }
-        case .finished(let report):
-            if let report { assistantReport = report }
         }
     }
 
     // MARK: Propuestas de cotas
 
     public func confirm(_ proposal: DimensionMatchProposal, folder: SessionFolder) async {
+        let key = folder.root
         // Solo con el diagnóstico de ESTA sesión y de su malla actual: los puntos se guardan en sus coordenadas.
-        guard let context = diagnostics, diagnosticsFolder == folder.root, context.folder == folder,
-              diagnosticsStamp == Self.meshStamp(folder) else {
+        guard let context = states[key]?.diagnostics, context.folder == folder, diagnosticsAreCurrent(for: folder) else {
             error = "El diagnóstico ya no corresponde a la malla actual: genera el diagnóstico de nuevo."
             return
         }
         do {
             try DimensionMatcher.apply(proposal, context: context)
-            assistantReport?.dimensionProposals.removeAll { $0 == proposal }
+            mutate(key) { $0.assistantReport?.dimensionProposals.removeAll { $0 == proposal } }
             // La propuesta confirmada no debe reaparecer al volver a abrir la sesión.
-            if let report = assistantReport {
+            if let report = states[key]?.assistantReport {
                 try? ScanJSON.encoder().encode(report).write(to: AssistantSession.reportURL(folder), options: .atomic)
             }
             onSessionChanged?(folder)
-            diagnosticsStep = nil
             await runDiagnostics(folder: folder)
         } catch {
             self.error = error.localizedDescription

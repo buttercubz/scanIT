@@ -276,3 +276,25 @@ Revisado: `ScalePane`, `SheetSection`, `ExportPane` y `exportSTL`.
 verde, «Aislar la pieza» apagado → «STL actualizado con la malla entera» y `auto.json` con `cropped: false`, y el panel
 de exportar con el nombre del escaneo (cancelado, sin guardar nada).
 
+## El asistente borraba sus resultados (petición del usuario)
+
+«Probé la IA, estaba mostrando resultados y de un momento a otro se quitó todo». En la biblioteca: la revisión empezó
+a las 11:39:46 (`diagnostics.json`), `session.json` se reescribió a las 11:45:27 con `preferredScaleSource` = la misma
+fuente que ya mandaba, y nunca se guardó `assistant_report.json`: la revisión se cortó a medias.
+
+- **Causa**: `AssistantModel.invalidate` (llamado por casi cualquier cambio del inspector: escala preferida, calibre,
+  cotas, recorte, orientación, escala por hoja o LiDAR, fin de un proceso) cancelaba la revisión en marcha y vaciaba
+  conversación, hallazgos e informe. Y el selector «Preferir» guardaba aunque se eligiera la fuente que ya mandaba.
+  Cambiar de sesión hacía lo mismo.
+- **Ahora**: el estado del asistente es por sesión (`FolderState`). Un cambio en los datos no borra nada: marca lo que
+  se ve como «de antes» (aviso naranja y «Revisar de nuevo»; en Diagnóstico, «Generar diagnóstico») y la siguiente
+  revisión recalcula. Cambiar de sesión aparca la conversación (una revisión en marcha sigue y guarda su informe) y
+  volver la recupera. La conversación se guarda en `exports/assistant_chat.json` (sin imágenes), así que también
+  sobrevive a cerrar la app. Volver a poner el mismo valor en el inspector ya no cuenta como cambio
+  (`mutateSelected`), y «Preferir» ignora la fuente que ya manda.
+- Nuevo objetivo de tests `ReconStudioUITests` (2 tests: un cambio no borra la conversación; ir a otra sesión y
+  volver la recupera).
+
+**Verificado**: 105 + 42 + 2 tests y las tres compilaciones sin avisos; en la copia de pruebas, con una conversación
+guardada, apagar «Aislar la pieza» la deja a la vista con el aviso «Esta revisión se hizo con los datos de antes».
+

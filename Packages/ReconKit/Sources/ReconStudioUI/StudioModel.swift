@@ -781,6 +781,11 @@ public final class StudioModel {
     @discardableResult
     private func mutateSelected(invalidating: Bool = false, _ body: (inout SessionManifest) -> Void) -> Bool {
         guard let s = selected else { return false }
+        // Volver a poner el mismo valor (un selector que se reafirma al redibujarse) no es un cambio: no se guarda ni
+        // se da por desfasada la revisión del asistente.
+        var probe = s.manifest
+        body(&probe)
+        if probe == s.manifest { return true }
         do {
             try s.folder.updateManifest(body)
             refresh(s.id)
@@ -1236,6 +1241,8 @@ public final class StudioModel {
     }
 
     public func setPreferredScale(_ source: ScaleSource?) {
+        // Elegir la que ya manda no cambia nada (antes se guardaba igualmente y borraba la revisión del asistente).
+        guard let current = selected?.manifest, source != current.effectiveScale.source else { return }
         mutateSelected(invalidating: true) { $0.preferredScaleSource = source }
     }
 

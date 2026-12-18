@@ -28,6 +28,11 @@ struct DiagnosticsTab: View {
                     Text("Reconstruye primero (con salida OBJ y poses) para poder diagnosticar.").foregroundStyle(.secondary)
                 }
                 if let error = assistant.error { Label(error, systemImage: "xmark.octagon").foregroundStyle(.red) }
+                if assistant.report != nil, assistant.diagnosticsIsStale {
+                    Label("Calculado con los datos de antes: la escala, el recorte, las cotas o la malla cambiaron después. «Generar diagnóstico» lo pone al día.",
+                          systemImage: "clock.arrow.circlepath")
+                        .font(.caption).foregroundStyle(.orange)
+                }
                 if let r = assistant.report { content(r) }
             }
             .padding()
@@ -259,6 +264,16 @@ struct AssistantTab: View {
                     }
                     if let error = assistant.error {
                         Label(error, systemImage: "xmark.octagon").foregroundStyle(.red).font(.caption).textSelection(.enabled)
+                    }
+                    if assistant.isStale, !assistant.running {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("Esta revisión se hizo con los datos de antes: la escala, el recorte, las cotas o la malla cambiaron después. Sigue a la vista; «Revisar de nuevo» la pone al día.",
+                                  systemImage: "clock.arrow.circlepath")
+                                .font(.caption).foregroundStyle(.orange)
+                            Button("Revisar de nuevo") { assistant.review(folder: item.folder) }
+                                .controlSize(.small)
+                                .disabled(!assistant.canRun || !item.hasModel || model.selectedIsReconstructing)
+                        }
                     }
 
                     if let report = assistant.assistantReport {
