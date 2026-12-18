@@ -856,6 +856,8 @@ struct CoverageHUD: View {
         }
         .padding(12)
         .glassEffect(in: RoundedRectangle(cornerRadius: 22))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Anillo \(model.ring.displayName): \(model.count(model.ring)) fotos, \(covered.count) de \(CaptureModel.sectorsPerRing) direcciones cubiertas")
     }
 }
 
@@ -925,6 +927,7 @@ struct SettingsView: View {
                             if model.cameraConfig?.bayerRAWAvailable == true { Text("RAW 12 MP").tag(CaptureMode.bayerRaw12) }
                         }
                         .disabled(model.shotCount > 0)
+                        Toggle("Anillo según la inclinación", isOn: $model.ringFollowsTilt)
                         if model.hasLiDAR {
                             Toggle("Profundidad LiDAR", isOn: Binding(get: { model.useLiDAR }, set: { v in
                                 model.useLiDAR = v

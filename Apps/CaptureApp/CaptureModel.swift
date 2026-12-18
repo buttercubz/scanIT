@@ -137,6 +137,14 @@ final class CaptureModel {
     /// Progreso (0…1) de la espera del disparo automático.
     var autoShutterProgress = 0.0
     private var autoShutter = AutoShutter()
+    private var ringFollower = RingFollower()
+    private let selectionHaptic = UISelectionFeedbackGenerator()
+    /// El anillo sigue la inclinación del teléfono (bajo, 45°, superior); volteada y detalle se eligen a mano.
+    var ringFollowsTilt = UserDefaults.standard.object(forKey: "ringFollowsTilt") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(ringFollowsTilt, forKey: "ringFollowsTilt") }
+    }
+    /// Otra app tiene la cámara (o se paró por calor): no se dispara hasta que vuelva.
+    private(set) var cameraInterrupted = false
     private var sharpnessHistory: [Double] = []
     private var blurryInARow = 0
     private var yawReference: Double?
@@ -255,8 +263,12 @@ final class CaptureModel {
             return
         }
         #endif
+        camera.setStatusHandler { [weak self] status in
+            Task { @MainActor in self?.cameraStatusChanged(status) }
+        }
         if captureStyle == .guided { guided.activate() } else { await reconfigureCamera() }
-        motion.start()
+        // El giroscopio solo hace falta en el modo manual: en el guiado la pose la da ARKit.
+        if captureStyle == .manual { motion.start() }
         autoConnect()
         Task { [weak self] in
             while !Task.isCancelled {
@@ -274,11 +286,26 @@ final class CaptureModel {
         case .guided:
             camera.setPreviewHandler(nil)
             camera.stop()
+            motion.stop()
             isLocked = false
             guided.activate()
         case .manual:
             guided.deactivate()
+            motion.start()
             await reconfigureCamera()
+        }
+    }
+
+    private func cameraStatusChanged(_ status: CameraStatus) {
+        switch status {
+        case .interrupted(let text):
+            cameraInterrupted = true
+            say(text, warning: true)
+        case .resumed:
+            cameraInterrupted = false
+            say("Cámara lista de nuevo")
+        case .overheating:
+            say("El iPhone se está calentando: si la cámara se para, déjalo enfriar un momento", warning: true)
         }
     }
 
@@ -324,13 +351,19 @@ final class CaptureModel {
         } else if live != nil {
             live = nil
         }
+        // Anillo según la inclinación (modo manual): lo marcado coincide con lo que se fotografía.
+        if captureStyle == .manual, ringFollowsTilt, let s = snapshot,
+           let next = ringFollower.update(elevation: s.elevationDegrees, time: ProcessInfo.processInfo.systemUptime, current: ring) {
+            ring = next
+            selectionHaptic.selectionChanged()
+        }
         if autoShutterEnabled, let s = snapshot {
             let now = ProcessInfo.processInfo.systemUptime
             let sector = sector(for: s)
             let fire = autoShutter.update(.init(
                 time: now, rotationRate: s.rotationRate, acceleration: s.acceleration, sector: sector,
                 sectorCovered: sector.map { coverage[ring, default: []].contains($0) } ?? true,
-                busy: isCapturing || cameraConfig == nil || folder == nil))
+                busy: isCapturing || cameraConfig == nil || folder == nil || cameraInterrupted))
             let progress = (autoShutter.steadiness(at: now) * 10).rounded() / 10
             if progress != autoShutterProgress { autoShutterProgress = progress }
             if fire { Task { await capture() } }
@@ -395,6 +428,12 @@ final class CaptureModel {
             var params = try await camera.lockOptics()
             params.photoDimensions = captureMode == .heif48 ? (cameraConfig?.highResDimensions ?? params.photoDimensions) : params.photoDimensions
             isLocked = true
+            // Disparo automático: con exposición larga hay que estar más quieto para que la foto no salga movida.
+            if let f35 = params.focalLength35mmEquivalent {
+                let longSide = Double(max(params.photoDimensions.width, params.photoDimensions.height))
+                autoShutter.configuration.limitMotionBlur(exposureSeconds: params.exposureDurationSeconds,
+                                                          focalPixels: Double(f35) / 36 * longSide)
+            }
             if let folder, var manifest {
                 manifest.camera = params
                 try folder.writeManifest(manifest)
@@ -430,6 +469,7 @@ final class CaptureModel {
 
     func capture() async {
         guard !isCapturing, cameraConfig != nil else { return }
+        guard !cameraInterrupted else { say("La cámara está en pausa: vuelve a scanIT o cierra la otra app", warning: true); return }
         isCapturing = true
         defer { isCapturing = false }
         do {
@@ -475,6 +515,9 @@ final class CaptureModel {
                 say("#\(shot.index) guardada: \(softWarning)", warning: true)
             } else {
                 say("#\(shot.index) \(ringAtShutter.displayName)\(shot.depthFile != nil ? " + LiDAR" : "")")
+            }
+            if UIAccessibility.isVoiceOverRunning {
+                AccessibilityNotification.Announcement("Foto \(shot.index), anillo \(ringAtShutter.displayName)").post()
             }
         } catch {
             say(error.localizedDescription, warning: true)

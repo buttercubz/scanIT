@@ -77,6 +77,13 @@ public struct AutoShutter: Sendable {
         public var minimumInterval = 1.0
 
         public init() {}
+
+        /// Giro máximo para que una foto con exposición `exposureSeconds` no se mueva más de `blurPixels` píxeles con la
+        /// focal `focalPixels` de la foto (a 48 MP, 8 px equivalen a 4 px a 12 MP). Entre 0,04 y 0,10 rad/s.
+        public mutating func limitMotionBlur(exposureSeconds: Double, focalPixels: Double, blurPixels: Double = 8) {
+            guard exposureSeconds > 0, focalPixels > 0 else { return }
+            maxRotationRate = min(0.10, max(0.04, blurPixels / (focalPixels * exposureSeconds)))
+        }
     }
 
     public struct Input: Sendable {
@@ -135,4 +142,46 @@ public struct AutoShutter: Sendable {
 
     /// Olvida el último sector disparado (p. ej. si la foto se descartó por movida y hay que repetirla).
     public mutating func allowRetry() { lastFiredSector = nil }
+}
+
+
+/// Anillo según la inclinación del teléfono en el modo manual, con histéresis: el anillo marcado coincide con lo que
+/// de verdad se está fotografiando sin tener que cambiarlo a mano, y no parpadea en el límite entre dos.
+/// Solo mueve entre bajo, 45° y superior; «volteada» y «detalle» los elige el usuario.
+public struct RingFollower: Sendable {
+    /// Límites de inclinación (grados bajo el horizonte, la cámara mirando hacia abajo es negativa).
+    public static let lowMidBoundary = -22.0
+    public static let midHighBoundary = -57.0
+    public var hysteresisDegrees = 5.0
+    /// Tiempo que hay que sostener la nueva inclinación antes de cambiar.
+    public var holdSeconds = 0.8
+
+    private var candidate: CaptureRing?
+    private var candidateSince: TimeInterval?
+
+    public init() {}
+
+    /// Anillo nominal para una inclinación, sin histéresis.
+    public static func ring(forElevation e: Double) -> CaptureRing {
+        e > lowMidBoundary ? .low : e > midHighBoundary ? .mid : .high
+    }
+
+    /// Devuelve el anillo al que cambiar, o `nil` si se queda en `current`.
+    public mutating func update(elevation e: Double, time: TimeInterval, current: CaptureRing) -> CaptureRing? {
+        guard [.low, .mid, .high].contains(current) else { candidate = nil; return nil }
+        // Para salir del anillo actual hay que pasar el límite con margen.
+        let h = hysteresisDegrees
+        let target: CaptureRing
+        switch current {
+        case .low: target = e < Self.lowMidBoundary - h ? Self.ring(forElevation: e + h) : .low
+        case .mid: target = e > Self.lowMidBoundary + h ? .low : e < Self.midHighBoundary - h ? .high : .mid
+        default: target = e > Self.midHighBoundary + h ? Self.ring(forElevation: e - h) : .high
+        }
+        guard target != current else { candidate = nil; candidateSince = nil; return nil }
+        if candidate != target { candidate = target; candidateSince = time }
+        guard let since = candidateSince, time - since >= holdSeconds else { return nil }
+        candidate = nil
+        candidateSince = nil
+        return target
+    }
 }

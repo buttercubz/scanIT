@@ -88,6 +88,13 @@ struct MotionSnapshot: Sendable, Equatable {
 }
 
 /// Origen de las fotos: la cámara real (`CameraController`) o la simulada del simulador de iOS.
+/// Lo que le pasa a la cámara por su cuenta (otra app la usa, el iPhone se calienta).
+enum CameraStatus: Sendable, Equatable {
+    case interrupted(String)
+    case resumed
+    case overheating
+}
+
 protocol CameraSource: AnyObject, Sendable {
     /// Sesión de AVFoundation para la capa de vista previa; `nil` si la vista previa llega como imágenes.
     var captureSession: AVCaptureSession? { get }
@@ -109,9 +116,12 @@ protocol CameraSource: AnyObject, Sendable {
     func simulatedMotion() -> MotionSnapshot?
     /// Anillo elegido en la interfaz (la cámara simulada orbita a esa altura).
     func setRing(_ ring: CaptureRing)
+    /// Avisos de interrupción y de calor.
+    func setStatusHandler(_ handler: (@Sendable (CameraStatus) -> Void)?)
 }
 
 extension CameraSource {
     func simulatedMotion() -> MotionSnapshot? { nil }
     func setRing(_ ring: CaptureRing) {}
+    func setStatusHandler(_ handler: (@Sendable (CameraStatus) -> Void)?) {}
 }

@@ -30,6 +30,9 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
     private var locked: LockedCameraParameters?
     private var processors: [Int64: PhotoProcessor] = [:]
     private var observers: [any NSObjectProtocol] = []
+    private let statusLock = NSLock()
+    private var statusHandler: (@Sendable (CameraStatus) -> Void)?
+    private var pressureObservation: NSKeyValueObservation?
 
     // Vista previa para el enlace en vivo (solo en `videoQueue`, salvo el manejador, protegido por `previewLock`).
     private let previewLock = NSLock()
@@ -64,6 +67,29 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             guard let self, let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError, error.code == .mediaServicesWereReset else { return }
             self.start()
         })
+        // Sin estos avisos, la vista previa se congelaba sin explicación cuando otra app tomaba la cámara.
+        observers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
+            let raw = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?.intValue
+            let text: String
+            switch raw.flatMap(AVCaptureSession.InterruptionReason.init(rawValue:)) {
+            case .videoDeviceInUseByAnotherClient?: text = "Otra app está usando la cámara"
+            case .videoDeviceNotAvailableWithMultipleForegroundApps?: text = "La cámara no está disponible con varias apps en pantalla"
+            case .videoDeviceNotAvailableDueToSystemPressure?: text = "El iPhone está demasiado caliente: la cámara se ha pausado"
+            default: text = "La cámara se ha interrumpido"
+            }
+            self?.report(.interrupted(text))
+        })
+        observers.append(center.addObserver(forName: AVCaptureSession.interruptionEndedNotification, object: session, queue: nil) { [weak self] _ in
+            self?.report(.resumed)
+        })
+    }
+
+    func setStatusHandler(_ handler: (@Sendable (CameraStatus) -> Void)?) {
+        statusLock.withLock { statusHandler = handler }
+    }
+
+    private func report(_ status: CameraStatus) {
+        statusLock.withLock { statusHandler }?(status)
     }
 
     deinit {
@@ -83,6 +109,11 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         }
         self.device = device
         locked = nil
+        // Calor: la cámara baja la calidad o se para; se avisa antes de que pase.
+        pressureObservation = device.observe(\.systemPressureState, options: [.new]) { [weak self] device, _ in
+            let level = device.systemPressureState.level
+            if level == .serious || level == .critical { self?.report(.overheating) }
+        }
 
         let fullRange = device.formats.filter {
             CMFormatDescriptionGetMediaSubType($0.formatDescription) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
@@ -220,7 +251,9 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
                 whiteBalanceGains: .init(red: d.deviceWhiteBalanceGains.redGain, green: d.deviceWhiteBalanceGains.greenGain,
                                          blue: d.deviceWhiteBalanceGains.blueGain),
                 photoDimensions: Self.pixelSize(self.highRes?.dimensions ?? self.photoOutput.maxPhotoDimensions),
-                focalLength35mmEquivalent: nil
+                // Campo de visión horizontal del formato → focal equivalente (36 mm de ancho).
+                focalLength35mmEquivalent: d.activeFormat.videoFieldOfView > 0
+                    ? Float(18 / tan(Double(d.activeFormat.videoFieldOfView) * .pi / 360)) : nil
             )
             try self.apply(params, to: d)
             self.locked = params

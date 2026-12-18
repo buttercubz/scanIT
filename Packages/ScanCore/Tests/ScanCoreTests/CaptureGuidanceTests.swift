@@ -111,4 +111,37 @@ struct CaptureGuidanceTests {
         #expect(depth.filter { $0 > 0 }.count > 100)
     }
     #endif
+
+    @Test func ringFollowsTiltWithHysteresis() {
+        var f = RingFollower()
+        // Cruzar el límite por poco no cambia; con margen y sostenido 0,8 s, sí.
+        #expect(f.update(elevation: -24, time: 0, current: .low) == nil)
+        #expect(f.update(elevation: -24, time: 2, current: .low) == nil)
+        #expect(f.update(elevation: -35, time: 3, current: .low) == nil)
+        #expect(f.update(elevation: -35, time: 3.5, current: .low) == nil)
+        #expect(f.update(elevation: -35, time: 3.9, current: .low) == .mid)
+        // Un vistazo breve hacia abajo no cambia el anillo.
+        #expect(f.update(elevation: -70, time: 4, current: .mid) == nil)
+        #expect(f.update(elevation: -40, time: 4.3, current: .mid) == nil)
+        #expect(f.update(elevation: -40, time: 6, current: .mid) == nil)
+        // Volteada y detalle no se tocan.
+        #expect(f.update(elevation: -80, time: 7, current: .flipped) == nil)
+        #expect(f.update(elevation: -80, time: 9, current: .flipped) == nil)
+        // Saltar de alto a bajo directamente.
+        var g = RingFollower()
+        _ = g.update(elevation: -5, time: 0, current: .high)
+        #expect(g.update(elevation: -5, time: 1, current: .high) == .low)
+        #expect(RingFollower.ring(forElevation: -40) == .mid)
+    }
+
+    @Test func manualAutoShutterFollowsTheExposure() {
+        var c = AutoShutter.Configuration()
+        // 48 MP (focal ~5900 px): a 1/120 s cabe el límite por defecto; a 1/60 s hay que estar más quieto.
+        c.limitMotionBlur(exposureSeconds: 1.0 / 120, focalPixels: 5900)
+        #expect(c.maxRotationRate == 0.10)
+        c.limitMotionBlur(exposureSeconds: 1.0 / 60, focalPixels: 5900)
+        #expect(c.maxRotationRate > 0.07 && c.maxRotationRate < 0.09)
+        c.limitMotionBlur(exposureSeconds: 1.0 / 15, focalPixels: 5900)
+        #expect(c.maxRotationRate == 0.04)
+    }
 }
