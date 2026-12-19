@@ -169,6 +169,9 @@ final class CaptureModel {
     private var ringFollower = RingFollower()
     private let selectionHaptic = UISelectionFeedbackGenerator()
     private let shotHaptic = UIImpactFeedbackGenerator(style: .rigid)
+    /// Toque suave al entrar en una vista sin foto (disparo libre): es el momento de pararse.
+    private let newViewHaptic = UIImpactFeedbackGenerator(style: .soft)
+    private var lastFreeCovered = true
     /// La cámara configurada es la frontal (TrueDepth).
     private(set) var cameraIsFront = false
     /// Direcciones de las fotos de la sesión (rumbo relativo + inclinación) por grupo de anillos, para el disparo libre:
@@ -179,7 +182,9 @@ final class CaptureModel {
     /// Disparo libre: con TrueDepth, la pantalla mira a la pieza y no se ve. En vez de anillos y sectores, AUTO dispara
     /// cada vez que el teléfono se para en una vista a más de 20° de todas las fotos hechas (`FreeViews`); el anillo
     /// sigue la inclinación solo para etiquetar las fotos.
-    var freeCapture: Bool { captureStyle == .manual && cameraIsFront }
+    var freeCapture: Bool { captureStyle == .manual && (cameraIsFront || Self.forceFreeCapture) }
+    /// Solo para pruebas en el simulador (no tiene TrueDepth): `-forceFreeCapture YES`.
+    static let forceFreeCapture = UserDefaults.standard.bool(forKey: "forceFreeCapture")
     /// El anillo sigue la inclinación del teléfono (bajo, 45°, superior); volteada y detalle se eligen a mano.
     var ringFollowsTilt = UserDefaults.standard.object(forKey: "ringFollowsTilt") as? Bool ?? true {
         didSet { UserDefaults.standard.set(ringFollowsTilt, forKey: "ringFollowsTilt") }
@@ -401,6 +406,7 @@ final class CaptureModel {
                                                     useTrueDepth: useTrueDepth && hasTrueDepth)
             cameraConfig = config
             cameraIsFront = useTrueDepth && hasTrueDepth
+            autoShutter.configuration = freeCapture ? .free() : AutoShutter.Configuration()
             // Al cambiar de cámara con AUTO ya activo, la primera foto libre también espera.
             autoShutterArmedAt = ProcessInfo.processInfo.systemUptime
             updatePreviewHandler()
@@ -464,6 +470,10 @@ final class CaptureModel {
             } else {
                 sector = self.sector(for: s)
                 covered = sector.map { coverage[ring, default: []].contains($0) } ?? true
+            }
+            if freeCapture, sector != nil {
+                if lastFreeCovered, !covered, !isCapturing { newViewHaptic.impactOccurred(intensity: 0.6) }
+                lastFreeCovered = covered
             }
             let fire = autoShutter.update(.init(
                 time: now, rotationRate: s.rotationRate, acceleration: s.acceleration, sector: sector,
@@ -547,10 +557,14 @@ final class CaptureModel {
             params.photoDimensions = captureMode == .heif48 ? (cameraConfig?.highResDimensions ?? params.photoDimensions) : params.photoDimensions
             isLocked = true
             // Disparo automático: con exposición larga hay que estar más quieto para que la foto no salga movida.
-            if let f35 = params.focalLength35mmEquivalent {
-                let longSide = Double(max(params.photoDimensions.width, params.photoDimensions.height))
-                autoShutter.configuration.limitMotionBlur(exposureSeconds: params.exposureDurationSeconds,
-                                                          focalPixels: Double(f35) / 36 * longSide)
+            let focalPixels = params.focalLength35mmEquivalent.map {
+                Double($0) / 36 * Double(max(params.photoDimensions.width, params.photoDimensions.height))
+            } ?? 0
+            if freeCapture {
+                autoShutter.configuration = .free(exposureSeconds: params.exposureDurationSeconds, focalPixels: focalPixels)
+            } else {
+                autoShutter.configuration = AutoShutter.Configuration()
+                autoShutter.configuration.limitMotionBlur(exposureSeconds: params.exposureDurationSeconds, focalPixels: focalPixels)
             }
             if let folder, var manifest {
                 manifest.camera = params
@@ -609,6 +623,9 @@ final class CaptureModel {
             let ringAtShutter = ring
 
             let photo = try await camera.capture(mode: captureMode, depthShot: wantsDepth)
+            // Con la pantalla hacia la pieza no se ve el visor: en cuanto la foto está hecha se nota en la mano y ya se
+            // puede ir a la siguiente vista (guardarla tarda algo más).
+            if freeCapture { shotHaptic.impactOccurred() }
             // La sesión pudo cerrarse mientras la cámara procesaba la foto.
             guard manifest?.sessionID == sessionID else { return }
 
@@ -632,8 +649,6 @@ final class CaptureModel {
                 }
             }) else { return }
 
-            // Con la pantalla hacia la pieza no se ve el visor: cada foto guardada se nota en la mano.
-            if freeCapture { shotHaptic.impactOccurred() }
             if wantsDepth, shot.depthFile == nil {
                 say("#\(shot.index) guardada, pero sin profundidad \(activeDepthSource.displayName)", warning: true)
             } else if let softWarning {

@@ -112,6 +112,20 @@ public struct AutoShutter: Sendable {
             guard exposureSeconds > 0, focalPixels > 0 else { return }
             maxRotationRate = min(0.10, max(0.04, blurPixels / (focalPixels * exposureSeconds)))
         }
+
+        /// Disparo libre (TrueDepth): el teléfono se sostiene al revés y sin ver la pantalla, y con el límite normal
+        /// (≈ 4°/s durante 0,35 s a 1/24 s) tardaba de 13 a 60 s por foto. Aquí manda solo la nitidez: el giro que deja
+        /// la foto con menos de `blurPixels` de trepidación, hasta 0,25 rad/s, con un pulso más breve y algo más de
+        /// aceleración. Sin exposición conocida (antes de la primera foto), 0,15 rad/s.
+        public static func free(exposureSeconds: Double = 0, focalPixels: Double = 0, blurPixels: Double = 8) -> Configuration {
+            var c = Configuration()
+            c.maxAcceleration = 0.10
+            c.steadySeconds = 0.2
+            c.minimumInterval = 0.8
+            c.maxRotationRate = exposureSeconds > 0 && focalPixels > 0
+                ? min(0.25, max(0.04, blurPixels / (focalPixels * exposureSeconds))) : 0.15
+            return c
+        }
     }
 
     public struct Input: Sendable {

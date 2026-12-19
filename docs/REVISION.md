@@ -892,3 +892,10 @@ Cambios:
   1709 rayos de profundidad. Pero las escalas no cuadran con el Ø 53 mm de internet: hoja Ø 56,5 (+6,5 %), TrueDepth
   Ø 50,3 (−5,1 %), ARKit ≈ 53,9. Pendiente: medir con regla la hoja impresa (A–B, C–D figuran como 140,00 exactos) y el
   bote, para saber qué fuente se desvía.
+- **Disparo libre más rápido** (prueba real: una foto cada 13–60 s girando 20–35° entre ellas). La causa era la quietud:
+  a 1/24 s el límite normal pedía < 0,07 rad/s durante 0,35 s, difícil con el teléfono al revés. Ahora la frontal se
+  bloquea a 1/100 s como mucho (sube el ISO para la misma luz; la profundidad infrarroja no cambia) y el modo libre
+  usa `AutoShutter.Configuration.free`: el giro que deja ≤ 8 px de trepidación (hasta 0,25 rad/s), pulso de 0,2 s,
+  0,10 g y 0,8 s entre fotos. Toque suave al entrar en una vista sin foto (momento de pararse) y vibración en cuanto la
+  foto está hecha, antes de guardarla. `-forceFreeCapture YES` fuerza el modo libre en el simulador (sin TrueDepth):
+  dispara al ritmo de su órbita. Sin medir aún en el iPhone.

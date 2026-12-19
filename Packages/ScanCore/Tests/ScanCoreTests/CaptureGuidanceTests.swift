@@ -70,6 +70,20 @@ struct CaptureGuidanceTests {
         #expect((40...90).contains(views.count), "\(views.count) vistas")
     }
 
+    @Test func freeShutterOnlyAsksForASharpPhoto() {
+        // El caso real: frontal a 1/24 s, focal de 2688 px. El límite normal pedía ~0,07 rad/s durante 0,35 s.
+        var normal = AutoShutter.Configuration()
+        normal.limitMotionBlur(exposureSeconds: 0.0415, focalPixels: 2688)
+        let slow = AutoShutter.Configuration.free(exposureSeconds: 0.0415, focalPixels: 2688)
+        #expect(abs(slow.maxRotationRate - normal.maxRotationRate) < 1e-9) // a 1/24 s la nitidez no deja más
+        // A 1/100 s (la frontal se bloquea con exposición corta) admite más del triple de giro y un pulso más breve.
+        let fast = AutoShutter.Configuration.free(exposureSeconds: 0.01, focalPixels: 2688)
+        #expect(fast.maxRotationRate > 3 * normal.maxRotationRate && fast.maxRotationRate <= 0.25)
+        #expect(fast.steadySeconds < normal.steadySeconds && fast.maxAcceleration > normal.maxAcceleration)
+        #expect(fast.maxRotationRate * 0.01 * 2688 <= 8.0001) // trepidación ≤ 8 px
+        #expect(AutoShutter.Configuration.free().maxRotationRate == 0.15)
+    }
+
     @Test func headingDoesNotDependOnMatrixConvention() throws {
         let a = Self.attitude(heading: 130, elevation: -35)
         // La misma actitud entregada como dispositivo → referencia (matriz traspuesta).

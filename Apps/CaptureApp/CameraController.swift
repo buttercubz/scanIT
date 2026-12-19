@@ -300,11 +300,23 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
                 focalLength35mmEquivalent: d.activeFormat.videoFieldOfView > 0
                     ? Float(18 / tan(Double(d.activeFormat.videoFieldOfView) * .pi / 360) * Double(d.videoZoomFactor)) : nil
             )
-            try self.apply(params, to: d)
-            self.locked = params
-            return params
+            var locked = params
+            // Cámara frontal (TrueDepth): se sostiene al revés y tiembla más. Exposición de 1/100 s como mucho, subiendo
+            // el ISO para que la foto quede igual de clara: nítida aunque la mano no esté del todo quieta. La
+            // profundidad infrarroja no depende de esto.
+            if self.isFront, locked.exposureDurationSeconds > Self.frontMaxExposure, locked.iso > 0 {
+                let light = locked.exposureDurationSeconds * Double(locked.iso)
+                let iso = min(Double(d.activeFormat.maxISO), light / Self.frontMaxExposure)
+                locked.iso = Float(iso)
+                locked.exposureDurationSeconds = light / iso
+            }
+            try self.apply(locked, to: d)
+            self.locked = locked
+            return locked
         }
     }
+
+    static let frontMaxExposure = 0.01
 
     func unlockOptics() {
         queue.async {
