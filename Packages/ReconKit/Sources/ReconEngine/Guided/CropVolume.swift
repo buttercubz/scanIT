@@ -245,8 +245,6 @@ public enum MeshCrop {
                 Report(trianglesBefore: before, trianglesAfter: triangles.count, componentsRemoved: removed, capTriangles: capTriangles))
     }
 
-    /// Recorte aproximado del OBJ texturizado (por triángulos enteros, sin cortar): para las imágenes con textura y
-    /// el visor. La geometría que se exporta sale de `apply`.
     /// Triángulo de un resto: dos o tres de sus vértices caen fuera de la silueta (los vértices que crea el corte no
     /// están en `carved` y cuentan como dentro).
     static func isCarved(_ t: SIMD3<UInt32>, _ carved: [Bool]) -> Bool {
@@ -254,6 +252,8 @@ public enum MeshCrop {
         return c(t.x) + c(t.y) + c(t.z) >= 2
     }
 
+    /// Recorte aproximado del OBJ texturizado (por triángulos enteros, sin cortar): para las imágenes con textura y
+    /// el visor. La geometría que se exporta sale de `apply`.
     public static func applyTextured(_ volume: CropVolume, to obj: OBJModel, minComponentFraction: Double = 0.03,
                                      carved: [Bool]? = nil) -> OBJModel {
         let p = obj.mesh.positions.map { SIMD3<Double>($0) }
@@ -272,9 +272,20 @@ public enum MeshCrop {
             triangles.append(i)
             original.append(t)
         }
+        let candidates = triangles
+        // Las mismas solapas y restos de hoja o mesa junto al pie que se le quitan a la malla que se imprime (aquí sin
+        // mover vértices: la textura no se deforma).
+        for plane in volume.planes where plane.capsBase && plane.baseDrop != nil {
+            if let k = plane.millimetersPerUnit {
+                var scratch = p
+                triangles = removeSkirt(triangles, positions: &scratch, plane: plane, millimetersPerUnit: k, carved: carved)
+            }
+        }
+        // Cada triángulo que queda vuelve a su posición en el OBJ (la limpieza de solapas filtra la lista).
+        func key(_ k: SIMD3<UInt32>) -> UInt64 { UInt64(k.x) << 42 | UInt64(k.y) << 21 | UInt64(k.z) }
         let (kept, _) = dropSmallComponents(triangles, positions: p, minFraction: minComponentFraction)
-        let keptSet = Set(kept.map { UInt64($0.x) << 42 | UInt64($0.y) << 21 | UInt64($0.z) })
-        for (k, t) in zip(triangles, original) where keptSet.contains(UInt64(k.x) << 42 | UInt64(k.y) << 21 | UInt64(k.z)) {
+        let keptSet = Set(kept.map(key))
+        for (k, t) in zip(candidates, original) where keptSet.contains(key(k)) {
             keep[t] = true
         }
         var out = obj

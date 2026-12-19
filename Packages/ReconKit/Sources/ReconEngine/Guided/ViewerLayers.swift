@@ -110,6 +110,24 @@ public enum ViewerLayers {
         return mesh
     }
 
+    /// El modelo con textura recortado como la pieza (sin mesa ni restos) y con la misma corrección de abolladuras que la
+    /// malla que se imprime, para verla con sus colores reales. La tapa de la base y los huecos que cierra la reparación
+    /// no tienen textura, así que no están; la forma para imprimir es `printedMesh`. `nil` sin recorte activo.
+    public static func printedTexturedOBJ(folder: SessionFolder) -> OBJModel? {
+        guard let manifest = try? folder.readManifest(),
+              let loaded = try? PartGeometry.load(folder: folder, includeTexturing: true), loaded.cropReport != nil,
+              var obj = loaded.textured else { return nil }
+        let prep = manifest.printPrep ?? PrintPrep()
+        guard prep.revolution != .off else { return obj }
+        // Mismo sistema (mm, Z arriba) y mismo ajuste que en `PrintPart.prepare`, sobre la malla recortada.
+        let frame = PartFrame.make(manifest: manifest, mesh: loaded.mesh, tableUp: loaded.tableUp)
+        let force = prep.revolution == .on
+        guard let fit = RevolutionFit.detect(frame.transform(loaded.mesh)), RevolutionFit.qualifies(fit, force: force) else { return obj }
+        let fixed = RevolutionFit.apply(frame.transform(obj.mesh), fit: fit, force: force).mesh
+        obj.mesh.positions = fixed.positions.map { SIMD3<Float>(frame.inverse(SIMD3<Double>($0))) }
+        return obj
+    }
+
     /// Cámaras que ven cada triángulo del OBJ (mismo orden), para la capa de cobertura.
     public static func coverage(folder: SessionFolder) throws -> [UInt8] {
         let manifest = try folder.readManifest()

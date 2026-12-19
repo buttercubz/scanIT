@@ -599,3 +599,18 @@ Herramientas nuevas (`AssistantEdits.swift`), con permiso «Permitir que repare 
   pieza es una llamada de pago. Sin IA, el proceso es el determinista de siempre.
 - Test con proveedor simulado (encargo de mejora en el primer mensaje, cambio aplicado y guardado). Sin probar con un
   modelo real.
+
+## Textura igual de corregida que la pieza aislada (petición del usuario)
+
+«La pieza aislada es mucho más lisa que la vista con textura»: son dos mallas. La aislada es la que se imprime
+(preparada: reparada, abolladuras corregidas…) y no tiene textura (no le hace falta a la impresora); la de textura era la
+reconstrucción tal cual.
+- Con «Pieza aislada» + «Textura», el visor enseña ahora el OBJ con textura recortado como la pieza y con la MISMA
+  corrección de revolución (`RevolutionFit.apply(_:fit:)` con el ajuste de la malla recortada,
+  `ViewerLayers.printedTexturedOBJ`). Con «Forma», la malla que se imprime. Apagada, la reconstrucción tal como salió de
+  las fotos (para juzgar la captura).
+- El recorte con textura (`MeshCrop.applyTextured`) quita también las solapas y los restos de hoja o mesa del pie, como
+  la malla que se imprime (sin mover vértices: la textura no se deforma). Arreglado de paso el emparejamiento de
+  triángulos tras filtrar.
+- Comprobado en copias de las dos capturas del aerosol: la lata sale recta, con su etiqueta, sin abolladuras y casi sin
+  flecos en el pie.

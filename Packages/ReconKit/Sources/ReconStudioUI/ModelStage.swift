@@ -53,6 +53,8 @@ struct ModelStage: View {
     @ViewState private var coverage: ModelEntityBox?
     @ViewState private var coverageBusy = false
     @ViewState private var isolatedEntity: ModelEntityBox?
+    /// La misma pieza con la textura de las fotos y la corrección de abolladuras aplicada.
+    @ViewState private var isolatedTextured: ModelEntityBox?
     /// Centro y radio de la pieza aislada: con esa capa, la cámara encuadra la pieza y no la malla entera (mesa incluida).
     @ViewState private var isolatedFrame: SIMD4<Float>?
     /// Para elegir puntos sobre la pieza aislada (la que se ve), no sobre la malla entera.
@@ -95,6 +97,9 @@ struct ModelStage: View {
     var showingIsolated: Bool { isolated && isolatedEntity != nil && surface != .coverage }
 
     var shownEntity: ModelEntity? {
+        // Pieza aislada con textura: sus colores reales sobre la geometría corregida (sin la tapa de la base, que no tiene
+        // textura); con «Forma», la malla que se imprime.
+        if isolated, surface == .texture, let isolatedTextured { return isolatedTextured.entity }
         if isolated, let isolatedEntity, surface != .coverage { return isolatedEntity.entity }
         switch surface {
         case .texture: return textured?.entity
@@ -172,7 +177,7 @@ struct ModelStage: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     layerToggle("Pieza aislada", "scissors", $isolated, enabled: layers?.crop?.enabled == true,
-                                help: "La pieza tal como se imprime: sin mesa ni restos, con la base cerrada, reparada y con lo de «Precisión de la pieza» (abolladuras de revolución, caras enderezadas, cotas) y los cambios del asistente")
+                                help: "La pieza tal como se imprime: sin mesa ni restos, con la base cerrada, reparada y con lo de «Precisión de la pieza» (abolladuras de revolución, caras enderezadas, cotas) y los cambios del asistente. Con «Textura», con sus colores reales y la misma corrección. Apagada: la reconstrucción tal como salió de las fotos")
                     layerToggle("Cámaras", "camera.viewfinder", $showCameras, enabled: layers.map { !$0.cameras.isEmpty } == true,
                                 help: "Dónde estaba cada foto según la reconstrucción")
                     layerToggle("Trayectoria ARKit", "point.3.connected.trianglepath.dotted", $showARKit,
@@ -215,7 +220,7 @@ struct ModelStage: View {
 
     private func loadMesh() async {
         // La malla anterior, y los puntos marcados sobre ella, no valen para la nueva.
-        loaded = nil; render = nil; textured = nil; shaded = nil; coverage = nil; isolatedEntity = nil; isolatedRays = nil; loadError = nil
+        loaded = nil; render = nil; textured = nil; shaded = nil; coverage = nil; isolatedEntity = nil; isolatedTextured = nil; isolatedRays = nil; loadError = nil
         model.pickedPoints = []
         guard item.hasModel, let url = ReconOutputs.objURL(for: item.folder) else { return }
         // Volver a la pestaña Modelo (o a un escaneo recién visto) no vuelve a leer ni a construir la malla.
@@ -245,6 +250,7 @@ struct ModelStage: View {
         if let hit = model.viewerCache.layers(key) {
             layers = hit.data
             isolatedEntity = hit.isolated.map { ModelEntityBox(entity: $0.clone(recursive: true)) }
+            isolatedTextured = hit.isolatedTextured.map { ModelEntityBox(entity: $0.clone(recursive: true)) }
             isolatedFrame = hit.isolatedFrame
             isolatedRays = hit.isolatedRays
             guides = hit.guides
@@ -254,14 +260,16 @@ struct ModelStage: View {
         if Task.isCancelled { return }
         layers = data
         isolatedEntity = nil
+        isolatedTextured = nil
         isolatedFrame = nil
         isolatedRays = nil
         guides = nil
         var isolatedSource: ModelEntity?
+        var texturedSource: ModelEntity?
         defer {
             if !Task.isCancelled {
-                model.viewerCache.store(key, layers: .init(data: data, isolated: isolatedSource, isolatedFrame: isolatedFrame,
-                                                           isolatedRays: isolatedRays, guides: guides))
+                model.viewerCache.store(key, layers: .init(data: data, isolated: isolatedSource, isolatedTextured: texturedSource,
+                                                           isolatedFrame: isolatedFrame, isolatedRays: isolatedRays, guides: guides))
             }
         }
         if data.crop?.enabled == true,
@@ -274,6 +282,15 @@ struct ModelStage: View {
             isolatedRays = rays
             isolatedSource = entity
             isolatedEntity = ModelEntityBox(entity: entity.clone(recursive: true))
+            if let obj = await Task.detached(priority: .userInitiated, operation: { ViewerLayers.printedTexturedOBJ(folder: folder) }).value,
+               !Task.isCancelled {
+                let b = obj.mesh.bounds
+                let model = LoadedModel(obj: obj, rays: rays, center: (b.min + b.max) / 2, radius: max(1e-4, simd_length(b.max - b.min) / 2))
+                if let built = try? await MeshEntityBuilder.entities(for: model), !Task.isCancelled {
+                    texturedSource = built.textured
+                    isolatedTextured = ModelEntityBox(entity: built.textured.clone(recursive: true))
+                }
+            }
         }
         guides = await Task.detached(priority: .utility) { ViewerLayers.bedGuides(folder: folder) }.value
     }
@@ -348,6 +365,7 @@ final class ViewerCache {
     struct Layers {
         let data: ViewerLayerData
         let isolated: ModelEntity?
+        let isolatedTextured: ModelEntity?
         let isolatedFrame: SIMD4<Float>?
         let isolatedRays: RayMesh?
         let guides: BedGuides?

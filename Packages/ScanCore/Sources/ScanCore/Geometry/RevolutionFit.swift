@@ -80,8 +80,18 @@ public enum RevolutionFit {
 
     /// Corrige las abolladuras. `force`: aunque la pieza entera no lo parezca, corrige las rodajas que sí son circulares.
     public static func apply(_ mesh: TriangleMesh, force: Bool = false, options: Options = Options()) -> (mesh: TriangleMesh, report: Report?) {
-        guard let fit = detect(mesh, options: options),
-              fit.circularFraction >= (force ? 0.15 : options.autoMinimumCircularFraction) else { return (mesh, nil) }
+        guard let fit = detect(mesh, options: options), qualifies(fit, force: force, options: options) else { return (mesh, nil) }
+        return apply(mesh, fit: fit, force: force, options: options)
+    }
+
+    /// El ajuste vale para corregir (en automático, la mayor parte de la altura circular).
+    public static func qualifies(_ fit: Fit, force: Bool = false, options: Options = Options()) -> Bool {
+        fit.circularFraction >= (force ? 0.15 : options.autoMinimumCircularFraction)
+    }
+
+    /// Corrige `mesh` con un ajuste ya hecho (en el mismo sistema): así el modelo con textura recibe exactamente la misma
+    /// corrección que la malla que se imprime.
+    public static func apply(_ mesh: TriangleMesh, fit: Fit, force: Bool = false, options: Options = Options()) -> (mesh: TriangleMesh, report: Report?) {
         let n = fit.radius.count
         // Perfil suavizado (mediana de 5 rodajas) y peso que pasa de 1 a 0 en dos rodajas en el borde de las zonas circulares
         // (sin escalón entre lo corregido y lo que no).
