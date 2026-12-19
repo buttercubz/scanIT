@@ -44,6 +44,14 @@ extension CalibrationSheetInfo {
     }
 }
 
+extension SheetPlacement {
+    /// Cuánto giró la hoja (y la pieza que va encima) entre dos colocaciones, como cambio de rumbo de `CaptureDome`
+    /// (grados, en (−180, 180]; + = como el rumbo, antihorario visto desde arriba).
+    public func turnDegrees(since earlier: SheetPlacement) -> Double {
+        CaptureDome.signedAzimuthDelta(from: 0, to: -(rotation - earlier.rotation) * 180 / .pi)
+    }
+}
+
 extension CalibrationSheet {
     /// Punto de la hoja (mm, origen en el centro, Y hacia arriba) en coordenadas normalizadas de la imagen de la hoja
     /// (origen arriba a la izquierda), para dibujar encima A, B, C y D.

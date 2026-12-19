@@ -240,10 +240,39 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
 
     // MARK: Óptica
 
-    func lockOptics() async -> LockedCameraParameters? {
+    var minimumFocusDistance: Double? {
+        guard let mm = captureDevice?.minimumFocusDistance, mm > 0 else { return nil }
+        return Double(mm) / 1000
+    }
+
+    /// Un punto del mundo en la imagen del sensor (0…1), como lo piden los puntos de interés de la cámara.
+    private func sensorPoint(_ point: SIMD3<Double>) -> CGPoint? {
+        guard let frame = session.currentFrame else { return nil }
+        let camera = frame.camera
+        let world = SIMD3<Float>(point)
+        guard (camera.viewMatrix(for: .landscapeRight) * SIMD4(world, 1)).z < 0 else { return nil }
+        let size = camera.imageResolution
+        let p = camera.projectPoint(world, orientation: .landscapeRight, viewportSize: size)
+        let poi = CGPoint(x: p.x / size.width, y: p.y / size.height)
+        return (0...1).contains(poi.x) && (0...1).contains(poi.y) ? poi : nil
+    }
+
+    func lockOptics(meteringAt point: SIMD3<Double>?) async -> LockedCameraParameters? {
         guard let configuration, let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else { return nil }
         configuration.isAutoFocusEnabled = false
         session.run(configuration)
+        // Primera vez: exposición medida sobre la pieza (como al tocarla en la app Cámara) y esperar a que se asiente.
+        if device.exposureMode != .locked, let point, let poi = sensorPoint(point), device.isExposurePointOfInterestSupported,
+           device.isExposureModeSupported(.continuousAutoExposure), (try? device.lockForConfiguration()) != nil {
+            device.exposurePointOfInterest = poi
+            device.exposureMode = .continuousAutoExposure
+            device.unlockForConfiguration()
+            let start = Date()
+            try? await Task.sleep(for: .milliseconds(120))
+            while device.isAdjustingExposure, Date().timeIntervalSince(start) < 1.2 {
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+        }
         do {
             try device.lockForConfiguration()
             defer { device.unlockForConfiguration() }
@@ -266,14 +295,7 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
     /// Punto de interés del enfoque en el centro de la pieza proyectado en la imagen del sensor y un enfoque automático
     /// (ARKit tiene su autoenfoque apagado desde `lockOptics`: lo controlamos nosotros).
     func focus(on point: SIMD3<Double>, wait: Bool) async {
-        guard let frame = session.currentFrame, let device = captureDevice else { return }
-        let camera = frame.camera
-        let world = SIMD3<Float>(point)
-        guard (camera.viewMatrix(for: .landscapeRight) * SIMD4(world, 1)).z < 0 else { return }
-        let size = camera.imageResolution
-        let p = camera.projectPoint(world, orientation: .landscapeRight, viewportSize: size)
-        let poi = CGPoint(x: p.x / size.width, y: p.y / size.height)
-        guard (0...1).contains(poi.x), (0...1).contains(poi.y), (try? device.lockForConfiguration()) != nil else { return }
+        guard let device = captureDevice, let poi = sensorPoint(point), (try? device.lockForConfiguration()) != nil else { return }
         if device.isFocusPointOfInterestSupported { device.focusPointOfInterest = poi }
         if device.isFocusModeSupported(.autoFocus) { device.focusMode = .autoFocus }
         device.unlockForConfiguration()

@@ -255,6 +255,7 @@ struct GuidedScreen: View {
                 }
                 Spacer()
                 if g.phase == .aiming, let note = model.processingNote { ProcessingBanner(text: note, done: model.processingDone) }
+                if g.canChooseReach { ReachPicker(controller: g) }
                 HStack(alignment: .bottom) {
                     if g.layers.radar, g.shutter != nil, g.phase != .finished { DomeRadar(controller: g) }
                     Spacer()
@@ -337,12 +338,28 @@ struct GuidedScreen: View {
                         .disabled(model.shotCount == 0)
                 }
             }
+        case .passComplete where g.canTurnPart:
+            CompletionCard(
+                title: "Giro \(g.turn + 1) de \(g.turnsTotal) listo",
+                detail: "\(model.shotCount) fotos; faltan \(g.remainingInPart) puntos de la vuelta. Sin moverte de sitio, gira la pieza "
+                    + (g.reach == .half ? "media vuelta" : "un tercio de vuelta") + " hacia tu derecha (si está sobre la hoja, gira la hoja con ella).",
+                symbol: "arrow.trianglehead.clockwise.rotate.90",
+                lead: {
+                    Button { g.turnPart() } label: {
+                        Label("Ya la he girado", systemImage: "arrow.trianglehead.clockwise.rotate.90").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.glassProminent)
+                }
+            ) {
+                Button { g.finish() } label: { Label("Terminar así", systemImage: "checkmark").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glass)
+            }
         case .passComplete:
             CompletionCard(
                 title: g.flipped ? "Base completa" : g.canRotateForSkipped ? "Lado accesible completo" : "Cúpula completa",
                 detail: g.flipped ? "\(model.shotCount) fotos en total."
                     : g.canRotateForSkipped
-                    ? "\(model.shotCount) fotos; saltaste \(g.skipped.count) puntos. Gira la pieza media vuelta sobre la hoja (la hoja quieta) y fotografíalos desde aquí."
+                    ? "\(model.shotCount) fotos; saltaste \(g.skipped.count) puntos. Gira la pieza media vuelta sin moverla de sitio (si está sobre la hoja, gira la hoja con ella) y fotografíalos desde aquí."
                     : "\(model.shotCount) fotos. Si la base importa, voltea la pieza y haz una pasada más.",
                 symbol: "checkmark.seal.fill",
                 lead: {
@@ -379,6 +396,36 @@ struct GuidedScreen: View {
         }
         if model.pendingUploads > 0 { return "Subiendo al Mac: faltan \(model.pendingUploads) archivos…" }
         return model.macFeedback?.status ?? "Todo en el Mac ✓. El Mac reconstruye la pieza y te deja el STL listo."
+    }
+}
+
+/// Antes de empezar: si se puede rodear la pieza o hay que girarla en el sitio (escritorio contra la pared, mesa en una
+/// esquina…).
+struct ReachPicker: View {
+    @Bindable var controller: GuidedController
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Picker("¿Puedes rodear la pieza?", selection: $controller.reach) {
+                ForEach(CaptureDome.Reach.allCases, id: \.self) { Text($0.displayName).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            Text(caption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(10)
+        .glassEffect(in: .rect(cornerRadius: 18))
+        .accessibilityElement(children: .contain)
+    }
+
+    private var caption: String {
+        switch controller.reach {
+        case .full: "Rodearás la pieza entera"
+        case .half: "Fotografías media vuelta, giras la pieza en el sitio y otra media"
+        case .front: "Solo desde delante: tres giros de la pieza de 120°"
+        }
     }
 }
 

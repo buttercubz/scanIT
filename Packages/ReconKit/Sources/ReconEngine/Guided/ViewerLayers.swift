@@ -78,7 +78,13 @@ public enum ViewerLayers {
                 }.sorted()
                 let radius = distances.isEmpty ? 0.3 : distances[distances.count / 2]
                 let captured = Set(pass.capturedTargets)
-                for t in CaptureDome.standard(flipped: pass.flipped).targets {
+                // Pasada con la pieza girada: solo sus puntos, en el rumbo que tenían en su mundo (el de la pieza más el
+                // giro); su alineación ya lleva la pieza a su sitio en el modelo.
+                let full = CaptureDome.standard(flipped: pass.flipped)
+                let targets = pass.rotationDegrees.map { degrees in
+                    full.rotated(keeping: pass.targetIDs ?? full.targets.map(\.id), byDegrees: degrees).targets
+                } ?? full.targets
+                for t in targets {
                     let az = t.azimuthDegrees * .pi / 180, el = t.elevationDegrees * .pi / 180
                     let dir = SIMD3(cos(el) * sin(az), sin(el), cos(el) * cos(az))
                     data.dome.append(.init(position: SIMD3<Float>(a.toModel(center + dir * radius)), captured: captured.contains(t.id),

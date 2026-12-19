@@ -83,7 +83,9 @@ public enum Guide {
                     "El mapa de abajo a la izquierda es la cúpula vista desde arriba: tú eres el punto azul; verde lo hecho.",
                     "Si la cúpula sale muy grande o muy pequeña, **pellízcala** sobre la cámara (o usa − / + junto a «Cúpula») hasta que rodee la pieza con un poco de margen: ese tamaño es también el que usa el Mac para aislar la pieza.",
                     "El foco sigue a la pieza: se ajusta al acercarte o alejarte y justo antes de cada foto (la exposición y el color quedan fijos para que todas las fotos casen).",
-                    "¿No puedes rodearla entera (contra la pared, sin sitio)? **No llego** › «No puedo rodear este lado» deja de pedir ese lado. Al terminar, **Girar la pieza y completar**: gira la pieza media vuelta sobre la hoja (la hoja quieta) y fotografía lo que faltó desde el mismo sitio.",
+                    "¿En un escritorio o una mesa contra la pared? Antes de **Empezar** elige **Media vuelta** o **Solo de frente**: fotografías solo lo que tienes delante y, al acabar cada giro, giras la pieza en el sitio hacia tu derecha (media vuelta o un tercio) y tocas **Ya la he girado**. Si está sobre la hoja de calibración, gira la hoja con ella: así la app mide cuánto giraste y la hoja sigue valiendo para la escala.",
+                    "La app te dice a qué distancia fotografiar según el tamaño de la pieza (que llene buena parte de la foto) y nunca más cerca de lo que enfoca el iPhone; mide la luz sobre la pieza, no sobre la mesa, y enfoca en ella antes de cada foto.",
+                    "Si a mitad de vuelta no llegas a un lado, **No llego** › «No puedo rodear este lado» deja de pedirlo; al terminar, **Girar la pieza y completar** lo fotografía girando la pieza media vuelta desde el mismo sitio.",
                     "**Capas** (arriba) muestra u oculta el contorno, la cúpula y el mapa. ❚❚ pausa el escaneo.",
                 ]),
             GuideStep(

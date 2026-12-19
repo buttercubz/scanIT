@@ -19,7 +19,7 @@ final class SimulatedGuidedSource: GuidedSource {
     var onPreview: ((CGImage) -> Void)?
     var onFrame: ((GuidedFrame) -> Void)?
     var onInterruption: (() -> Void)?
-    private(set) var photoSize: PixelSize?
+    private(set) var photoSize: PixelSize? = SimulatedGuidedSource.photo
     var photoFocalPixels: Double? { scene?.intrinsics(width: Self.photo.width, height: Self.photo.height).fx }
 
     /// El usuario virtual sigue las indicaciones; si no, se mueve arrastrando (`drag`).
@@ -208,7 +208,7 @@ final class SimulatedGuidedSource: GuidedSource {
         return ObjectLocator.estimate(points: points, tableHeight: toWorld(.zero).y)
     }
 
-    func lockOptics() async -> LockedCameraParameters? {
+    func lockOptics(meteringAt point: SIMD3<Double>?) async -> LockedCameraParameters? {
         LockedCameraParameters(deviceModel: "Simulator", deviceType: "Simulada", lensPosition: 0.6, exposureDurationSeconds: 1.0 / 120,
                                iso: 80, whiteBalanceGains: .init(red: 2, green: 1, blue: 1.8), photoDimensions: Self.photo)
     }

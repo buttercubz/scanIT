@@ -73,18 +73,68 @@ public struct CaptureDome: Sendable, Equatable {
         return CaptureDome(flipped: flipped, targets: targets)
     }
 
-    public func target(_ id: Int) -> DomeTarget? { targets.indices.contains(id) ? targets[id] : nil }
+    /// Por id (no por posición: en una cúpula girada o parcial los ids son los de la cúpula entera).
+    public func target(_ id: Int) -> DomeTarget? { targets.first { $0.id == id } }
 
     /// Una cúpula con solo algunos puntos, girados en rumbo: lo que falta de una pasada después de girar la pieza
-    /// (media vuelta = 180°) para fotografiarlo desde el mismo lado. Los ids se renumeran desde 0.
+    /// (media vuelta = 180°) para fotografiarlo desde el mismo sitio. Los ids siguen siendo los de la cúpula entera
+    /// (antes se renumeraban y los visores pintaban cada foto en otro punto).
     public func rotated(keeping ids: [Int], byDegrees degrees: Double) -> CaptureDome {
         let kept = ids.compactMap(target).sorted { ($0.elevationDegrees, $0.azimuthDegrees) < ($1.elevationDegrees, $1.azimuthDegrees) }
-        let moved = kept.enumerated().map { i, t in
-            var a = (t.azimuthDegrees + degrees).truncatingRemainder(dividingBy: 360)
-            if a < 0 { a += 360 }
-            return DomeTarget(id: i, band: t.band, azimuthDegrees: a, elevationDegrees: t.elevationDegrees)
+        return CaptureDome(flipped: flipped, targets: kept.map { t in
+            DomeTarget(id: t.id, band: t.band, azimuthDegrees: Self.wrap(t.azimuthDegrees + degrees), elevationDegrees: t.elevationDegrees)
+        })
+    }
+
+    static func wrap(_ a: Double) -> Double {
+        let r = a.truncatingRemainder(dividingBy: 360)
+        return r < 0 ? r + 360 : r
+    }
+
+    // MARK: Captura sin rodear la pieza (girándola en el sitio)
+
+    /// Hasta dónde se puede rodear la pieza donde está (un escritorio contra la pared, una mesa en una esquina…).
+    /// Lo que no se alcanza se fotografía girando la pieza sobre la mesa entre pasadas, desde el mismo sitio.
+    public enum Reach: String, Codable, Sendable, CaseIterable {
+        /// Se puede dar la vuelta entera: una sola pasada.
+        case full
+        /// Media vuelta: dos giros de 180°.
+        case half
+        /// Solo desde delante: tres giros de 120°.
+        case front
+
+        public var displayName: String {
+            switch self {
+            case .full: "Vuelta entera"
+            case .half: "Media vuelta"
+            case .front: "Solo de frente"
+            }
         }
-        return CaptureDome(flipped: flipped, targets: moved)
+
+        /// Cuánto se gira la pieza entre pasadas.
+        public var stepDegrees: Double {
+            switch self {
+            case .full: 360
+            case .half: 180
+            case .front: 120
+            }
+        }
+
+        /// Arco de rumbos que se fotografía en cada pasada: el giro más 30° de solape (la pieza nunca se gira exacta).
+        public var arcDegrees: Double { self == .full ? 360 : stepDegrees + 30 }
+    }
+
+    /// Los puntos pendientes que, con la pieza girada `partRotation` grados respecto a la primera pasada, quedan en el
+    /// arco alcanzable (centrado en el rumbo `userAzimuth` desde el que se fotografía, en el mundo de ARKit). Se devuelven
+    /// en rumbos del mundo y con los ids de la cúpula entera (los de la pieza): así se sabe qué falta de la pieza entera.
+    public func reachable(userAzimuth: Double, partRotation: Double, arcDegrees: Double, excluding done: Set<Int>) -> CaptureDome {
+        let half = arcDegrees / 2
+        return CaptureDome(flipped: flipped, targets: targets.compactMap { t in
+            guard !done.contains(t.id) else { return nil }
+            let world = Self.wrap(t.azimuthDegrees + partRotation)
+            guard arcDegrees >= 360 || abs(Self.signedAzimuthDelta(from: userAzimuth, to: world)) <= half else { return nil }
+            return DomeTarget(id: t.id, band: t.band, azimuthDegrees: world, elevationDegrees: t.elevationDegrees)
+        })
     }
 
     public func targets(in band: DomeBand) -> [DomeTarget] { targets.filter { $0.band == band } }
@@ -180,6 +230,11 @@ public struct GuidedShutter: Sendable {
         public var minimumInterval = 0.6
         /// Distancia aceptada respecto a la de la primera foto (relativa).
         public var distanceRange = 0.6...1.7
+        /// Distancia buena para el tamaño de la pieza (m): la primera foto se pide cerca de ella (después manda la de esa
+        /// foto). `nil` = cualquiera.
+        public var preferredDistance: Double?
+        /// Más cerca no enfoca el iPhone (m).
+        public var minimumDistance: Double?
         public var motionWindow = 0.3
         public var motionBaseline = 0.1
 
@@ -219,6 +274,8 @@ public struct GuidedShutter: Sendable {
         case aimAtObject
         case moveCloser
         case moveFarther
+        /// Más cerca de lo que enfoca la cámara.
+        case tooCloseToFocus
         case slowDown
         /// Sobre un punto: falta quedarse quieto (progreso 0…1).
         case holdSteady(Double)
@@ -315,10 +372,16 @@ public struct GuidedShutter: Sendable {
         if isComplete { steadySince = nil; return decision(.complete) }
         guard frame.trackingNormal else { steadySince = nil; return decision(.trackingLimited) }
         guard aimError <= configuration.maxAimErrorDegrees else { steadySince = nil; return decision(.aimAtObject) }
-        if let ref = referenceDistance {
+        if let minimum = configuration.minimumDistance, view.distance < minimum {
+            steadySince = nil
+            return decision(.tooCloseToFocus)
+        }
+        if let ref = referenceDistance ?? configuration.preferredDistance {
+            // Sin foto todavía, más estricto: esa primera distancia es la que se pedirá en todas.
+            let range = referenceDistance == nil ? 0.75...1.4 : configuration.distanceRange
             let ratio = view.distance / ref
-            if ratio < configuration.distanceRange.lowerBound { steadySince = nil; return decision(.moveFarther) }
-            if ratio > configuration.distanceRange.upperBound { steadySince = nil; return decision(.moveCloser) }
+            if ratio < range.lowerBound { steadySince = nil; return decision(.moveFarther) }
+            if ratio > range.upperBound { steadySince = nil; return decision(.moveCloser) }
         }
         guard let near = dome.nearest(to: view, excluding: captured), near.degrees <= configuration.captureRadiusDegrees else {
             steadySince = nil
@@ -337,6 +400,46 @@ public struct GuidedShutter: Sendable {
         lastFire = frame.time
         steadySince = nil
         return decision(.holdSteady(1), fire: near.target)
+    }
+}
+
+// MARK: - A qué distancia fotografiar
+
+/// Distancia y tamaño de la pieza: que llene buena parte de la foto sin acercarse más de lo que enfoca el iPhone.
+public enum CaptureFraming {
+    public enum Size: String, Sendable, Equatable {
+        case small, medium, large
+
+        public var displayName: String {
+            switch self {
+            case .small: "pequeña"
+            case .medium: "mediana"
+            case .large: "grande"
+            }
+        }
+    }
+
+    /// Radio de la esfera que envuelve la pieza (m).
+    public static func enclosingRadius(radius: Double, height: Double) -> Double { (radius * radius + height * height / 4).squareRoot() }
+
+    public static func size(radius: Double, height: Double) -> Size {
+        let r = enclosingRadius(radius: radius, height: height)
+        return r < 0.04 ? .small : r > 0.2 ? .large : .medium
+    }
+
+    /// Distancia a la que la pieza (su esfera envolvente) ocupa `fill` del lado corto de la foto, sin bajar de
+    /// `minimumFocus` × 1,1. `fieldOfView`: campo de visión del lado corto (rad).
+    public static func preferredDistance(radius: Double, height: Double, fieldOfView: Double, fill: Double = 0.6,
+                                         minimumFocus: Double? = nil) -> Double {
+        let r = enclosingRadius(radius: radius, height: height)
+        let d = r / tan(max(0.05, fill * fieldOfView / 2))
+        return max(d, (minimumFocus ?? 0) * 1.1, 0.1)
+    }
+
+    /// Fracción del lado corto que ocupa la pieza a `distance`.
+    public static func fill(radius: Double, height: Double, distance: Double, fieldOfView: Double) -> Double {
+        let r = enclosingRadius(radius: radius, height: height)
+        return 2 * atan(r / max(distance, 1e-3)) / fieldOfView
     }
 }
 

@@ -23,9 +23,13 @@ public enum MarkerFusion {
     static func cacheURL(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "markers.json") }
 
     /// Tomas que sirven para la hoja: activas y no de la pasada volteada (al voltear la pieza, la hoja deja de estar
-    /// fija respecto a ella; además se recomienda retirarla).
+    /// fija respecto a ella; además se recomienda retirarla) ni de una pasada con la pieza girada sobre la hoja quieta
+    /// (en el modelo, la hoja saldría en dos sitios). Si la hoja giró con la pieza, sigue valiendo.
     public static func eligibleShots(_ manifest: SessionManifest) -> [ShotRecord] {
-        manifest.activeShots.filter { $0.ring != .flipped }
+        let turnedOnSheet = Set((manifest.guided?.passes ?? []).filter { $0.rotationDegrees != nil && $0.sheetTurned != true }.map(\.id))
+        return manifest.activeShots.filter { s in
+            s.ring != .flipped && !(s.arkit.map { turnedOnSheet.contains($0.pass) } ?? false)
+        }
     }
 
     /// Detecta los marcadores en las tomas, reutilizando `exports/markers.json` si la foto no cambió.

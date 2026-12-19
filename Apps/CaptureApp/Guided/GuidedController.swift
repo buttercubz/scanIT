@@ -116,6 +116,35 @@ final class GuidedController {
     /// Lo que falta de la pasada sin girar (ids de su cúpula): tras «Girar la pieza» se fotografía desde el mismo lado.
     @ObservationIgnored private var pendingRotation: (dome: CaptureDome, missing: [Int])?
 
+    // MARK: Captura sin rodear la pieza
+
+    /// Hasta dónde se puede rodear la pieza donde está. Sin vuelta entera, se fotografía el arco alcanzable y se gira la
+    /// pieza sobre la mesa (con la hoja debajo, si la hay) entre pasadas, sin moverse del sitio.
+    var reach: CaptureDome.Reach = CaptureDome.Reach(rawValue: UserDefaults.standard.string(forKey: "captureReach") ?? "") ?? .full {
+        didSet { UserDefaults.standard.set(reach.rawValue, forKey: "captureReach") }
+    }
+    /// Se puede elegir el alcance antes de la primera foto.
+    var canChooseReach: Bool { phase == .aiming && pass == 1 && (model?.shotCount ?? 0) == 0 }
+    /// Giro actual (0 = la pieza como estaba) y cuánto se ha girado en total respecto a la primera pasada (grados).
+    private(set) var turn = 0
+    @ObservationIgnored private var partRotation = 0.0
+    /// Rumbo (mundo de ARKit) desde el que se fotografía: el centro del arco alcanzable.
+    @ObservationIgnored private var userAzimuth: Double?
+    /// Puntos de la cúpula entera (de la pieza) ya fotografiados en cualquier giro.
+    private(set) var doneInPart: Set<Int> = []
+    /// La hoja al empezar (y el giro que tenía la pieza entonces): medir con ella cuánto se giró de verdad.
+    @ObservationIgnored private var sheetReference: (placement: SheetPlacement, partRotation: Double)?
+    /// ARKit empezó un mundo nuevo a mitad de los giros: hay que volver a situar el arco.
+    @ObservationIgnored private var needsReanchor = false
+    /// La siguiente pasada sigue con la pieza como estaba (no se ha pedido otro giro).
+    @ObservationIgnored private var repeatTurn = false
+
+    var isTurning: Bool { reach != .full && !flipped }
+    /// Lo que falta de la pieza entera (sin contar el lado de abajo).
+    var remainingInPart: Int { CaptureDome.standard().targets.count - doneInPart.count }
+    var canTurnPart: Bool { isTurning && remainingInPart > 0 }
+    var turnsTotal: Int { Int((360 / reach.stepDegrees).rounded()) }
+
     private func syncShutterState() {
         let d = shutter?.dome ?? .standard(flipped: flipped)
         if d != dome { dome = d }
@@ -129,7 +158,13 @@ final class GuidedController {
         notify.notificationOccurred(.success)
         phase = .passComplete
         source?.follow(nil)
-        let done = flipped ? "Base completa" : skipped.isEmpty ? "Cúpula completa" : "Lado accesible completo"
+        if canTurnPart {
+            let done = "Giro \(turn + 1) listo"
+            model?.say("\(done): faltan \(remainingInPart) puntos. \(turnInstruction)")
+            announce(done)
+            return
+        }
+        let done = flipped ? "Base completa" : skipped.isEmpty || isTurning ? "Cúpula completa" : "Lado accesible completo"
         model?.say(flipped ? done : skipped.isEmpty ? "\(done): \(captured.count) fotos"
                    : "\(done): \(captured.count) fotos, \(skipped.count) saltados")
         announce(done)
@@ -158,14 +193,31 @@ final class GuidedController {
     /// Puntos saltados de una pasada normal: se puede girar la pieza media vuelta y completarlos desde el mismo sitio.
     var canRotateForSkipped: Bool { !flipped && !skipped.isEmpty }
 
-    /// Gira la pieza media vuelta sobre la hoja (la hoja no se mueve) y fotografía lo que faltó desde el mismo lado.
+    /// Gira la pieza media vuelta y fotografía lo que faltó desde el mismo lado. Con la hoja debajo, mejor girar la hoja
+    /// con la pieza encima: el giro se mide con ella y la hoja sigue valiendo para la escala.
     func rotatePart() {
         guard phase == .passComplete, canRotateForSkipped, let shutter else { return }
         pendingRotation = (shutter.dome, Array(skipped).sorted())
         pass += 1
         self.shutter = nil
         phase = .aiming
-        model?.say("Gira la pieza media vuelta sobre la hoja (la hoja quieta), apunta a ella y toca «Seguir»")
+        model?.say("Gira la pieza media vuelta sin moverla de sitio (si está sobre la hoja, gira la hoja con ella), apunta y toca «Seguir»")
+    }
+
+    /// Siguiente giro: la pieza se gira en el sitio lo que diga el alcance y se fotografía el arco alcanzable otra vez.
+    func turnPart() {
+        guard phase == .passComplete, canTurnPart else { return }
+        turn += 1
+        pass += 1
+        shutter = nil
+        phase = .aiming
+        model?.say(turnInstruction)
+    }
+
+    var turnInstruction: String {
+        let amount = reach == .half ? "media vuelta" : "un tercio de vuelta (120°)"
+        return "Gira la pieza \(amount) hacia tu derecha sin moverla de sitio"
+            + (sheetReference != nil ? " (gira la hoja con ella)" : "") + ", apunta y toca «Seguir»"
     }
     var isSimulated: Bool { source?.arSession == nil }
 
@@ -267,9 +319,11 @@ final class GuidedController {
         var estimate: ObjectLocator.Estimate?
         var notes: [String] = []
         if let mask { estimate = await source.locateObject(mask: mask) }
+        // La hoja (si está a la vista): mesa, y en los giros, cuánto se giró de verdad.
+        let sheetNow = sheetVisible || !flipped ? await source.locateSheet() : nil
         // La hoja de calibración dice dónde está la mesa (y, si no se vio la pieza, dónde está: en su recuadro).
         // Sin mesa, el Mac no sabe por dónde cortar la base y la hoja acaba dentro del STL.
-        if estimate?.tableHeight == nil, let sheet = await source.locateSheet() {
+        if estimate?.tableHeight == nil, let sheet = sheetNow {
             if let e = estimate {
                 let height = max(0.01, e.center.y + e.height / 2 - sheet.tableHeight)
                 estimate = ObjectLocator.Estimate(center: SIMD3(e.center.x, sheet.tableHeight + height / 2, e.center.z),
@@ -298,7 +352,7 @@ final class GuidedController {
             return
         }
         blindStartAskedAt = nil
-        let params = await source.lockOptics()
+        let params = await source.lockOptics(meteringAt: estimate.center)
         await source.focus(on: estimate.center, wait: true)
         lastFocusDistance = overlay.frame.map { simd_distance($0.position, estimate.center) }
         if let params {
@@ -307,29 +361,105 @@ final class GuidedController {
                 notes.append(String(format: "Muy poca luz (ISO %.0f): textura con ruido; mejor junto a una ventana o con una lámpara, sin flash", params.iso))
             }
         }
-        // Pieza pequeña o que no se distingue bien: a 12 MP (lo máximo de ARKit) se pierde detalle.
-        if estimate.radius < 0.03 || notes.contains(where: { $0.hasPrefix("Pieza situada por la hoja") }) {
-            notes.append("Para piezas pequeñas o lisas, el modo manual a 48 MP (Ajustes) saca más detalle")
+        // A qué distancia: que la pieza llene buena parte de la foto sin acercarse más de lo que enfoca el iPhone.
+        let focal = source.photoFocalPixels ?? 2800
+        let short = Double(source.photoSize.map { min($0.width, $0.height) } ?? 3024)
+        let fieldOfView = 2 * atan(short / 2 / focal)
+        let minimumFocus = source.minimumFocusDistance
+        let preferred = CaptureFraming.preferredDistance(radius: estimate.radius, height: estimate.height, fieldOfView: fieldOfView,
+                                                         minimumFocus: minimumFocus)
+        let size = CaptureFraming.size(radius: estimate.radius, height: estimate.height)
+        let fill = CaptureFraming.fill(radius: estimate.radius, height: estimate.height, distance: preferred, fieldOfView: fieldOfView)
+        // Pieza pequeña (o que no se distingue bien): a 12 MP (lo máximo de ARKit), ocupando poco de la foto, se pierde
+        // detalle.
+        if (size == .small && fill < 0.45) || notes.contains(where: { $0.hasPrefix("Pieza situada por la hoja") }) {
+            notes.append("Pieza pequeña: a \(Int((preferred * 100).rounded())) cm (lo más cerca que enfoca el iPhone) ocupa poco de la foto; el modo manual a 48 MP (Ajustes) saca más detalle")
         }
         objectRadius = estimate.radius
         objectHeight = estimate.height
         tableHeight = estimate.tableHeight
-        // Tras girar la pieza: solo lo que faltó, girado media vuelta (se fotografía desde el mismo lado).
-        let rotation = pendingRotation
-        pendingRotation = nil
-        let dome = rotation.map { $0.dome.rotated(keeping: $0.missing, byDegrees: 180) } ?? CaptureDome.standard(flipped: flipped)
+
+        // Qué puntos de la cúpula tocan en esta pasada.
+        var dome = CaptureDome.standard(flipped: flipped)
+        var rotationDegrees: Double?
+        var rotationMeasured: Bool?
+        var sheetTurned: Bool?
+        let cameraAzimuth = overlay.frame.map { CaptureDome.direction(camera: $0.position, center: estimate.center).azimuthDegrees }
+        /// Giro real medido con la hoja (si giró con la pieza), o `nil`.
+        func measuredTurn(nominal: Double) -> Double? {
+            guard let reference = sheetReference, let sheetNow else { return nil }
+            let turned = sheetNow.turnDegrees(since: reference.placement)
+            // La hoja no se movió: la pieza giró sobre ella (la hoja ya no sirve para la escala en esta pasada).
+            guard abs(turned) > 15 else { sheetTurned = false; return nil }
+            sheetTurned = true
+            rotationMeasured = true
+            // Lo medido, en la vuelta más parecida a lo que se pidió.
+            return nominal + CaptureDome.signedAzimuthDelta(from: nominal - reference.partRotation, to: turned)
+        }
+        if let rotation = pendingRotation {
+            // Tras «No puedo rodear este lado»: solo lo que faltó, girado media vuelta (o lo que diga la hoja).
+            pendingRotation = nil
+            let angle = measuredTurn(nominal: 180) ?? 180
+            rotationDegrees = angle
+            dome = rotation.dome.rotated(keeping: rotation.missing, byDegrees: angle)
+        } else if isTurning {
+            if userAzimuth == nil {
+                // Primera pasada: el arco alcanzable se centra donde está quien fotografía.
+                userAzimuth = cameraAzimuth ?? 0
+                partRotation = 0
+                doneInPart = []
+                sheetReference = sheetNow.map { ($0, 0) }
+            } else {
+                if needsReanchor, let now = cameraAzimuth, let before = userAzimuth {
+                    // Mundo nuevo tras una interrupción: el arco sigue delante de quien fotografía y la pieza no giró.
+                    partRotation += CaptureDome.signedAzimuthDelta(from: before, to: now)
+                    userAzimuth = now
+                    sheetReference = sheetNow.map { ($0, partRotation) }
+                } else if !repeatTurn {
+                    let nominal = partRotation + reach.stepDegrees
+                    partRotation = measuredTurn(nominal: nominal) ?? nominal
+                }
+                rotationDegrees = partRotation
+            }
+            needsReanchor = false
+            repeatTurn = false
+            dome = CaptureDome.standard().reachable(userAzimuth: userAzimuth ?? 0, partRotation: partRotation,
+                                                    arcDegrees: reach.arcDegrees, excluding: doneInPart)
+            if dome.targets.isEmpty {
+                phase = .passComplete
+                model.say("Ya está toda la vuelta fotografiada")
+                return
+            }
+        } else if turn == 0, !flipped {
+            sheetReference = sheetNow.map { ($0, 0) }
+        }
+
         // Cuanto más larga la exposición bloqueada, más quieto hay que estar para que la foto no salga movida.
         var configuration = GuidedShutter.Configuration()
         if let params, let focal = source.photoFocalPixels {
             configuration.limitMotionBlur(exposureSeconds: params.exposureDurationSeconds, focalPixels: focal)
         }
+        configuration.preferredDistance = preferred
+        configuration.minimumDistance = minimumFocus.map { $0 * 1.05 }
         shutter = GuidedShutter(dome: dome, center: estimate.center, configuration: configuration)
-        model.beginGuidedPass(GuidedCaptureInfo.Pass(
+        var info = GuidedCaptureInfo.Pass(
             id: pass, flipped: flipped, center: estimate.center.vector3, radius: estimate.radius, height: estimate.height,
-            tableHeight: estimate.tableHeight, targetsTotal: dome.targets.count, rotationDegrees: rotation == nil ? nil : 180))
+            tableHeight: estimate.tableHeight, targetsTotal: dome.targets.count, rotationDegrees: rotationDegrees)
+        if isTurning {
+            info.reach = reach.rawValue
+            info.turn = turn
+            info.userAzimuth = userAzimuth
+        }
+        if rotationDegrees != nil { info.targetIDs = dome.targets.map(\.id) }
+        info.rotationMeasured = rotationMeasured
+        info.sheetTurned = sheetTurned
+        model.beginGuidedPass(info)
         impact.prepare()
         phase = .scanning
-        let fixed = String(format: "Pieza fijada: unos %.0f × %.0f cm. Rodéala despacio", estimate.radius * 200, estimate.height * 100)
+        let distance = "fotografíala a unos \(Int((preferred * 100).rounded())) cm"
+        let fixed = String(format: "Pieza %@: unos %.0f × %.0f cm; ", size.displayName, estimate.radius * 200, estimate.height * 100) + distance
+            + (isTurning ? " · giro \(turn + 1): rodéala solo por delante" : ". Rodéala despacio")
+        if sheetTurned == false { notes.append("La hoja no giró con la pieza: estas fotos no cuentan para la escala de la hoja") }
         model.say(notes.isEmpty ? fixed : notes.joined(separator: ". ") + ". " + fixed, warning: !notes.isEmpty)
     }
 
@@ -367,6 +497,13 @@ final class GuidedController {
         pass = 1
         pendingRotation = nil
         flipped = false
+        turn = 0
+        partRotation = 0
+        userAzimuth = nil
+        doneInPart = []
+        sheetReference = nil
+        needsReanchor = false
+        repeatTurn = false
         hint = nil
         lastCapturedTarget = nil
         source?.unlockOptics()
@@ -381,6 +518,11 @@ final class GuidedController {
     private func interrupted() {
         guard phase == .scanning || phase == .paused || phase == .locating else { return }
         if !captured.isEmpty { pass += 1 }
+        // Girando la pieza: el arco se vuelve a situar en el mundo nuevo (la pieza no se ha girado).
+        if isTurning, userAzimuth != nil {
+            needsReanchor = true
+            repeatTurn = true
+        }
         shutter = nil
         hint = nil
         nextTarget = nil
@@ -456,6 +598,7 @@ final class GuidedController {
             try await model.storeGuidedShot(shot, target: target.id, view: view, ring: band.ring(flipped: flipped), pass: pass,
                                             photoSize: source.photoSize)
             shutter?.markCaptured(target.id, distance: distance)
+            if isTurning { doneInPart.insert(target.id) }
             lastCapturedTarget = target.id
             impact.impactOccurred()
             announce("Foto \(captured.count) de \(dome.targets.count)")
@@ -508,11 +651,14 @@ final class GuidedController {
         case .aiming:
             if mask == nil { return flipped ? "Apunta a la pieza volteada" : "Apunta a la pieza" }
             if flipped { return "Toca «Seguir» para fotografiar la base" }
+            if isTurning, turn > 0 { return "Gira la pieza hacia tu derecha y toca «Seguir»" }
             if pass > 1 || (model?.shotCount ?? 0) > 0 { return "Toca «Seguir» para continuar" }
             return "Toca «Empezar»: la app hará las fotos sola"
         case .locating: return "Midiendo la pieza…"
         case .paused: return "En pausa"
-        case .passComplete: return flipped ? "Base completa" : skipped.isEmpty ? "Cúpula completa" : "Lado accesible completo"
+        case .passComplete:
+            if canTurnPart { return "Giro \(turn + 1) de \(turnsTotal) listo" }
+            return flipped ? "Base completa" : skipped.isEmpty || isTurning ? "Cúpula completa" : "Lado accesible completo"
         case .finished: return "Escaneo terminado"
         case .scanning: break
         }
@@ -521,6 +667,7 @@ final class GuidedController {
         case .aimAtObject?: return "Apunta a la pieza"
         case .moveCloser?: return "Acércate un poco"
         case .moveFarther?: return "Aléjate un poco"
+        case .tooCloseToFocus?: return "Aléjate: tan cerca no enfoca"
         case .slowDown?: return "Más despacio"
         case .holdSteady?: return "Quieto…"
         case .move(let h, let v)?:
@@ -544,7 +691,7 @@ final class GuidedController {
         switch hint {
         case .aimAtObject?: return "scope"
         case .moveCloser?: return "plus.magnifyingglass"
-        case .moveFarther?: return "minus.magnifyingglass"
+        case .moveFarther?, .tooCloseToFocus?: return "minus.magnifyingglass"
         case .slowDown?: return "tortoise"
         case .holdSteady?: return "hand.raised"
         case .move(let h, let v)?:

@@ -701,3 +701,37 @@ reconstrucción tal cual.
   capturas pasan a 190,1 y 191,2 mm de alto (antes 190,8 y 193,9: diferencia 3,1 → 1,1 mm) y el cuerpo a 52,96 y 53,17.
 - Cota Ø 53 ± 0,5 guardada en las dos sesiones reales con `add_known_dimension` (E30 y E1, se deshacen en «Cambios del
   asistente»). La altura no se guardó: contradice a las dos capturas.
+
+## Captura sin rodear la pieza, distancia según el tamaño y luz medida en la pieza (petición del usuario)
+
+El usuario: la cúpula es mejor que el modo manual, pero en un escritorio o una mesa contra la pared no se puede dar la
+vuelta; que se adapte a piezas grandes, medianas y pequeñas y que el foco se ajuste a la pieza.
+
+- **Alcance antes de empezar** (iPhone, «¿Puedes rodear la pieza?»): vuelta entera, media vuelta o solo de frente.
+  Con media vuelta / de frente, cada pasada pide solo los puntos de la cúpula que caen en el arco que se tiene delante
+  (el giro + 30° de solape, centrado donde está quien fotografía al empezar) y al acabar la tarjeta «Giro 1 de 3 listo ·
+  Ya la he girado» pide girar la pieza en el sitio hacia la derecha (180° o 120°). `CaptureDome.reachable` usa los ids
+  de la cúpula entera (de la pieza), así que se sabe qué falta de la pieza y nada se repite; en el simulador, tres giros
+  de frente = 25 + 20 + 15 = 60 puntos distintos.
+- **Giro medido con la hoja**: si la pieza está sobre la hoja y se gira la hoja con ella, el iPhone mide el giro real con
+  los marcadores (`SheetPlacement.turnDegrees`, test con el signo del rumbo) en vez de suponer el nominal, y la hoja sigue
+  valiendo para la escala. Si la pieza giró sobre la hoja quieta, la pasada lo apunta (`sheetTurned = false`) y
+  `MarkerFusion.eligibleShots` ya no mete esas fotos en la escala de la hoja (antes entraban: en el modelo la hoja salía
+  en dos sitios). Lo mismo para el «Girar la pieza y completar» de los puntos saltados, que ahora conserva los ids de
+  la cúpula (antes se renumeraban y los visores pintaban cada foto en otro punto).
+- **Interrupciones** a mitad de los giros: el arco se vuelve a situar en el mundo nuevo de ARKit sin contar un giro que
+  no se hizo.
+- **Distancia según la pieza** (`CaptureFraming`): pequeña / mediana / grande por la esfera que la envuelve; distancia
+  para que llene ~60 % del lado corto de la foto y nunca más cerca que la distancia mínima de enfoque del iPhone
+  (`minimumFocusDistance` × 1,1). La primera foto se pide a esa distancia (0,75–1,4×) y después, como antes, parecida a
+  la primera; más cerca de lo que enfoca → «Aléjate: tan cerca no enfoca». El mensaje al fijar la pieza dice tamaño y
+  distancia («Pieza mediana: unos 10 × 8 cm; fotografíala a unos 25 cm»). Pieza pequeña que ocupa poco a la distancia
+  mínima de enfoque → recomienda el modo manual a 48 MP.
+- **Exposición sobre la pieza**: al bloquear la óptica la primera vez se mide la exposición en el centro de la pieza
+  (`exposurePointOfInterest`) y se espera a que se asiente; en los giros siguientes no se vuelve a medir (mismo color en
+  todas las fotos). El enfoque ya iba a la pieza antes de cada foto.
+- **Mac**: la escala de ARKit y la alineación por pasada ya admitían que la pieza se moviera entre pasadas; test nuevo
+  con tres giros solo por delante (factor con error < 0,5 %, tres alineaciones con residuo < 6 mm). El visor pinta cada
+  pasada girada con sus puntos y su giro.
+- **Sin probar en un iPhone real**: el giro medido con la hoja (el simulador no gira la pieza), la exposición sobre la
+  pieza y la distancia mínima de enfoque real; la reconstrucción de una captura real hecha girando la pieza.

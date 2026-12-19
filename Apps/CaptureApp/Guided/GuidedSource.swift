@@ -61,7 +61,12 @@ protocol GuidedSource: AnyObject {
     func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate?
     /// La hoja de calibración en el mundo de ARKit (centro y altura de la mesa) a partir de los marcadores a la vista.
     func locateSheet() async -> SheetPlacement?
-    func lockOptics() async -> LockedCameraParameters?
+    /// Bloquea exposición y balance de blancos. La primera vez mide la exposición sobre `meteringAt` (la pieza), no
+    /// sobre toda la escena: una pieza blanca sobre una mesa oscura (o al revés) salía quemada o empastada. Si ya estaba
+    /// bloqueada (pasadas siguientes) no se vuelve a medir: mismas luces y color en todas las fotos.
+    func lockOptics(meteringAt point: SIMD3<Double>?) async -> LockedCameraParameters?
+    /// Lo más cerca que enfoca la cámara (m), si se sabe.
+    var minimumFocusDistance: Double? { get }
     func unlockOptics()
     /// Enfoca en un punto del mundo (la pieza). `wait`: espera a que termine el enfoque (antes de una foto).
     func focus(on point: SIMD3<Double>, wait: Bool) async
@@ -71,6 +76,7 @@ protocol GuidedSource: AnyObject {
 }
 
 extension GuidedSource {
+    var minimumFocusDistance: Double? { nil }
     func follow(_ hint: GuidedShutter.Hint?) {}
     func focus(on point: SIMD3<Double>, wait: Bool) async {}
 }

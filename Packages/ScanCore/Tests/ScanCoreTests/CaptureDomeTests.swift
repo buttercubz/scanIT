@@ -206,7 +206,7 @@ struct CaptureDomeTests {
         let missing = dome.targets.filter { abs(CaptureDome.signedAzimuthDelta(from: 180, to: $0.azimuthDegrees)) <= 45 }.map(\.id)
         let turned = dome.rotated(keeping: missing, byDegrees: 180)
         #expect(turned.targets.count == missing.count)
-        #expect(turned.targets.map(\.id) == Array(0..<missing.count))
+        #expect(Set(turned.targets.map(\.id)) == Set(missing))
         #expect(turned.targets.allSatisfy { abs(CaptureDome.signedAzimuthDelta(from: 0, to: $0.azimuthDegrees)) <= 45 + 1e-9 })
         #expect(Set(turned.targets.map(\.band)) == Set(missing.compactMap { dome.target($0)?.band }))
     }

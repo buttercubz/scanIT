@@ -48,6 +48,17 @@ public struct GuidedCaptureInfo: Codable, Sendable, Equatable {
         public var rotationDegrees: Double?
         /// Puntos que se saltaron (no se llegaba).
         public var skippedTargets: [Int]?
+        /// Captura girando la pieza en el sitio: alcance elegido (`CaptureDome.Reach`), número de giro (0 = sin girar),
+        /// rumbo desde el que se fotografía (mundo ARKit) y qué puntos de la cúpula entera tocaban en esta pasada.
+        public var reach: String?
+        public var turn: Int?
+        public var userAzimuth: Double?
+        public var targetIDs: [Int]?
+        /// El giro se midió con la hoja de calibración (que giró con la pieza) y no es el nominal.
+        public var rotationMeasured: Bool?
+        /// La hoja giró con la pieza: sigue fija respecto a ella y vale para la escala. Si la pieza giró sobre la hoja
+        /// quieta, en el modelo la hoja sale en dos sitios y esas fotos no cuentan para la escala de la hoja.
+        public var sheetTurned: Bool?
 
         /// La pieza se movió respecto al entorno (volteada o girada): el Mac necesita aislarla en cada foto para unir
         /// las pasadas.
