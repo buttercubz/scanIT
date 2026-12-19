@@ -1215,6 +1215,15 @@ public final class StudioModel {
             }
             for w in report.warnings { log.append(LogLine(kind: .warning, text: w)) }
             say("«\(name)» lista para imprimir: \(size)", actionTitle: "Mostrar STL", action: .reveal(item.folder.scaledSTLURL))
+            // Procesamiento con IA: el asistente deja la pieza lo mejor posible y la app rehace el STL al terminar.
+            if assistant.improveAfterProcessing {
+                if assistant.canRun {
+                    log.append(LogLine(kind: .info, text: "Mejorando con IA (\(assistant.provider.displayName) · \(assistant.model))…"))
+                    assistant.review(folder: item.folder, goal: .improve)
+                } else {
+                    log.append(LogLine(kind: .warning, text: "«Mejorar con IA» está activado, pero falta elegir proveedor, modelo y clave en Asistente"))
+                }
+            }
             notify(title: "STL listo", body: "«\(name)» · \(size)\(tolerance.isEmpty ? "" : " " + tolerance) · escala \(scale)")
             server?.sendFeedback(LiveFeedback(sessionID: item.manifest.sessionID, receivedShots: item.manifest.shots.count,
                                               status: "STL listo en el Mac · \(size)\(tolerance.isEmpty ? "" : " · " + tolerance)", hints: report.warnings,

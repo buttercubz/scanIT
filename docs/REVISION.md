@@ -587,3 +587,15 @@ Herramientas nuevas (`AssistantEdits.swift`), con permiso «Permitir que repare 
 - El STL de 11:42 tenía «4 huecos, 5 aristas con tres caras, paredes de 0,01 mm»: lo causaba aplastar contra la pared la
   aleta de 1 mm que deja la tapa de la base (juntaba sus caras). Desactivado (`clampBaseFin`, `scanit revolve --fin`):
   ahora «Lista para imprimir»; la aleta queda como aviso de pared fina.
+
+## Procesar con o sin IA (petición del usuario)
+
+- «Mejorar con IA al terminar» (Inspector › Proceso, apagado por defecto): al acabar el proceso automático, el
+  asistente recibe el encargo de dejar la pieza lo mejor posible para imprimir (`AssistantSession.Goal.improve`): mira la
+  pieza tal como se imprimiría, aplica uno a uno los arreglos que justifiquen los datos, comprueba cada uno y deshace lo
+  que empeore; lo que necesita volver a procesar o fotografiar queda como propuesta o en el plan. Lleva implícito el
+  permiso de cambiar la pieza. Al terminar, la app rehace el STL y el visor.
+- «Mejorar ahora» hace lo mismo con una pieza ya procesada. Usa el proveedor, el modelo y la clave de Asistente; cada
+  pieza es una llamada de pago. Sin IA, el proceso es el determinista de siempre.
+- Test con proveedor simulado (encargo de mejora en el primer mensaje, cambio aplicado y guardado). Sin probar con un
+  modelo real.

@@ -147,6 +147,7 @@ public enum Guide {
             text: "Inspector › **Proceso** muestra cada paso con su tiempo: revisar fotos, reconstruir, escala, aislar la pieza, diagnóstico y STL.",
             points: [
                 "«Procesar solo al terminar la captura» lo activa o desactiva.",
+                "Con o sin IA: «Mejorar con IA al terminar» hace que, al acabar, el asistente deje la pieza lo mejor posible para imprimir (aplica los arreglos que justifiquen los datos, comprueba cada uno y deshace lo que empeore). Usa el proveedor y la clave de Asistente y cada pieza es una llamada de pago; «Mejorar ahora» lo hace con una pieza ya procesada. Sin IA, el proceso es el de siempre, sin coste ni conexión.",
                 "Debajo están los ajustes de reconstrucción (detalle, máscaras…); «Volver a procesar» lo rehace con ellos.",
                 "Las máscaras de la pieza y su volumen dejan fuera la hoja, la mesa, el suelo y lo que haya alrededor.",
                 "En capturas sobre la hoja hechas con una versión anterior del iPhone, el proceso recalcula antes las máscaras de la pieza (las antiguas abrazaban la hoja entera).",

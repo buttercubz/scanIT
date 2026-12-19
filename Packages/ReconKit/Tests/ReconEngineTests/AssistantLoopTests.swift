@@ -33,6 +33,10 @@ actor ScriptedProvider: LLMProvider {
 
     private(set) var userMessages: [[ContentPart]] = []
     private(set) var closed: [[ToolOutput]] = []
+    /// Texto del primer mensaje (lo que se le pidió al empezar).
+    var firstUserText: String {
+        startUser.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined(separator: "\n")
+    }
 }
 
 func call(_ id: String, _ name: String, _ args: JSONValue) -> ToolCall {
@@ -192,6 +196,27 @@ struct AssistantLoopTests {
         _ = await toolbox.execute(call("a2", "apply_print_fix", fix))
         #expect(try folder.readManifest().printPrep?.straighten == false)
         #expect(AssistantEditLog.load(folder).count == 1)
+    }
+
+    /// Procesamiento con IA: el primer mensaje le pide dejar la pieza lo mejor posible, y lo que aplica queda en la sesión.
+    @Test func improveGoalAsksToFixAndAppliesChanges() async throws {
+        let folder = try Self.makeSession()
+        let ctx = try Diagnostics.run(folder: folder, renderImages: false)
+        let fix: JSONValue = ["repair": "keep", "surface": "keep", "fit_to_dimensions": "keep", "straighten": "true",
+                              "revolution": "keep", "title": "Enderezar", "reason": "P1 y C1"]
+        let provider = ScriptedProvider([
+            turn([call("i1", "inspect_print_mesh", ["view": "none"])]),
+            turn([call("a1", "apply_print_fix", fix)]),
+            turn([call("r1", "report_findings", Self.findings)]),
+            turn([], text: "Enderecé caras y agujeros."),
+        ])
+        let toolbox = AssistantToolbox(context: ctx, photosAllowed: false, editsAllowed: true)
+        let report = try await AssistantSession(provider: provider, toolbox: toolbox).review(goal: .improve) { _ in }
+        #expect(report?.summary == "ok")
+        let intro = await provider.firstUserText
+        #expect(intro.contains("Procesamiento con IA"))
+        #expect(try folder.readManifest().printPrep?.straighten == true)
+        #expect(toolbox.editCount == 1)
     }
 
     @Test func truncatedToolCallIsAnsweredWithoutRunningIt() async throws {

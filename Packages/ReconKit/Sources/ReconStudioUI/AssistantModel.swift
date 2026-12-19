@@ -61,6 +61,11 @@ public final class AssistantModel {
             for key in states.keys { states[key]?.toolbox?.editsAllowed = editsAllowed }
         }
     }
+    /// Procesamiento con IA: al terminar el proceso automático, el asistente deja la pieza lo mejor posible (aplica y
+    /// comprueba arreglos). Apagado: el proceso es solo el determinista, sin coste ni conexión.
+    public var improveAfterProcessing: Bool = UserDefaults.standard.object(forKey: "assistantImproveAfterProcessing") as? Bool ?? false {
+        didSet { UserDefaults.standard.set(improveAfterProcessing, forKey: "assistantImproveAfterProcessing") }
+    }
     public var availableModels: [String] = []
     private var modelRevision = 0
     /// Cambios del asistente en la sesión en pantalla (se relee al terminar cada turno y al deshacer).
@@ -366,7 +371,10 @@ public final class AssistantModel {
         return nil
     }
 
-    public func review(folder: SessionFolder) {
+    /// Hay una revisión o mejora en marcha para esa sesión.
+    public func isRunning(_ folder: SessionFolder) -> Bool { states[folder.root]?.running == true }
+
+    public func review(folder: SessionFolder, goal: AssistantSession.Goal = .review) {
         let key = folder.root
         guard states[key]?.running != true else { return }
         // Proveedor, modelo y clave se fijan AHORA, antes de cualquier espera: si el selector cambia durante el
@@ -385,7 +393,7 @@ public final class AssistantModel {
             state.editsReported = 0
             state.usage = TokenUsage()
             state.cost = nil
-            state.chat = [ChatItem(kind: .notice("Revisión con \(provider.displayName) · \(model)\(photosAllowed ? " · fotos permitidas" : " · sin fotos")"))]
+            state.chat = [ChatItem(kind: .notice("\(goal == .improve ? "Mejora con IA" : "Revisión") con \(provider.displayName) · \(model)\(photosAllowed ? " · fotos permitidas" : " · sin fotos")"))]
         }
         let task = Task { [weak self] in
             guard let self else { return }
@@ -398,11 +406,13 @@ public final class AssistantModel {
             case .openai: OpenAIProvider(apiKey: apiKey, model: model)
             case .gemini: GeminiProvider(apiKey: apiKey, model: model)
             }
-            let toolbox = AssistantToolbox(context: context, photosAllowed: self.photosAllowed, editsAllowed: self.editsAllowed)
+            // Mejorar con IA lleva implícito el permiso de cambiar la pieza (para eso se eligió).
+            let toolbox = AssistantToolbox(context: context, photosAllowed: self.photosAllowed,
+                                           editsAllowed: goal == .improve || self.editsAllowed)
             let session = AssistantSession(provider: llm, toolbox: toolbox)
             self.mutate(key) { $0.toolbox = toolbox; $0.session = session }
             do {
-                let result = try await session.review(onEvent: self.handler(key, mine))
+                let result = try await session.review(goal: goal, onEvent: self.handler(key, mine))
                 guard self.states[key]?.token == mine else { return }
                 self.mutate(key) { state in
                     if let result { state.assistantReport = result }

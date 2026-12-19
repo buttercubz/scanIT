@@ -82,8 +82,23 @@ public actor AssistantSession {
         busy = true
     }
 
+    /// Qué se le pide: revisar (diagnosticar y, con permiso, arreglar si hace falta) o mejorar (procesamiento con IA: dejar
+    /// la pieza lo mejor posible para imprimir sin que el usuario intervenga).
+    public enum Goal: Sendable {
+        case review
+        case improve
+    }
+
+    static let improveInstruction = """
+    Procesamiento con IA: el usuario eligió que dejes esta pieza lo mejor posible para imprimir, sin intervenir. Mira cómo \
+    se imprimiría (inspect_print_mesh), aplica uno a uno los arreglos que justifiquen los datos (clean_remnants, \
+    apply_print_fix, set_crop), comprueba cada uno y deshaz (undo_edit) lo que empeore. No cambies lo que ya está bien. \
+    Lo que solo se arregla volviendo a procesar o a fotografiar, propónlo (propose_action) o ponlo en el plan. Termina con \
+    report_findings: en el resumen, qué cambiaste, por qué y cómo quedó la pieza.
+    """
+
     /// Revisión completa: envía el informe y tres vistas clave, deja que el modelo pida más y recoge `report_findings`.
-    public func review(onEvent: @escaping @Sendable (Event) -> Void) async throws -> AssistantReport? {
+    public func review(goal: Goal = .review, onEvent: @escaping @Sendable (Event) -> Void) async throws -> AssistantReport? {
         try beginTurn()
         defer { busy = false }
         let context = toolbox.context
@@ -102,8 +117,9 @@ public actor AssistantSession {
         }
         intro.append(.text("Contexto de la sesión (lo que sabe la app):\n" + AssistantToolbox.sessionBrief(context)))
         intro.append(.text("Informe de diagnóstico (JSON):\n" + (try AssistantToolbox.compactJSON(context.report))))
-        intro.append(.text("Revisa este escaneo para imprimirlo en 3D. Usa las herramientas que necesites y termina con report_findings."
-                           + (toolbox.photosAllowed ? "" : " El usuario no permite enviar fotos de la captura.")))
+        let task = goal == .improve ? Self.improveInstruction
+            : "Revisa este escaneo para imprimirlo en 3D. Usa las herramientas que necesites y termina con report_findings."
+        intro.append(.text(task + (toolbox.photosAllowed ? "" : " El usuario no permite enviar fotos de la captura.")))
         toolbox.reportAlreadySent = true
         started = true
         let first = try await provider.start(system: Self.systemPrompt, tools: AssistantToolbox.specs, user: intro)
