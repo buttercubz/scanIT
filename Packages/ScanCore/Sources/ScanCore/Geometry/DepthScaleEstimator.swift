@@ -75,7 +75,7 @@ public enum DepthScaleEstimator {
 
         public var errorDescription: String? {
             switch self {
-            case .notEnoughSamples(let n): "Solo \(n) rayos LiDAR coinciden con la malla; hacen falta más tomas con profundidad."
+            case .notEnoughSamples(let n): "Solo \(n) rayos de profundidad coinciden con la malla; hacen falta más tomas con profundidad."
             }
         }
     }

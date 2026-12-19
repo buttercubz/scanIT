@@ -170,3 +170,61 @@ struct PerShotDepthTests {
         #expect(old.hasDepth && !old.hasStereoDepth)
     }
 }
+
+@Suite("Codificación de la profundidad")
+struct DepthEncodingTests {
+    /// Escena de 60 × 80: la pieza (un rectángulo centrado) a 0,17 m y el fondo a 0,7 m.
+    static func scene(_ encoding: DepthEncoding) -> (values: [Float], w: Int, h: Int, inside: (Int, Int) -> Bool) {
+        let (w, h) = (60, 80)
+        let inside: (Int, Int) -> Bool = { x, y in (20..<40).contains(x) && (25..<70).contains(y) }
+        var v = [Float](repeating: 0, count: w * h)
+        for y in 0..<h { for x in 0..<w {
+            let meters: Float = inside(x, y) ? 0.17 : (y < 5 ? .nan : 0.7)
+            v[y * w + x] = encoding == .meters ? meters : 1 / meters
+        } }
+        return (v, w, h, inside)
+    }
+
+    @Test func thePartBeingNearerTellsDepthFromDisparity() throws {
+        for truth in [DepthEncoding.meters, .inverseMeters] {
+            let s = Self.scene(truth)
+            let vote = try #require(DepthEncodingCheck.vote(values: s.values, width: s.w, height: s.h, inside: s.inside))
+            #expect(vote.says == truth)
+            let meters = truth.meters(s.values)
+            #expect(abs(meters[50 * s.w + 30] - 0.17) < 1e-5 && abs(meters[50 * s.w + 5] - 0.7) < 1e-5)
+        }
+        // Mayoría; empate o sin votos, sin decisión.
+        let m = DepthEncodingCheck.Vote(inside: 0.2, outside: 0.7, says: .meters)
+        let i = DepthEncodingCheck.Vote(inside: 5, outside: 1.4, says: .inverseMeters)
+        #expect(DepthEncodingCheck.decide([i, i, m]) == .inverseMeters)
+        #expect(DepthEncodingCheck.decide([i, m]) == nil && DepthEncodingCheck.decide([]) == nil)
+        // Pieza y fondo a la misma distancia: no vota.
+        let flat = [Float](repeating: 0.5, count: 60 * 80)
+        #expect(DepthEncodingCheck.vote(values: flat, width: 60, height: 80, inside: Self.scene(.meters).inside) == nil)
+    }
+
+    @Test func aSessionWithDisparityIsReadInMeters() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "enc-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        var m = SessionManifest(name: "frontal", captureMode: .heif48, depthSource: .truedepth)
+        let folder = try SessionFolder.create(at: root, manifest: m)
+        try FileManager.default.createDirectory(at: folder.depthDirectory, withIntermediateDirectories: true)
+        let s = Self.scene(.inverseMeters)
+        for i in 1...3 {
+            var shot = ShotRecord(index: i, frameFile: "frames/\(SessionFolder.padded(i)).heic", sha256: "\(i)", byteCount: 1, ring: .low)
+            shot.depthFile = SessionFolder.depthFileName(index: i)
+            shot.depthSource = .truedepth
+            try AuxiliaryImageIO.writeDepthTIFF(values: s.values, width: s.w, height: s.h, to: folder.resolve(shot.depthFile!))
+            m.shots.append(shot)
+        }
+        // Sin máscaras vota el centro de la foto, donde se apunta a la pieza.
+        let check = DepthEncodingCheck.trueDepthEncoding(folder: folder, manifest: m)
+        #expect(check.encoding == .inverseMeters && check.votes.count == 3)
+        let read = try AuxiliaryImageIO.readDepthMeters(from: folder.resolve(m.shots[0].depthFile!), encoding: check.encoding)
+        #expect(abs(read.values[50 * s.w + 30] - 0.17) < 1e-5)
+        // Las demás fuentes no se tocan.
+        var lidar = m.shots[0]
+        lidar.depthSource = .lidar
+        #expect(DepthEncodingCheck.encoding(of: lidar, trueDepth: .inverseMeters) == .meters)
+    }
+}

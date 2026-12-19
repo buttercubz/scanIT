@@ -32,6 +32,44 @@ struct CaptureGuidanceTests {
         }
     }
 
+    @Test func frontCameraTiltIsNotInverted() throws {
+        // Con la pantalla hacia la pieza (TrueDepth), el eje óptico es +Z: la misma actitud que da −45° para la cámara
+        // trasera da +45° para la frontal. Aquí se construye la postura de la frontal mirando en picado.
+        for heading in [0.0, 70, 200] {
+            for elevation in [-80.0, -45, -10, 0, 20] {
+                let back = Self.attitude(heading: heading + 180, elevation: -elevation)
+                let r = try #require(DeviceHeading.compute(rows: back.rows, gravity: back.gravity, frontCamera: true))
+                #expect(abs(r.elevationDegrees - elevation) < 1e-6, "frontal a \(elevation)° → \(r.elevationDegrees)°")
+                let d = DeviceHeading.relative(r.headingDegrees, to: heading)
+                #expect(min(d, 360 - d) < 1e-6, "rumbo de la frontal \(heading)° → \(r.headingDegrees)°")
+                // Sin decir que es la frontal, sale al revés: lo que pasaba antes.
+                let wrong = try #require(DeviceHeading.compute(rows: back.rows, gravity: back.gravity))
+                #expect(abs(wrong.elevationDegrees + elevation) < 1e-6)
+            }
+        }
+        #expect(RingFollower.ring(forElevation: -45) == .mid)
+    }
+
+    @Test func freeViewsFireOnlyForNewDirections() {
+        let first = FreeViews.direction(yawDegrees: 0, elevationDegrees: -30)
+        var views = [first]
+        #expect(!FreeViews.isNew(FreeViews.direction(yawDegrees: 12, elevationDegrees: -30), among: views))
+        #expect(FreeViews.isNew(FreeViews.direction(yawDegrees: 25, elevationDegrees: -30), among: views))
+        // Más arriba, el mismo giro de rumbo separa menos las vistas (los meridianos se juntan).
+        #expect(!FreeViews.isNew(FreeViews.direction(yawDegrees: 25, elevationDegrees: -70), among: [FreeViews.direction(yawDegrees: 0, elevationDegrees: -70)]))
+        #expect(FreeViews.isNew(FreeViews.direction(yawDegrees: 0, elevationDegrees: -55), among: views))
+        #expect(FreeViews.isNew(first, among: []))
+        // Recorrer la media esfera de arriba disparando en cada vista nueva da un número de fotos razonable.
+        views = []
+        for e in stride(from: -5.0, through: -85, by: -2) {
+            for y in stride(from: 0.0, to: 360, by: 2) {
+                let d = FreeViews.direction(yawDegrees: y, elevationDegrees: e)
+                if FreeViews.isNew(d, among: views) { views.append(d) }
+            }
+        }
+        #expect((40...90).contains(views.count), "\(views.count) vistas")
+    }
+
     @Test func headingDoesNotDependOnMatrixConvention() throws {
         let a = Self.attitude(heading: 130, elevation: -35)
         // La misma actitud entregada como dispositivo → referencia (matriz traspuesta).

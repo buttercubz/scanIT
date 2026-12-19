@@ -89,8 +89,8 @@ public enum AuxiliaryImageIO {
     }
 
     /// Lee un TIFF de profundidad como `CVPixelBuffer` DepthFloat32, listo para `PhotogrammetrySample.depthDataMap`.
-    public static func readDepthPixelBuffer(from url: URL) throws -> CVPixelBuffer {
-        let (values, width, height) = try readDepthValues(from: url)
+    public static func readDepthPixelBuffer(from url: URL, encoding: DepthEncoding = .meters) throws -> CVPixelBuffer {
+        let (values, width, height) = try readDepthMeters(from: url, encoding: encoding)
         var buffer: CVPixelBuffer?
         let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
         CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_DepthFloat32, attrs as CFDictionary, &buffer)

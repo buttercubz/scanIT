@@ -37,10 +37,14 @@ public enum DepthFusion {
             usable = (0..<maxShots).map { usable[Int(Double($0) * step)] }
         }
         var observations: [DepthObservation] = []
+        // La TrueDepth puede venir en disparidad (1/m) aunque diga profundidad: se decide mirando la pieza en cada toma.
+        let trueDepth = usable.contains { $0.depthSource == .truedepth }
+            ? DepthEncodingCheck.trueDepthEncoding(folder: folder, manifest: manifest).encoding : .meters
         for shot in usable {
             // Un mapa de profundidad ilegible se salta; no invalida la escala de los demás.
-            guard let pose = poses[shot.index], let k = shot.intrinsics, let file = shot.depthFile,
-                  let url = try? folder.resolve(file), let (values, w, h) = try? AuxiliaryImageIO.readDepthValues(from: url) else { continue }
+            guard let pose = poses[shot.index], let k = shot.intrinsics, let file = shot.depthFile, let url = try? folder.resolve(file),
+                  let (values, w, h) = try? AuxiliaryImageIO.readDepthMeters(
+                    from: url, encoding: DepthEncodingCheck.encoding(of: shot, trueDepth: trueDepth)) else { continue }
             observations.append(DepthObservation(shotIndex: shot.index, pose: pose, intrinsics: k, depth: values, width: w, height: h))
         }
         let result = try DepthScaleEstimator.estimate(mesh: mesh, observations: observations, options: options)

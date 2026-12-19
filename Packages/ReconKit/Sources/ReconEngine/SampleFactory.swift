@@ -19,6 +19,8 @@ public final class SampleFactory: @unchecked Sendable {
         public var useDepth: Bool
         /// Tomas cuya profundidad se pasa a RealityKit (las métricas); `nil` = todas las que la traigan.
         public var depthShots: Set<Int>?
+        /// Cómo vienen los valores de las tomas TrueDepth (`DepthEncodingCheck`): RealityKit los recibe siempre en metros.
+        public var trueDepthEncoding: DepthEncoding = .meters
 
         public init(maxLongSide: Int? = nil, useMasks: Bool = false, useGravity: Bool = true, useDepth: Bool = true) {
             self.maxLongSide = maxLongSide
@@ -93,7 +95,8 @@ public final class SampleFactory: @unchecked Sendable {
         }
         if options.useDepth, options.depthShots?.contains(shot.index) ?? true, let depth = shot.depthFile {
             do {
-                sample.depthDataMap = try AuxiliaryImageIO.readDepthPixelBuffer(from: try folder.resolve(depth))
+                sample.depthDataMap = try AuxiliaryImageIO.readDepthPixelBuffer(
+                    from: try folder.resolve(depth), encoding: DepthEncodingCheck.encoding(of: shot, trueDepth: options.trueDepthEncoding))
             } catch {
                 onAuxiliaryFailure?(shot.index, "profundidad ilegible (\(error.localizedDescription))")
             }

@@ -872,3 +872,23 @@ Cambios:
   alineadas, escala por la profundidad, error en las medidas −0,6 / +1,2 / +1,0 % (solo guiado: +1,1 / +3,0 / +2,7 %).
   Un primer intento falló (RealityKit descartó las 24 fotos con profundidad) porque el generador sintético escribía la
   profundidad apaisada con fotos verticales; en el iPhone la profundidad ya se gira a la orientación de la foto.
+
+## TrueDepth: ángulo, disparo libre y profundidad en metros (prueba real del usuario)
+
+- **Ángulo con la frontal**: `DeviceHeading.compute(frontCamera:)`. El modo manual calculaba la inclinación con el eje de
+  la cámara trasera; con la pantalla hacia la pieza salía al revés (en el escaneo real de las 17:34, fotos en picado
+  guardadas a +5…+15°), así que el anillo nunca pasaba a 45° ni a superior. Test con la postura de la frontal.
+- **Disparo libre** (`FreeViews`, modo manual con TrueDepth + AUTO): sin anillos ni sectores; dispara cuando el teléfono
+  se para en una vista a ≥ 20° de todas las fotos de su grupo (normal, volteada o detalle se comparan solo entre sí). La
+  primera foto espera 3 s (al activar AUTO la frontal te mira a ti), vibra en cada foto (la pantalla no se ve) y el anillo
+  sigue la inclinación solo para etiquetar. Recorrer la media esfera da 40–90 fotos (test).
+- **Profundidad TrueDepth en metros**: el iPhone guardó **disparidad (1/m)** con el formato de profundidad (bote a 17 cm →
+  5,9; pared a 70 cm → 1,4; comprobado con el tamaño del bote en la foto). `DepthEncodingCheck` decide por la propia
+  imagen (la pieza, según su máscara o el centro, está más cerca que su alrededor) y la escala y RealityKit leen metros.
+  En el escaneo real: de 22 a 638 rayos coincidentes (MAD 0,7 %).
+- **Todas las fotos TrueDepth con profundidad**: la frontal la daba solo alternando (1 de cada 3); ahora cada foto la
+  pide, al mayor tamaño que la admite, y se reintenta activar la entrega tras confirmar el formato.
+- **Prueba con los escaneos reales (copias)**: cúpula 17:23 + TrueDepth 17:34 combinados → 84 de 84 fotos alineadas,
+  1709 rayos de profundidad. Pero las escalas no cuadran con el Ø 53 mm de internet: hoja Ø 56,5 (+6,5 %), TrueDepth
+  Ø 50,3 (−5,1 %), ARKit ≈ 53,9. Pendiente: medir con regla la hoja impresa (A–B, C–D figuran como 140,00 exactos) y el
+  bote, para saber qué fuente se desvía.

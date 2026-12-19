@@ -25,13 +25,14 @@ final class MotionSampler: @unchecked Sendable {
 
     func stop() { manager.stopDeviceMotionUpdates() }
 
-    func snapshot() -> MotionSnapshot? {
+    /// `frontCamera`: se fotografía con la frontal (TrueDepth), que mira por el lado de la pantalla.
+    func snapshot(frontCamera: Bool = false) -> MotionSnapshot? {
         guard let m = lock.withLock({ latest }) else { return nil }
         let r = m.attitude.rotationMatrix
         let g = SIMD3(m.gravity.x, m.gravity.y, m.gravity.z)
         // El rumbo no sale de `attitude.yaw`: con el teléfono en vertical ese ángulo no está definido.
         guard let h = DeviceHeading.compute(rows: (SIMD3(r.m11, r.m12, r.m13), SIMD3(r.m21, r.m22, r.m23), SIMD3(r.m31, r.m32, r.m33)),
-                                            gravity: g) else { return nil }
+                                            gravity: g, frontCamera: frontCamera) else { return nil }
         let w = m.rotationRate, a = m.userAcceleration
         return MotionSnapshot(gravity: Vector3(x: g.x, y: g.y, z: g.z), headingDegrees: h.headingDegrees,
                               elevationDegrees: h.elevationDegrees,
@@ -155,12 +156,30 @@ final class CaptureModel {
     var alternatingEvery = 3
     var live: MotionSnapshot?
     /// Dispara solo cuando el teléfono está quieto en una dirección sin foto.
-    var autoShutterEnabled = false
+    var autoShutterEnabled = false {
+        didSet { if autoShutterEnabled, !oldValue { autoShutterArmedAt = ProcessInfo.processInfo.systemUptime } }
+    }
+    /// Cuándo se activó AUTO. En el disparo libre la primera foto espera unos segundos: al activarlo la cámara
+    /// frontal te mira a ti, y hay que darle tiempo a girar la pantalla hacia la pieza.
+    private var autoShutterArmedAt: TimeInterval = 0
+    static let freeStartDelay: TimeInterval = 3
     /// Progreso (0…1) de la espera del disparo automático.
     var autoShutterProgress = 0.0
     private var autoShutter = AutoShutter()
     private var ringFollower = RingFollower()
     private let selectionHaptic = UISelectionFeedbackGenerator()
+    private let shotHaptic = UIImpactFeedbackGenerator(style: .rigid)
+    /// La cámara configurada es la frontal (TrueDepth).
+    private(set) var cameraIsFront = false
+    /// Direcciones de las fotos de la sesión (rumbo relativo + inclinación) por grupo de anillos, para el disparo libre:
+    /// la pasada volteada ve otra cara de la pieza y el detalle mira de cerca, así que cada uno solo se compara con los suyos.
+    private var viewDirections: [Int: [SIMD3<Double>]] = [:]
+    private static func viewGroup(_ ring: CaptureRing) -> Int { ring == .flipped ? 1 : ring == .detail ? 2 : 0 }
+
+    /// Disparo libre: con TrueDepth, la pantalla mira a la pieza y no se ve. En vez de anillos y sectores, AUTO dispara
+    /// cada vez que el teléfono se para en una vista a más de 20° de todas las fotos hechas (`FreeViews`); el anillo
+    /// sigue la inclinación solo para etiquetar las fotos.
+    var freeCapture: Bool { captureStyle == .manual && cameraIsFront }
     /// El anillo sigue la inclinación del teléfono (bajo, 45°, superior); volteada y detalle se eligen a mano.
     var ringFollowsTilt = UserDefaults.standard.object(forKey: "ringFollowsTilt") as? Bool ?? true {
         didSet { UserDefaults.standard.set(ringFollowsTilt, forKey: "ringFollowsTilt") }
@@ -381,6 +400,9 @@ final class CaptureModel {
             let config = try await camera.configure(useLiDAR: useLiDAR && hasLiDAR, useStereo: useStereo && hasStereo,
                                                     useTrueDepth: useTrueDepth && hasTrueDepth)
             cameraConfig = config
+            cameraIsFront = useTrueDepth && hasTrueDepth
+            // Al cambiar de cámara con AUTO ya activo, la primera foto libre también espera.
+            autoShutterArmedAt = ProcessInfo.processInfo.systemUptime
             updatePreviewHandler()
             camera.setRing(ring)
             camera.start()
@@ -388,12 +410,15 @@ final class CaptureModel {
             if captureMode == .bayerRaw12, !config.bayerRAWAvailable { captureMode = .heif48 }
         } catch {
             cameraConfig = nil
+            cameraIsFront = false
             cameraError = error.localizedDescription
         }
     }
 
     var depthStrategy: DepthStrategy? {
         guard activeDepthSource != .none, let support = cameraConfig?.depthSupport else { return nil }
+        // TrueDepth: todas las fotos con profundidad (si la cámara no la da a ese tamaño, cambia de formato en cada foto).
+        if activeDepthSource == .truedepth, support != .none { return .perPhoto }
         switch support {
         case .none: return nil
         // El Bayer RAW no lleva profundidad: con RAW siempre se alterna con tomas HEIF con LiDAR.
@@ -403,7 +428,7 @@ final class CaptureModel {
     }
 
     /// Movimiento actual: el de CoreMotion o, en el simulador, el de la cámara simulada.
-    private func currentMotion() -> MotionSnapshot? { camera.simulatedMotion() ?? motion.snapshot() }
+    private func currentMotion() -> MotionSnapshot? { camera.simulatedMotion() ?? motion.snapshot(frontCamera: cameraIsFront) }
 
     /// Bucle de ~16 Hz: guía en pantalla, disparo automático y estado hacia el Mac.
     private func tick() {
@@ -420,18 +445,30 @@ final class CaptureModel {
             live = nil
         }
         // Anillo según la inclinación (modo manual): lo marcado coincide con lo que se fotografía.
-        if captureStyle == .manual, ringFollowsTilt, let s = snapshot,
+        if captureStyle == .manual, ringFollowsTilt || freeCapture, let s = snapshot,
            let next = ringFollower.update(elevation: s.elevationDegrees, time: ProcessInfo.processInfo.systemUptime, current: ring) {
             ring = next
             selectionHaptic.selectionChanged()
         }
         if autoShutterEnabled, let s = snapshot {
             let now = ProcessInfo.processInfo.systemUptime
-            let sector = sector(for: s)
+            let sector: Int?, covered: Bool
+            if freeCapture {
+                // El «sector» es el número de fotos: cambia con cada foto guardada, así que no se repite la misma vista
+                // mientras la última aún se guarda. La primera no hace falta hacerla a mano (ni crear antes la sesión).
+                sector = shotCount == 0 && now - autoShutterArmedAt < Self.freeStartDelay ? nil : shotCount
+                // Sin rumbo de referencia solo se dispara la primera (una sesión retomada espera a una foto a mano).
+                covered = yawReference == nil ? shotCount > 0
+                    : !FreeViews.isNew(FreeViews.direction(yawDegrees: relativeYaw(s.headingDegrees), elevationDegrees: s.elevationDegrees),
+                                       among: viewDirections[Self.viewGroup(ring), default: []])
+            } else {
+                sector = self.sector(for: s)
+                covered = sector.map { coverage[ring, default: []].contains($0) } ?? true
+            }
             let fire = autoShutter.update(.init(
                 time: now, rotationRate: s.rotationRate, acceleration: s.acceleration, sector: sector,
-                sectorCovered: sector.map { coverage[ring, default: []].contains($0) } ?? true,
-                busy: isCapturing || cameraConfig == nil || folder == nil || cameraInterrupted))
+                sectorCovered: covered,
+                busy: isCapturing || cameraConfig == nil || (folder == nil && !freeCapture) || cameraInterrupted))
             let progress = (autoShutter.steadiness(at: now) * 10).rounded() / 10
             if progress != autoShutterProgress { autoShutterProgress = progress }
             if fire { Task { await capture() } }
@@ -446,6 +483,11 @@ final class CaptureModel {
     private func store(_ manifest: SessionManifest?) {
         self.manifest = manifest
         var sectors: [CaptureRing: Set<Int>] = [:], counts: [CaptureRing: Int] = [:]
+        viewDirections = [:]
+        for shot in manifest?.shots ?? [] {
+            guard let yaw = shot.yawDegrees, let pitch = shot.pitchDegrees else { continue }
+            viewDirections[Self.viewGroup(shot.ring), default: []].append(FreeViews.direction(yawDegrees: yaw, elevationDegrees: pitch))
+        }
         for shot in manifest?.shots ?? [] {
             counts[shot.ring, default: 0] += 1
             if let yaw = shot.yawDegrees { sectors[shot.ring, default: []].insert(DeviceHeading.sector(of: yaw, count: Self.sectorsPerRing)) }
@@ -547,7 +589,12 @@ final class CaptureModel {
         guard !isCapturing, cameraConfig != nil else { return }
         guard !cameraInterrupted else { say("La cámara está en pausa: vuelve a scanIT o cierra la otra app", warning: true); return }
         isCapturing = true
-        defer { isCapturing = false }
+        let shotsBefore = shotCount
+        defer {
+            isCapturing = false
+            // Disparo libre: si la foto no llegó a guardarse, la misma vista puede volver a intentarse.
+            if freeCapture, shotCount == shotsBefore { autoShutter.allowRetry() }
+        }
         do {
             if let free = Self.freeBytes(), free < Self.minimumFreeBytes {
                 autoShutterEnabled = false
@@ -585,8 +632,10 @@ final class CaptureModel {
                 }
             }) else { return }
 
+            // Con la pantalla hacia la pieza no se ve el visor: cada foto guardada se nota en la mano.
+            if freeCapture { shotHaptic.impactOccurred() }
             if wantsDepth, shot.depthFile == nil {
-                say("#\(shot.index) guardada, pero sin profundidad LiDAR", warning: true)
+                say("#\(shot.index) guardada, pero sin profundidad \(activeDepthSource.displayName)", warning: true)
             } else if let softWarning {
                 say("#\(shot.index) guardada: \(softWarning)", warning: true)
             } else {

@@ -956,7 +956,13 @@ struct ManualScreen: View {
                 }
                 .controlSize(.large)
             }
-            if model.autoShutterEnabled, model.shotCount == 0 {
+            if model.freeCapture {
+                Text(model.autoShutterEnabled
+                     ? (model.shotCount == 0 ? "Gira la pantalla hacia la pieza: la primera foto se hace a los \(Int(CaptureModel.freeStartDelay)) s, en cuanto estés quieto. "
+                        : "") + "Libre: pasa el teléfono alrededor de la pieza y párate un momento en cada vista; dispara sola (y vibra) cuando la vista está a más de 20° de las otras"
+                     : "Activa AUTO y pasa el teléfono alrededor de la pieza: con TrueDepth no hacen falta anillos")
+                    .font(.caption2).foregroundStyle(.yellow).multilineTextAlignment(.center)
+            } else if model.autoShutterEnabled, model.shotCount == 0 {
                 Text("Haz la primera foto a mano; después dispara sola cuando estés quieto en una dirección sin foto")
                     .font(.caption2).foregroundStyle(.yellow).multilineTextAlignment(.center)
             }
@@ -1045,7 +1051,7 @@ struct CoverageHUD: View {
                 if model.ring == .flipped {
                     Text("Pasada volteada: retira la hoja de calibración").foregroundStyle(.yellow)
                 } else if model.hasTrueDepth, model.useTrueDepth {
-                    Text("TrueDepth: la pantalla mira a la pieza (20–50 cm); sigue la imagen en el Mac (En vivo). Luego, en el Mac, añade estas fotos al escaneo normal de la pieza").foregroundStyle(.secondary)
+                    Text("TrueDepth: la pantalla mira a la pieza (20–50 cm) y el anillo sigue la inclinación solo; sigue la imagen en el Mac (En vivo). Luego, en el Mac, añade estas fotos al escaneo normal de la pieza").foregroundStyle(.secondary)
                 } else if model.hasStereo, model.useStereo {
                     Text("Estéreo: el Mac comprueba la escala con la profundidad de las dos cámaras; con la hoja, mide cuánto acierta").foregroundStyle(.secondary)
                 } else if !model.hasLiDAR || !model.useLiDAR {

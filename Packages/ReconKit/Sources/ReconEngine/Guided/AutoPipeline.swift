@@ -386,8 +386,10 @@ public enum AutoPipeline {
                     var done: [String] = []
                     let current = try folder.readManifest()
                     if current.hasDepth {
-                        do { _ = try DepthFusion.estimateAndStore(folder: folder); done.append("LiDAR") }
-                        catch { report.warnings.append("Escala LiDAR: \(error.localizedDescription)") }
+                        let metric = current.depthSourcesUsed.filter(\.isMetric)
+                        let name = metric.map(\.displayName).joined(separator: " + ")
+                        do { _ = try DepthFusion.estimateAndStore(folder: folder); done.append(name.isEmpty ? "profundidad" : name) }
+                        catch { report.warnings.append("Escala \(name.isEmpty ? "por profundidad" : name): \(error.localizedDescription)") }
                     }
                     try checkCancelled()
                     if current.hasStereoDepth {

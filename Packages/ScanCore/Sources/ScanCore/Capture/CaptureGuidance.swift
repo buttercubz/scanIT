@@ -20,7 +20,10 @@ public enum DeviceHeading {
     ///     con un marco de referencia de Z vertical (`xArbitraryZVertical`).
     ///   - gravity: `CMDeviceMotion.gravity` en el marco del dispositivo. Sirve para la elevación y para saber
     ///     en qué sentido transforma la matriz (referencia → dispositivo o al revés) sin depender de la convención.
-    public static func compute(rows: (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>), gravity: SIMD3<Double>) -> Result? {
+    ///   - frontCamera: se fotografía con la cámara frontal (TrueDepth), que mira por el lado de la pantalla: sin esto,
+    ///     con la pantalla hacia la pieza la inclinación saldría al revés (mirar en picado contaría como mirar hacia arriba).
+    public static func compute(rows: (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>), gravity: SIMD3<Double>,
+                               frontCamera: Bool = false) -> Result? {
         let gLength = simd_length(gravity)
         guard gLength > 1e-6 else { return nil }
         let g = gravity / gLength
@@ -38,7 +41,7 @@ public enum DeviceHeading {
             top = SIMD3(rows.0.y, rows.1.y, rows.2.y)
             screen = SIMD3(rows.0.z, rows.1.z, rows.2.z)
         }
-        let camera = -screen // la cámara trasera mira por −Z
+        let camera = frontCamera ? screen : -screen // la trasera mira por −Z; la frontal, por +Z
         let sinElevation = max(-1, min(1, camera.z))
         let cosElevation = (1 - sinElevation * sinElevation).squareRoot()
         // En picado, el borde superior apunta hacia delante; mirando hacia arriba, hacia atrás.
@@ -60,6 +63,31 @@ public enum DeviceHeading {
         guard count > 0 else { return 0 }
         let step = 360.0 / Double(count)
         return min(count - 1, max(0, Int(relative(relativeDegrees, to: 0) / step)))
+    }
+}
+
+/// Disparo libre (modo manual con TrueDepth): sin anillos ni sectores, cada foto nueva tiene que mirar la pieza desde una
+/// dirección a más de `minimumSeparationDegrees` de todas las anteriores. Se pasa el teléfono alrededor de la pieza,
+/// parándose un momento en cada vista, y dispara solo; quedarse quieto donde ya hay foto no repite.
+public enum FreeViews {
+    /// 20°: unas 60 vistas cubren la media esfera de arriba, como la cúpula guiada, y vecinas que se solapan de sobra.
+    public static let minimumSeparationDegrees = 20.0
+
+    /// Dirección de vista (unitaria) para un rumbo relativo y una elevación, en grados.
+    public static func direction(yawDegrees: Double, elevationDegrees: Double) -> SIMD3<Double> {
+        let y = yawDegrees * .pi / 180, e = elevationDegrees * .pi / 180
+        return SIMD3(cos(e) * cos(y), cos(e) * sin(y), sin(e))
+    }
+
+    /// Ángulo en grados hasta la vista más cercana; `nil` si aún no hay ninguna.
+    public static func nearestSeparationDegrees(from d: SIMD3<Double>, to views: [SIMD3<Double>]) -> Double? {
+        guard let best = views.map({ simd_dot($0, d) }).max() else { return nil }
+        return acos(max(-1, min(1, best))) * 180 / .pi
+    }
+
+    /// La dirección `d` aún no tiene foto: está a más de `minimumSeparationDegrees` de todas.
+    public static func isNew(_ d: SIMD3<Double>, among views: [SIMD3<Double>], minimumSeparationDegrees: Double = minimumSeparationDegrees) -> Bool {
+        (nearestSeparationDegrees(from: d, to: views) ?? .infinity) >= minimumSeparationDegrees
     }
 }
 

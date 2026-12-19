@@ -140,7 +140,7 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         guard let high = candidates.max(by: { Self.area(Self.maxDims($0)) < Self.area(Self.maxDims($1)) }) else {
             throw CameraError.configuration("sin formatos")
         }
-        let highPlan = ShotPlan(format: high, dimensions: Self.maxDims(high))
+        var highPlan = ShotPlan(format: high, dimensions: Self.maxDims(high))
 
         // 1. Entradas, salidas y formato de máxima resolución.
         session.beginConfiguration()
@@ -181,6 +181,13 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             }
         }
 
+        // TrueDepth: esas fotos valen por su profundidad (el detalle lo pone el escaneo normal con la trasera), así que
+        // todas la llevan, al mayor tamaño que la admite, en vez de una de cada tres.
+        if trueDepth != nil, support == .alternating, let depthPlan {
+            highPlan = depthPlan
+            support = .perPhoto
+        }
+
         // 3. Estado final: máxima resolución; la profundidad queda activada solo si va en todas las fotos.
         session.beginConfiguration()
         do {
@@ -205,6 +212,13 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             device.unlockForConfiguration()
         }
         session.commitConfiguration()
+        // `isDepthDataDeliverySupported` solo refleja lo confirmado: si dentro de la transacción aún decía que no, se
+        // vuelve a intentar ya con el formato activo.
+        if support == .perPhoto, !photoOutput.isDepthDataDeliveryEnabled, photoOutput.isDepthDataDeliverySupported {
+            session.beginConfiguration()
+            photoOutput.isDepthDataDeliveryEnabled = true
+            session.commitConfiguration()
+        }
         if support == .perPhoto, !photoOutput.isDepthDataDeliveryEnabled {
             // La salida no llegó a activar la profundidad a 48 MP: se alterna con el tamaño que sí funcionó.
             support = depthPlan == nil ? .none : .alternating

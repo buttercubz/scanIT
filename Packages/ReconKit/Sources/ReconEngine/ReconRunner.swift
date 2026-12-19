@@ -289,6 +289,12 @@ public final class ReconRunner: @unchecked Sendable {
         options.useDepth = settings.useLiDARDepth && manifest.hasDepth
         // Solo la profundidad en metros (LiDAR, TrueDepth): la estéreo o relativa no entra en la reconstrucción.
         options.depthShots = Set(manifest.shots.filter { manifest.hasMetricDepth($0) }.map(\.index))
+        if manifest.shots.contains(where: { $0.depthSource == .truedepth }) {
+            options.trueDepthEncoding = DepthEncodingCheck.trueDepthEncoding(folder: folder, manifest: manifest).encoding
+            if options.trueDepthEncoding == .inverseMeters {
+                emit(.log("Profundidad TrueDepth guardada como disparidad (1/m): se pasa a metros"))
+            }
+        }
         let factory = try SampleFactory(folder: folder, options: options)
         factory.onAuxiliaryFailure = { id, reason in emit(.log("Foto #\(id): \(reason); se usa sin ese dato")) }
         let loaded = Counter()
