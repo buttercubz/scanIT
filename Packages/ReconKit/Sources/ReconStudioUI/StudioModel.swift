@@ -838,14 +838,24 @@ public final class StudioModel {
         }
         Task {
             do {
-                let r = try await Task.detached(priority: .userInitiated) {
-                    try await PartMasks.regenerate(folder: folder, progress: report)
+                let (r, carve) = try await Task.detached(priority: .userInitiated) {
+                    let r = try await PartMasks.regenerate(folder: folder, progress: report)
+                    // Con las siluetas nuevas, la malla ya reconstruida pierde los restos de hoja pegados a la base.
+                    return (r, try? SilhouetteCarve.build(folder: folder))
                 }.value
                 let total = r.shots.count + r.failed.count
-                say(r.failed.isEmpty
-                    ? "Pieza aislada en las \(total) fotos. Se usará al volver a procesar"
-                    : "Pieza aislada en \(r.shots.count) de \(total) fotos (las demás conservan su máscara). Se usará al volver a procesar")
+                var text = r.failed.isEmpty ? "Pieza aislada en las \(total) fotos"
+                    : "Pieza aislada en \(r.shots.count) de \(total) fotos (las demás conservan su máscara)"
+                if let carve, carve.removedPartVertices > 0 {
+                    text += "; quitados de la malla los restos de hoja pegados a la base"
+                }
+                say(text + ". Las máscaras se usarán al volver a procesar")
                 refresh(id)
+                if let carve, carve.removedPartVertices > 0 {
+                    assistant.invalidate(folder: folder)
+                    cropRevision += 1
+                    if let item = sessions.first(where: { $0.id == id }) { rebuildSTL(item, because: "sin restos de hoja") }
+                }
             } catch {
                 say("No se pudieron recalcular las máscaras: \(error.localizedDescription)")
             }

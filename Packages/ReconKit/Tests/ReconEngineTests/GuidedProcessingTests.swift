@@ -1,3 +1,4 @@
+import CoreImage
 import Foundation
 import simd
 import Testing
@@ -249,6 +250,63 @@ struct GuidedProcessingTests {
         // Sin nada por encima (pieza plana y fina), no se toca nada.
         let flat = Array(triangles[boxCount...])
         #expect(MeshCrop.removeSkirt(flat, positions: &positions, plane: plane, millimetersPerUnit: 1).count == flat.count)
+    }
+
+    /// Un trozo de hoja levantado junto al pie (más alto que una solapa) solo se va si las fotos dicen que cae fuera de
+    /// la silueta de la pieza; algo marcado fuera pero alto (un cable que la máscara no recogió) no se toca, y la base
+    /// sigue cerrándose.
+    @Test func remnantOutsideTheSilhouetteIsRemovedOnlyNearTheBase() {
+        let (boxPositions, boxIndices) = Self.box(min: [-20, 0, -20], max: [20, 40, 20], offset: 0)
+        var positions = boxPositions.map { SIMD3<Double>($0) }
+        var triangles: [SIMD3<UInt32>] = stride(from: 0, to: boxIndices.count, by: 3).map {
+            SIMD3(boxIndices[$0], boxIndices[$0 + 1], boxIndices[$0 + 2])
+        }
+        let boxCount = triangles.count
+        func patch(x: Double, y: Double) -> [SIMD3<UInt32>] {
+            let base = UInt32(positions.count)
+            for i in 0...10 { for j in 0...10 { positions.append([x + Double(i), y + 0.1 * Double(j), -5 + Double(j)]) } }
+            var out: [SIMD3<UInt32>] = []
+            for i in 0..<10 { for j in 0..<10 {
+                let a = base + UInt32(i * 11 + j), b = a + 1, c = a + 11, d = c + 1
+                out += [SIMD3(a, b, d), SIMD3(a, d, c)]
+            } }
+            return out
+        }
+        let lump = patch(x: 23, y: 3.5) // 3,5–4,5 mm: no es solapa (> 1,5 mm) y entra en la huella sin las fotos
+        let lumpVertices = (boxPositions.count..<positions.count)
+        let cable = patch(x: 23, y: 25) // alto: fuera de la franja de la base
+        let cableVertices = (lumpVertices.upperBound..<positions.count)
+        triangles += lump + cable
+        let plane = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0, capsBase: true, baseDrop: 0.5, millimetersPerUnit: 1)
+
+        var p1 = positions
+        #expect(MeshCrop.removeSkirt(triangles, positions: &p1, plane: plane, millimetersPerUnit: 1).count == triangles.count,
+                "sin las siluetas, el trozo levantado se queda")
+        var carved = [Bool](repeating: false, count: positions.count)
+        for v in lumpVertices { carved[v] = true }
+        for v in cableVertices { carved[v] = true }
+        var p2 = positions
+        let kept = MeshCrop.removeSkirt(triangles, positions: &p2, plane: plane, millimetersPerUnit: 1, carved: carved)
+        #expect(kept.count == boxCount + cable.count, "se va el trozo de hoja; el «cable» alto no")
+        #expect(Array(kept[..<boxCount]) == Array(triangles[..<boxCount]), "la caja entera")
+    }
+
+    @Test func silhouetteVotesNeedEnoughViewsAndAClearMajority() {
+        let votes = SilhouetteCarve.Votes(seen: [10, 10, 2, 10], outside: [6, 5, 2, 0], cameras: 10)
+        #expect(SilhouetteCarve.decide(votes) == [true, false, false, false])
+    }
+
+    @Test func silhouetteRasterKeepsTheImageUpright() throws {
+        // Máscara de 20 × 40 con la mitad de arriba blanca: arriba es pieza, abajo no.
+        var values = [UInt8](repeating: 0, count: 20 * 40)
+        for i in 0..<(20 * 20) { values[i] = 255 }
+        let url = FileManager.default.temporaryDirectory.appending(path: "raster-\(UUID().uuidString).tif")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try AuxiliaryImageIO.writeMaskTIFF(values: values, width: 20, height: 40, to: url)
+        let raster = try #require(SilhouetteCarve.Raster(url: url, longSide: 40, dilation: 0, context: CIContext()))
+        #expect(raster.width == 20 && raster.height == 40)
+        #expect(raster.inside(u: 0.5, v: 0.25))
+        #expect(!raster.inside(u: 0.5, v: 0.75))
     }
 
     /// Captura guiada: sin el recorte de RealityKit (infla la superficie), salvo si la pieza se movió entre pasadas

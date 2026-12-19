@@ -492,3 +492,28 @@ Causas y arreglos:
   de placa en una escuadra sintética); se puede quitar con las máscaras y las poses (lo que se proyecta fuera de la
   pieza en la mayoría de las fotos). El contorno en vivo con Vision no se puede probar en el simulador (usa la escena):
   sin probar en el iPhone real.
+
+## Restos de hoja pegados a la base (petición del usuario)
+
+- **Qué pasaba**: a veces RealityKit deja un trozo de hoja levantado junto al pie de la pieza, más alto que una solapa
+  (la limpieza de solapas solo quita lo que queda a ≤ 1,5 mm del corte), y acaba en el STL: escuadra sintética de
+  70 × 45 mm medida 81,8 × 56,3, con o sin máscaras.
+- **`SilhouetteCarve`**: con las máscaras de la pieza (`_part.tif`, 640 px, margen 0,4 %) y las poses de RealityKit
+  se cuenta, por vértice, en cuántas fotos se ve y en cuántas cae fuera de la silueta; fuera en ≥ 60 % (y visto en
+  ≥ 4 fotos) es resto. Se guarda en `exports/silhouette.json` (ligado a la malla por número de vértices y triángulos) y
+  lo aplica `MeshCrop.removeSkirt`: los restos no cuentan para la huella de la pieza, se quitan si quedan fuera de ella
+  y solo hasta 8 mm sobre el corte, y su borde baja al plano para que la tapa cierre la base.
+- **Por qué esos límites** (medido):
+  - Quitando a cualquier altura, en el hub se comía el cable (552 vértices a 78–88 mm: Vision no siempre recoge el
+    cable entero y cae fuera en la mitad de las fotos). Con la franja de 8 mm, en el hub solo toca 2 vértices: misma
+    malla, cerrada, 123 mm con el cable.
+  - Quitando también lo que queda dentro de la huella, la base quedaba abierta y la pieza perdía 1,8 mm de alto.
+  - Con un margen de silueta de 1,2 % sobrevivían restos a ~4 mm de la pieza.
+- **Resultado** (escuadra sintética, nominal 70 × 45 mm, Ø y grosor sin cambios, siempre cerrada):
+  sin máscaras 81,8 × 56,3 → 70,8 × 45,8; máscaras de Vision 82,3 × 59,6 → 72,3 × 47,6; proceso automático completo
+  77,0 × 51,2 → 72,9 × 47,3; con máscaras exactas o de la hoja, sin cambios (70,4 × 45,4 y 70,6 × 45,4). En la
+  verdad sintética, ninguno de los vértices quitados era de la pieza.
+- Se calcula en el paso «Aislando la pieza» del proceso automático y al pulsar «Aislar la pieza» (que además rehace el
+  STL al momento). Solo con la hoja de calibración (hace falta su plano y los mm por unidad).
+- **Pendiente**: queda a veces una aleta fina en la tapa (+1…3 mm en una esquina); sin hoja (solo la mesa de ARKit) no
+  se aplica.

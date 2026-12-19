@@ -27,6 +27,8 @@ USO
   scanit masks <sesión> [--no-mesh] [--out <carpeta>]
                                               recalcula las máscaras de la pieza (no de la hoja); con --out
                                               las deja en esa carpeta sin tocar la sesión
+  scanit carve <sesión> [--stats]             quita de la malla los restos que caen fuera de la silueta de la pieza
+                                              en la mayoría de las fotos (trozos de hoja pegados a la base)
   scanit compare <sesión sintética>           superficie reconstruida frente a la verdad (escena de `synth --sheet [--part bracket]`)
   scanit diagnose <sesión> [--no-images]       diagnóstico: huecos, cobertura, rasgos, cotas → exports/diagnostics.json
   scanit dims <sesión> list | clear | add --name N --kind distance|diameter|thickness|overall --nominal MM
@@ -688,6 +690,75 @@ func main() async throws {
                    report.shots.count + report.failed.count, methods.map { "\($0.key) \($0.value)" }.sorted().joined(separator: ", "),
                    report.regionSource, report.seconds))
         if !report.failed.isEmpty { say("  Sin máscara de la pieza: \(report.failed.map(String.init).joined(separator: ", "))") }
+
+    case "carve":
+        let folder = SessionFolder(root: try rest.url(0))
+        if rest.flags.contains("stats") {
+            let manifest = try folder.readManifest()
+            let loaded = try PartGeometry.load(folder: folder, applyCrop: false)
+            guard let votes = SilhouetteCarve.votes(folder: folder, manifest: manifest, mesh: loaded.mesh, tableUp: loaded.tableUp) else {
+                throw CLIError.invalid("sin poses o sin bastantes fotos con máscara de la pieza (scanit masks)")
+            }
+            var histogram = [Int](repeating: 0, count: 11)
+            for (seen, out) in zip(votes.seen, votes.outside) where seen >= 4 {
+                histogram[Int((Double(out) / Double(seen) * 10).rounded(.down))] += 1
+            }
+            say("Fotos: \(votes.cameras) · vértices vistos en ≥ 4: \(histogram.reduce(0, +)) de \(votes.seen.count)")
+            for (k, n) in histogram.enumerated() { say(String(format: "  fuera en %3d %%+: %d", k * 10, n)) }
+            // Dónde caen (sistema de la pieza, mm) los vértices que se quitarían dentro del volumen de la pieza.
+            if let crop = PartGeometry.currentCrop(folder: folder, manifest: manifest, alignment: ARKitAlignmentFile.load(folder), rawMesh: loaded.mesh) {
+                let frame = PartFrame.make(manifest: manifest, mesh: loaded.mesh, tableUp: loaded.tableUp)
+                let remove = SilhouetteCarve.decide(votes)
+                var zs: [Double] = [], all: [Double] = []
+                for (i, p) in loaded.mesh.positions.enumerated() {
+                    let q = SIMD3<Double>(p)
+                    guard crop.containsLaterally(q), crop.planes.allSatisfy({ $0.distance(q) >= 0 }) else { continue }
+                    let z = frame.apply(q).z
+                    all.append(z)
+                    if remove[i] { zs.append(z) }
+                }
+                all.sort(); zs.sort()
+                func pct(_ a: [Double], _ q: Double) -> Double { a.isEmpty ? .nan : a[min(a.count - 1, Int(Double(a.count - 1) * q))] }
+                say(String(format: "  Altura en la pieza (mm): pieza %.1f…%.1f · quitados P0 %.1f P25 %.1f P50 %.1f P75 %.1f P100 %.1f",
+                           pct(all, 0), pct(all, 1), pct(zs, 0), pct(zs, 0.25), pct(zs, 0.5), pct(zs, 0.75), pct(zs, 1)))
+                // Escena sintética con verdad: ¿lo quitado es pieza (dentro de su caja) o entorno?
+                if let e = manifest.markerScale, let truth = try? JSONDecoder().decode(Synth.Truth.self, from: Data(contentsOf: folder.root.appending(path: "truth/truth.json"))),
+                   let size = truth.sizeInSheetFrameMillimeters {
+                    let k = 1000 * e.factor, r = e.rotation
+                    let t = SIMD3(e.sheetTranslationMillimeters[0], e.sheetTranslationMillimeters[1], e.sheetTranslationMillimeters[2])
+                    var onPart = 0, outside = 0, onPartZ: [Double] = []
+                    for (i, p) in loaded.mesh.positions.enumerated() where remove[i] {
+                        let q = r.act(k * SIMD3<Double>(p)) + t
+                        guard q.z > 0.3 else { continue }
+                        if abs(q.x) <= Double(size[0]) / 2 + 0.6, abs(q.y) <= Double(size[1]) / 2 + 0.6, q.z <= Double(size[2]) + 0.6 {
+                            onPart += 1; onPartZ.append(q.z)
+                        } else { outside += 1 }
+                    }
+                    // Votos de lo que no es pieza dentro del volumen (lo que debería irse).
+                    var junk = [Int](repeating: 0, count: 11), junkSeen = [Int]()
+                    for (i, p) in loaded.mesh.positions.enumerated() {
+                        let q0 = SIMD3<Double>(p)
+                        guard crop.containsLaterally(q0), crop.planes.allSatisfy({ $0.distance(q0) >= 0 }) else { continue }
+                        let q = r.act(k * q0) + t
+                        guard q.z > 0.3, !(abs(q.x) <= Double(size[0]) / 2 + 0.6 && abs(q.y) <= Double(size[1]) / 2 + 0.6) else { continue }
+                        let seen = Int(votes.seen[i]), out = Int(votes.outside[i])
+                        junkSeen.append(seen)
+                        if seen > 0 { junk[Int(Double(out) / Double(seen) * 10)] += 1 }
+                    }
+                    junkSeen.sort()
+                    say("  Entorno dentro del volumen: \(junkSeen.count) vértices (vistos P50 \(junkSeen.isEmpty ? 0 : junkSeen[junkSeen.count / 2])) · fuera en 0…100 %: \(junk)")
+                    onPartZ.sort()
+                    say(String(format: "  Verdad: quitados sobre la pieza %d (z P50 %.1f mm, máx %.1f) · fuera de ella %d", onPart,
+                               pct(onPartZ, 0.5), pct(onPartZ, 1), outside))
+                }
+            }
+        }
+        guard let carve = try SilhouetteCarve.build(folder: folder) else {
+            say("No se quitó nada (sin poses, sin máscaras de la pieza, sin recorte o quitaría demasiado de la pieza).")
+            break
+        }
+        say(String(format: "Fuera de la silueta: %d vértices de la pieza de %d (%.1f %%), con %d fotos", carve.removedPartVertices,
+                   carve.partVertices, 100 * Double(carve.removedPartVertices) / Double(max(1, carve.partVertices)), carve.cameras))
 
     case "bias":
         // Solo lectura: no escribe nada en la sesión (vale para la biblioteca real).

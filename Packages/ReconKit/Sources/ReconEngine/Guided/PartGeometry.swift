@@ -29,13 +29,15 @@ public enum PartGeometry {
               crop.enabled else {
             return loaded
         }
-        let (mesh, report) = MeshCrop.apply(crop, to: obj.mesh)
+        // Restos de hoja pegados a la pieza que caen fuera de su silueta en las fotos (si se calcularon para esta malla).
+        let carved = SilhouetteCarve.load(folder).flatMap { $0.matches(obj.mesh) ? $0.removalMask(count: obj.mesh.positions.count) : nil }
+        let (mesh, report) = MeshCrop.apply(crop, to: obj.mesh, carved: carved)
         // Un recorte que se lleva casi todo es un volumen mal medido: mejor la malla entera que una pieza mutilada.
         guard report.trianglesAfter >= max(100, report.trianglesBefore / 20) else { return loaded }
         loaded.mesh = mesh
         loaded.crop = crop
         loaded.cropReport = report
-        if includeTexturing { loaded.textured = MeshCrop.applyTextured(crop, to: obj) }
+        if includeTexturing { loaded.textured = MeshCrop.applyTextured(crop, to: obj, carved: carved) }
         return loaded
     }
 

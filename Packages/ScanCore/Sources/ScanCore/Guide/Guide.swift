@@ -150,6 +150,7 @@ public enum Guide {
                 "Debajo están los ajustes de reconstrucción (detalle, máscaras…); «Volver a procesar» lo rehace con ellos.",
                 "Las máscaras de la pieza y su volumen dejan fuera la hoja, la mesa, el suelo y lo que haya alrededor.",
                 "En capturas sobre la hoja hechas con una versión anterior del iPhone, el proceso recalcula antes las máscaras de la pieza (las antiguas abrazaban la hoja entera).",
+                "Con esas máscaras, al aislar la pieza también quita los trozos de hoja que se quedan pegados a la base: lo que, en la mayoría de las fotos, cae fuera de la silueta de la pieza.",
             ]),
         GuideStep(
             id: "fotos", symbol: "photo.on.rectangle", title: "Revisa las fotos",
@@ -157,7 +158,7 @@ public enum Guide {
             points: [
                 "«Analizar y podar» descarta fotos movidas, quemadas o repetidas.",
                 "«Máscaras» superpone a cada foto el recorte de la pieza.",
-                "«Aislar la pieza» recalcula esas máscaras para que recorten solo la pieza (sin hoja ni mesa), mirando alrededor de la pieza ya reconstruida. Se usan al volver a procesar: igual de precisa, sin restos de hoja y más rápido.",
+                "«Aislar la pieza» recalcula esas máscaras para que recorten solo la pieza (sin hoja ni mesa), mirando alrededor de la pieza ya reconstruida, y quita al momento de la malla los trozos de hoja pegados a la base. Al volver a procesar se usan también para reconstruir: igual de precisa y más rápido.",
                 "Haz clic en una foto para excluirla o volver a incluirla: lo que decidas a mano se respeta.",
             ]),
         GuideStep(

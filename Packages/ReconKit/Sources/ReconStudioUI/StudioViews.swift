@@ -561,7 +561,7 @@ struct PhotosView: View {
                         Button { model.includeAll() } label: { Label("Incluir todas", systemImage: "checkmark.circle") }
                             .help("Incluir todas: vuelve a usar las fotos excluidas")
                         Button { model.regeneratePartMasks() } label: { Label("Aislar la pieza", systemImage: "person.crop.rectangle.badge.plus") }
-                            .help("Aislar la pieza: recalcula en cada foto la máscara de la pieza sola (sin la hoja ni la mesa). Se usa al volver a procesar: sale igual de precisa, sin restos de hoja y más rápido")
+                            .help("Aislar la pieza: recalcula en cada foto la máscara de la pieza sola (sin la hoja ni la mesa) y quita de la malla los trozos de hoja pegados a la base. Al volver a procesar se usan también para reconstruir: igual de precisa y más rápido")
                             .disabled(model.partMasksProgress != nil)
                     }
                     .labelStyle(AdaptiveLabelStyle(compact: compact))

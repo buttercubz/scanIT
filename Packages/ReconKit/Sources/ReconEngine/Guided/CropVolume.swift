@@ -159,7 +159,9 @@ public enum MeshCrop {
 
     /// Recorta: corte exacto por los planos de mesa, fuera lo que queda fuera del cilindro, fuera los trozos sueltos
     /// pequeños y, si el corte es la base de la pieza, tapa plana.
-    public static func apply(_ volume: CropVolume, to mesh: TriangleMesh, minComponentFraction: Double = 0.03) -> (TriangleMesh, Report) {
+    /// `carved` (por vértice de `mesh`): restos que caen fuera de la silueta de la pieza en las fotos (`SilhouetteCarve`).
+    public static func apply(_ volume: CropVolume, to mesh: TriangleMesh, minComponentFraction: Double = 0.03,
+                             carved: [Bool]? = nil) -> (TriangleMesh, Report) {
         var positions = mesh.positions.map { SIMD3<Double>($0) }
         var triangles: [SIMD3<UInt32>] = stride(from: 0, to: mesh.indices.count - 2, by: 3).map {
             SIMD3(mesh.indices[$0], mesh.indices[$0 + 1], mesh.indices[$0 + 2])
@@ -174,8 +176,12 @@ public enum MeshCrop {
         }
 
         // Solapas de hoja que se quedan pegadas al pie de la pieza (por encima del corte, fuera de su huella).
+        // Con `carved`, también los restos (un trozo de hoja levantado, más alto que una solapa) que caen fuera de la
+        // silueta de la pieza en las fotos y fuera de su huella.
         for plane in volume.planes where plane.capsBase && plane.baseDrop != nil {
-            if let k = plane.millimetersPerUnit { triangles = removeSkirt(triangles, positions: &positions, plane: plane, millimetersPerUnit: k) }
+            if let k = plane.millimetersPerUnit {
+                triangles = removeSkirt(triangles, positions: &positions, plane: plane, millimetersPerUnit: k, carved: carved)
+            }
         }
 
         let (kept, removed) = dropSmallComponents(triangles, positions: positions, minFraction: minComponentFraction)
@@ -224,7 +230,15 @@ public enum MeshCrop {
 
     /// Recorte aproximado del OBJ texturizado (por triángulos enteros, sin cortar): para las imágenes con textura y
     /// el visor. La geometría que se exporta sale de `apply`.
-    public static func applyTextured(_ volume: CropVolume, to obj: OBJModel, minComponentFraction: Double = 0.03) -> OBJModel {
+    /// Triángulo de un resto: dos o tres de sus vértices caen fuera de la silueta (los vértices que crea el corte no
+    /// están en `carved` y cuentan como dentro).
+    static func isCarved(_ t: SIMD3<UInt32>, _ carved: [Bool]) -> Bool {
+        func c(_ v: UInt32) -> Int { Int(v) < carved.count && carved[Int(v)] ? 1 : 0 }
+        return c(t.x) + c(t.y) + c(t.z) >= 2
+    }
+
+    public static func applyTextured(_ volume: CropVolume, to obj: OBJModel, minComponentFraction: Double = 0.03,
+                                     carved: [Bool]? = nil) -> OBJModel {
         let p = obj.mesh.positions.map { SIMD3<Double>($0) }
         let n = obj.mesh.triangleCount
         var keep = [Bool](repeating: false, count: n)
@@ -232,6 +246,10 @@ public enum MeshCrop {
         var original: [Int] = []
         for t in 0..<n {
             let i = SIMD3(obj.mesh.indices[3 * t], obj.mesh.indices[3 * t + 1], obj.mesh.indices[3 * t + 2])
+            if let carved, carved.count == p.count, isCarved(i, carved), volume.planes.contains(where: { plane in
+                guard plane.capsBase, let k = plane.millimetersPerUnit else { return false }
+                return max(plane.distance(p[Int(i.x)]), plane.distance(p[Int(i.y)]), plane.distance(p[Int(i.z)])) < SilhouetteCarve.baseBandMillimeters / k
+            }) { continue }
             let c = (p[Int(i.x)] + p[Int(i.y)] + p[Int(i.z)]) / 3
             guard volume.containsLaterally(c), volume.planes.allSatisfy({ $0.distance(c) >= 0 }) else { continue }
             triangles.append(i)
@@ -332,9 +350,19 @@ public enum MeshCrop {
     /// Solapas de hoja pegadas al pie: triángulos que no suben más de 1,5 mm sobre el corte y caen fuera de la huella
     /// (con 2 mm de margen) de lo que hay a más de 3 mm. Se quitan y el borde que dejan baja al plano del corte para que
     /// la tapa lo cierre. Si no hay nada por encima (pieza plana y fina), no se toca.
+    ///
+    /// Con `carved` (vértices fuera de la silueta de la pieza en las fotos, `SilhouetteCarve`), los restos no cuentan para
+    /// la huella y se quitan si quedan fuera de ella hasta `SilhouetteCarve.baseBandMillimeters` sobre el corte; su borde
+    /// también baja al plano.
     static func removeSkirt(_ triangles: [SIMD3<UInt32>], positions: inout [SIMD3<Double>], plane: CropVolume.Plane,
-                            millimetersPerUnit k: Double) -> [SIMD3<UInt32>] {
+                            millimetersPerUnit k: Double, carved: [Bool]? = nil) -> [SIMD3<UInt32>] {
         guard k > 0 else { return triangles }
+        // Para la huella basta con que un vértice caiga fuera de la silueta (un borde de resto no la agranda); fuera
+        // de la huella, lejos de la pieza, también basta uno para quitarlo.
+        func touchesRemnant(_ t: SIMD3<UInt32>) -> Bool {
+            guard let carved else { return false }
+            return [t.x, t.y, t.z].contains { Int($0) < carved.count && carved[Int($0)] }
+        }
         let n = simd_normalize(plane.n)
         let helper: SIMD3<Double> = abs(n.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
         let u = simd_normalize(simd_cross(helper, n)), v = simd_cross(n, u)
@@ -345,7 +373,7 @@ public enum MeshCrop {
         // Huella de lo que sube de 3 mm: los triángulos enteros rasterizados (una malla diezmada tiene caras grandes y
         // pocos vértices; con solo los vértices quedarían huecos en la huella).
         var footprint = Set<SIMD2<Int32>>()
-        for t in triangles {
+        for t in triangles where !touchesRemnant(t) {
             let a = positions[Int(t.x)], b = positions[Int(t.y)], c = positions[Int(t.z)]
             guard max(plane.distance(a), plane.distance(b), plane.distance(c)) > upper else { continue }
             let longest = max(simd_distance(a, b), simd_distance(b, c), simd_distance(c, a))
@@ -360,13 +388,26 @@ public enum MeshCrop {
         for c in footprint {
             for dx in Int32(-2)...2 { for dy in Int32(-2)...2 where dx * dx + dy * dy <= 4 { dilated.insert(c &+ SIMD2(dx, dy)) } }
         }
+        let remnantBand = SilhouetteCarve.baseBandMillimeters / k
         var kept: [SIMD3<UInt32>] = []
         kept.reserveCapacity(triangles.count)
         var removed = 0
+        // Vértices de los restos quitados: su borde puede quedar más alto que una solapa y también se baja al plano.
+        var remnantVertices = Set<UInt32>()
         for t in triangles {
             let a = positions[Int(t.x)], b = positions[Int(t.y)], c = positions[Int(t.z)]
-            if max(plane.distance(a), plane.distance(b), plane.distance(c)) < band, !dilated.contains(key((a + b + c) / 3)) {
+            let centroid = key((a + b + c) / 3)
+            let outside = !dilated.contains(centroid)
+            if outside, max(plane.distance(a), plane.distance(b), plane.distance(c)) < band {
                 removed += 1
+                continue
+            }
+            // Un resto ya está marcado fuera de la silueta en las fotos: basta con que quede fuera de la huella sin margen.
+            // Solo junto a la base: lo que queda de hoja está ahí, y más arriba una pieza fina (un cable) puede caer fuera
+            // de una máscara que no la recoge entera.
+            if !footprint.contains(centroid), touchesRemnant(t), max(plane.distance(a), plane.distance(b), plane.distance(c)) < remnantBand {
+                removed += 1
+                remnantVertices.formUnion([t.x, t.y, t.z])
                 continue
             }
             kept.append(t)
@@ -379,7 +420,8 @@ public enum MeshCrop {
             guard !directed.contains(UInt64(q) << 32 | UInt64(p)) else { continue }
             for i in [p, q] {
                 let d = plane.distance(positions[Int(i)])
-                if d > 0, d < band * 1.001 { positions[Int(i)] -= d * n }
+                let limit = remnantVertices.contains(i) ? remnantBand : band * 1.001
+                if d > 0, d < limit { positions[Int(i)] -= d * n }
             }
         }
         return kept

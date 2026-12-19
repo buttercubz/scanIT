@@ -410,7 +410,12 @@ public enum AutoPipeline {
                     guard let crop = PartGeometry.currentCrop(folder: folder, manifest: m, alignment: ARKitAlignmentFile.load(folder)) else {
                         throw Skip(reason: "sin alineación de ARKit")
                     }
-                    return crop.enabled ? "volumen de la pieza listo" : "desactivado por el usuario"
+                    guard crop.enabled else { return "desactivado por el usuario" }
+                    // Restos de hoja pegados a la base que caen fuera de la silueta de la pieza en las fotos.
+                    if let carve = try? SilhouetteCarve.build(folder: folder), carve.removedPartVertices > 0 {
+                        return "volumen de la pieza listo · restos de hoja fuera de la silueta quitados (\(carve.removedPartVertices) vértices)"
+                    }
+                    return "volumen de la pieza listo"
                 }
 
                 try await step(.diagnose) {
