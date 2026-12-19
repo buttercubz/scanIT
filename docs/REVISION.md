@@ -910,3 +910,7 @@ Cambios:
   de las fotos TrueDepth/LiDAR, puesto sobre el modelo con la pose de la foto y a la escala de la propia profundidad,
   coloreado por distancia a la malla (verde ≤ 1 mm, amarillo 1–3, naranja 3–8, gris lo que no es la pieza). En el
   escaneo TrueDepth real: 11 089 puntos de 8 fotos, 67 % a ≤ 3 mm, mediana 1,08 mm sobre la pieza.
+- **Disparo con los botones de volumen** (modo manual, petición del usuario): `onCameraCaptureEvent` de SwiftUI (subir,
+  bajar o el Control de Cámara). La foto se hace al soltar el botón y cuando el teléfono vuelve a estar quieto (los
+  límites de AUTO, como mucho 0,8 s), sin el sonido propio del evento (ya suena el de la foto). El simulador no lo
+  recibe (iOS solo lo pasa a una sesión de cámara real); sin probar aún en el iPhone.

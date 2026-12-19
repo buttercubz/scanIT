@@ -599,6 +599,20 @@ final class CaptureModel {
         return (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
     }
 
+    /// Disparo con un botón físico (subir o bajar volumen, o el Control de Cámara): pulsarlo mueve el teléfono, así que
+    /// se espera a que se quede quieto (lo mismo que pide AUTO), como mucho 0,8 s, antes de hacer la foto.
+    func captureFromHardwareButton() async {
+        guard !isCapturing, cameraConfig != nil, !scanFinished else { return }
+        let limits = autoShutter.configuration
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.8
+        try? await Task.sleep(for: .milliseconds(120)) // el propio clic
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            if let m = currentMotion(), m.rotationRate <= limits.maxRotationRate, m.acceleration <= limits.maxAcceleration { break }
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        await capture()
+    }
+
     func capture() async {
         guard !isCapturing, cameraConfig != nil else { return }
         guard !cameraInterrupted else { say("La cámara está en pausa: vuelve a scanIT o cierra la otra app", warning: true); return }

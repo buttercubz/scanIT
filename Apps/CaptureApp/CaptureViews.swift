@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import Network
 import ScanCore
 import SwiftUI
@@ -853,6 +854,11 @@ struct ManualScreen: View {
         } message: {
             Text("Se borran del iPhone y, si el Mac ya las tiene, van a su Papelera.")
         }
+        // Subir o bajar volumen (o el Control de Cámara) dispara, como en la app Cámara: sin tocar la pantalla, que con
+        // TrueDepth ni se ve. La foto se hace al soltar el botón y con el teléfono ya quieto; el sonido es el de la foto.
+        .onCameraCaptureEvent(isEnabled: model.cameraConfig != nil && !model.scanFinished, defaultSoundDisabled: true) { event in
+            if event.phase == .ended { Task { await model.captureFromHardwareButton() } }
+        }
     }
 
     private var cameraOptions: some View {
@@ -935,6 +941,7 @@ struct ManualScreen: View {
                     .buttonStyle(.plain)
                     .disabled(model.isCapturing || model.cameraConfig == nil)
                     .accessibilityLabel("Disparar")
+                    .accessibilityHint("También disparan los botones de volumen")
                     Spacer()
                     VStack(spacing: 10) {
                         if model.shotCount > 0 {
