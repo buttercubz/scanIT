@@ -97,24 +97,8 @@ public struct CropVolume: Codable, Sendable, Equatable {
         let p = a.toModel(center)
         var bottomOnAxis = bottom, topOnAxis = top
         if let (n, offsetMM, k) = sheetPlane {
-            // Mismo criterio que con la mesa: una sola pasada → corte 0,6 mm por encima y tapa; volteada → 1 mm por
-            // debajo para conservar la cara de apoyo, que sí se fotografió.
-            var epsilon = (multiPass ? -1.0 : 0.6) / k
-            var drop: Double?
-            if !multiPass, let paper, paper.spreadMillimeters < 0.6, abs(paper.millimeters) < 3 {
-                // Corte por encima de la capa de hoja reconstruida (mediana + 3σ + 0,4 mm) y base al nivel de esa hoja.
-                let cut = max(paper.millimeters + 3 * paper.spreadMillimeters + 0.4, 0.6)
-                epsilon = cut / k
-                drop = (cut - paper.millimeters) / k
-            } else if !multiPass {
-                // Sin una medida fiable del papel (poca hoja reconstruida, o lisa y ruidosa junto a la pieza): corte a 1 mm
-                // y base en el plano de los códigos. Sin bajarla, la pieza perdía ese milímetro de altura.
-                epsilon = 1.0 / k
-                drop = 1.0 / k
-            }
-            planes.append(Plane(pass: guided.passes.first { !$0.flipped }?.id ?? primary.id, normal: [n.x, n.y, n.z],
-                                offset: offsetMM / k + epsilon, capsBase: !multiPass, baseDrop: drop,
-                                millimetersPerUnit: drop == nil ? nil : k))
+            planes.append(sheetBase(normal: n, offsetMillimeters: offsetMM, millimetersPerUnit: k, paper: paper,
+                                    multiPass: multiPass, pass: guided.passes.first { !$0.flipped }?.id ?? primary.id))
             // El cilindro empieza en la hoja (si el iPhone situó la pieza a ojo, su «mesa» supuesta podía quedar
             // por encima de la base real y recortarla).
             let along = simd_dot(n, up)
@@ -126,6 +110,50 @@ public struct CropVolume: Codable, Sendable, Equatable {
         }
         return CropVolume(enabled: true, axisPoint: [p.x, p.y, p.z], axisDirection: [up.x, up.y, up.z], radius: radius,
                           bottom: bottomOnAxis, top: topOnAxis, planes: planes, builtAt: Date())
+    }
+
+    /// Corte por el plano de la hoja. Mismo criterio que con la mesa: una sola pasada → corte por encima de la capa de
+    /// hoja y tapa; con la pieza volteada → 1 mm por debajo para conservar la cara de apoyo, que sí se fotografió.
+    static func sheetBase(normal n: SIMD3<Double>, offsetMillimeters offsetMM: Double, millimetersPerUnit k: Double,
+                          paper: SurfaceBias.Measurement?, multiPass: Bool, pass: Int) -> Plane {
+        var epsilon = (multiPass ? -1.0 : 0.6) / k
+        var drop: Double?
+        if !multiPass, let paper, paper.spreadMillimeters < 0.6, abs(paper.millimeters) < 3 {
+            // Corte por encima de la capa de hoja reconstruida (mediana + 3σ + 0,4 mm) y base al nivel de esa hoja.
+            let cut = max(paper.millimeters + 3 * paper.spreadMillimeters + 0.4, 0.6)
+            epsilon = cut / k
+            drop = (cut - paper.millimeters) / k
+        } else if !multiPass {
+            // Sin una medida fiable del papel (poca hoja reconstruida, o lisa y ruidosa junto a la pieza): corte a 1 mm
+            // y base en el plano de los códigos. Sin bajarla, la pieza perdía ese milímetro de altura.
+            epsilon = 1.0 / k
+            drop = 1.0 / k
+        }
+        return Plane(pass: pass, normal: [n.x, n.y, n.z], offset: offsetMM / k + epsilon, capsBase: !multiPass,
+                     baseDrop: drop, millimetersPerUnit: drop == nil ? nil : k)
+    }
+
+    /// Modo manual con la hoja: sin ARKit no hay volumen medido por el iPhone, pero la hoja da el plano en el que se
+    /// apoya la pieza con precisión. Volumen: un cilindro vertical a la hoja que envuelve todo lo que queda por encima
+    /// (la malla ya viene aislada por las máscaras o acotada a la pieza), con el corte de la base del modo guiado. Sin
+    /// esto la hoja (o un trozo de ella bajo la pieza) acababa en el STL.
+    /// - Parameter multiPass: hay fotos de la pieza volteada (su base sí se fotografió: no se tapa).
+    public static func make(sheet: MarkerScaleEstimate, mesh: TriangleMesh, paper: SurfaceBias.Measurement?,
+                            multiPass: Bool) -> CropVolume? {
+        guard let (n, offsetMM, k) = sheetPlane(sheet) else { return nil }
+        let plane = offsetMM / k
+        // Lo que está más de 1,5 mm por encima de la hoja.
+        let above = mesh.positions.map(SIMD3<Double>.init).filter { (simd_dot(n, $0) - plane) * k > 1.5 }
+        guard above.count >= 100 else { return nil }
+        // Eje por el centro de la huella (mediana por coordenada: unos restos no lo desplazan).
+        let onPlane = above.map { $0 - (simd_dot(n, $0) - plane) * n }
+        func median(_ v: [Double]) -> Double { let s = v.sorted(); return s[s.count / 2] }
+        let center = SIMD3(median(onPlane.map(\.x)), median(onPlane.map(\.y)), median(onPlane.map(\.z)))
+        let radius = onPlane.map { simd_distance($0, center) }.max()! * 1.02 + 2 / k
+        let top = above.map { simd_dot(n, $0) - plane }.max()! * 1.02 + 2 / k
+        let base = sheetBase(normal: n, offsetMillimeters: offsetMM, millimetersPerUnit: k, paper: paper, multiPass: multiPass, pass: 0)
+        return CropVolume(enabled: true, axisPoint: [center.x, center.y, center.z], axisDirection: [n.x, n.y, n.z],
+                          radius: radius, bottom: -5 / k, top: top, planes: [base], builtAt: Date())
     }
 
     /// Plano de la hoja en el modelo: normal (unitaria, hacia el lado de la pieza), desplazamiento en mm del modelo
@@ -395,6 +423,9 @@ public enum MeshCrop {
         let helper: SIMD3<Double> = abs(n.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
         let u = simd_normalize(simd_cross(helper, n)), v = simd_cross(n, u)
         let cell = 1 / k, band = 1.5 / k, upper = 3 / k
+        // Solo la sección de la pieza junto a la base (de 3 a 15 mm): la sombra de una parte en voladizo (la cabeza de
+        // un soplador, el asa de una taza) no es huella, y la hoja que queda debajo es resto.
+        let footprintTop = 15 / k
         func key(_ p: SIMD3<Double>) -> SIMD2<Int32> {
             SIMD2(Int32((simd_dot(p, u) / cell).rounded(.down)), Int32((simd_dot(p, v) / cell).rounded(.down)))
         }
@@ -403,7 +434,8 @@ public enum MeshCrop {
         var footprint = Set<SIMD2<Int32>>()
         for t in triangles where !touchesRemnant(t) {
             let a = positions[Int(t.x)], b = positions[Int(t.y)], c = positions[Int(t.z)]
-            guard max(plane.distance(a), plane.distance(b), plane.distance(c)) > upper else { continue }
+            guard max(plane.distance(a), plane.distance(b), plane.distance(c)) > upper,
+                  min(plane.distance(a), plane.distance(b), plane.distance(c)) < footprintTop else { continue }
             let longest = max(simd_distance(a, b), simd_distance(b, c), simd_distance(c, a))
             let m = min(200, max(1, Int((longest / (0.5 * cell)).rounded(.up))))
             for i in 0...m { for j in 0...(m - i) {
@@ -416,6 +448,11 @@ public enum MeshCrop {
         for c in footprint {
             for dx in Int32(-2)...2 { for dy in Int32(-2)...2 where dx * dx + dy * dy <= 4 { dilated.insert(c &+ SIMD2(dx, dy)) } }
         }
+        // Las paredes verticales solo dan el contorno de la sección: su interior también es huella (lo que no se alcanza
+        // desde fuera sin cruzar el contorno).
+        let interior = Self.enclosed(by: dilated)
+        footprint.formUnion(interior)
+        dilated.formUnion(interior)
         let remnantBand = SilhouetteCarve.baseBandMillimeters / k
         var kept: [SIMD3<UInt32>] = []
         kept.reserveCapacity(triangles.count)
@@ -453,6 +490,35 @@ public enum MeshCrop {
             }
         }
         return kept
+    }
+
+    /// Celdas rodeadas por `cells` (no se llega a ellas desde fuera de su caja sin pasar por una celda de `cells`).
+    static func enclosed(by cells: Set<SIMD2<Int32>>) -> Set<SIMD2<Int32>> {
+        guard let first = cells.first else { return [] }
+        var lo = first, hi = first
+        for c in cells { lo = simd_min(lo, c); hi = simd_max(hi, c) }
+        lo &-= 1; hi &+= 1
+        let w = Int(hi.x - lo.x + 1), h = Int(hi.y - lo.y + 1)
+        guard w * h <= 4_000_000 else { return [] }
+        var outside = [Bool](repeating: false, count: w * h)
+        var stack = [SIMD2<Int32>(lo.x, lo.y)]
+        outside[0] = true
+        while let c = stack.popLast() {
+            for d in [SIMD2<Int32>(1, 0), SIMD2(-1, 0), SIMD2(0, 1), SIMD2(0, -1)] {
+                let n = c &+ d
+                guard n.x >= lo.x, n.y >= lo.y, n.x <= hi.x, n.y <= hi.y else { continue }
+                let i = Int(n.y - lo.y) * w + Int(n.x - lo.x)
+                guard !outside[i], !cells.contains(n) else { continue }
+                outside[i] = true
+                stack.append(n)
+            }
+        }
+        var inside = Set<SIMD2<Int32>>()
+        for y in 0..<h { for x in 0..<w where !outside[y * w + x] {
+            let c = SIMD2<Int32>(lo.x + Int32(x), lo.y + Int32(y))
+            if !cells.contains(c) { inside.insert(c) }
+        } }
+        return inside
     }
 
     /// Tapa la base: los bordes que deja el corte sobre el plano, como polígonos con agujeros. Un bucle dentro de otro es

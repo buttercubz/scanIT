@@ -47,10 +47,16 @@ public enum PartGeometry {
                                    rawMesh: TriangleMesh? = nil) -> CropVolume? {
         let saved = CropVolume.load(folder)
         let paper = manifest?.markerScale == nil ? nil : SurfaceBias.measure(folder: folder, rawMesh: rawMesh)
-        guard let guided = manifest?.guided, let alignment,
-              var fresh = CropVolume.make(guided: guided, alignments: alignment, sheet: manifest?.markerScale, paper: paper) else {
-            return nil
+        var made: CropVolume?
+        if let guided = manifest?.guided, let alignment {
+            made = CropVolume.make(guided: guided, alignments: alignment, sheet: manifest?.markerScale, paper: paper)
+        } else if manifest?.guided == nil, let manifest, let sheet = manifest.markerScale,
+                  let mesh = rawMesh ?? ReconOutputs.objURL(for: folder).flatMap({ try? OBJReader.read(url: $0).mesh }) {
+            // Modo manual con la hoja: el plano de la hoja hace de mesa.
+            made = CropVolume.make(sheet: sheet, mesh: mesh, paper: paper,
+                                   multiPass: manifest.activeShots.contains { $0.ring == .flipped })
         }
+        guard var fresh = made else { return nil }
         // Se rehace si cambió algo de lo que depende (alineación, hoja medida después…), no solo por fecha; el
         // interruptor del usuario se conserva.
         var crop = fresh

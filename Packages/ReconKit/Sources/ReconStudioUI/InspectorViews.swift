@@ -466,12 +466,14 @@ struct ExportPane: View {
             Section {
                 if let crop = model.cropVolume(for: item) {
                     Toggle("Aislar la pieza", isOn: Binding(get: { crop.enabled }, set: { model.setCropEnabled($0) }))
-                    Text(crop.planes.contains { $0.capsBase }
+                    Text(manifest.guided == nil
+                         ? "Corta por el plano de la hoja (la hoja y la mesa fuera)\(crop.planes.contains { $0.capsBase } ? " y cierra la base con una tapa plana" : ""); quita los restos que caen fuera de la silueta de la pieza en las fotos."
+                         : crop.planes.contains { $0.capsBase }
                          ? "Quita la mesa, el suelo y lo que queda fuera del volumen que midió el iPhone, y cierra la base con una tapa plana."
                          : "Quita lo que queda fuera del volumen que midió el iPhone (mesa, suelo, restos sueltos).")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text(manifest.guided == nil ? "El recorte automático necesita una captura guiada."
+                    Text(manifest.guided == nil ? "El recorte automático necesita una captura guiada o, en el modo manual, la hoja de calibración debajo de la pieza."
                          : "Reconstruye (o procesa) para calcular el volumen de la pieza.")
                         .font(.caption).foregroundStyle(.secondary)
                 }

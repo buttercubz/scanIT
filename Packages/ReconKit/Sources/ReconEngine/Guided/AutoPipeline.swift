@@ -486,9 +486,9 @@ public enum AutoPipeline {
 
                 try await step(.crop) {
                     let m = try folder.readManifest()
-                    guard m.guided != nil else { throw Skip(reason: "captura sin datos guiados") }
+                    guard m.guided != nil || m.markerScale != nil else { throw Skip(reason: "captura manual sin hoja de calibración") }
                     guard let crop = PartGeometry.currentCrop(folder: folder, manifest: m, alignment: ARKitAlignmentFile.load(folder)) else {
-                        throw Skip(reason: "sin alineación de ARKit")
+                        throw Skip(reason: m.guided == nil ? "no se pudo situar la pieza sobre la hoja" : "sin alineación de ARKit")
                     }
                     guard crop.enabled else { return "desactivado por el usuario" }
                     // Restos de hoja pegados a la base que caen fuera de la silueta de la pieza en las fotos.

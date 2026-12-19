@@ -252,6 +252,28 @@ struct GuidedProcessingTests {
         #expect(MeshCrop.removeSkirt(flat, positions: &positions, plane: plane, millimetersPerUnit: 1).count == flat.count)
     }
 
+    /// Pieza con voladizo (el soplador del escaneo TrueDepth real: mango y cabeza encima): la solapa de hoja bajo la
+    /// cabeza se quita. Antes la «huella» era la sombra de toda la pieza y la cabeza la protegía.
+    @Test func paperUnderAnOverhangIsRemoved() {
+        let (handleP, handleI) = Self.box(min: [-10, 0, -10], max: [10, 40, 10], offset: 0)
+        let (headP, headI) = Self.box(min: [-10, 40, -10], max: [45, 60, 10], offset: UInt32(handleP.count))
+        var positions = (handleP + headP).map { SIMD3<Double>($0) }
+        var triangles: [SIMD3<UInt32>] = stride(from: 0, to: handleI.count + headI.count, by: 3).map { i in
+            let all = handleI + headI
+            return SIMD3(all[i], all[i + 1], all[i + 2])
+        }
+        let partCount = triangles.count
+        let base = UInt32(positions.count)
+        for i in 0...10 { for j in 0...10 { positions.append([18 + 2 * Double(i), 0.5 + 0.05 * Double(j), -8 + 1.6 * Double(j)]) } }
+        for i in 0..<10 { for j in 0..<10 {
+            let a = base + UInt32(i * 11 + j), b = a + 1, c = a + 11, d = c + 1
+            triangles += [SIMD3(a, b, d), SIMD3(a, d, c)]
+        } }
+        let plane = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0, capsBase: true, baseDrop: 0.5, millimetersPerUnit: 1)
+        let kept = MeshCrop.removeSkirt(triangles, positions: &positions, plane: plane, millimetersPerUnit: 1)
+        #expect(kept.count == partCount, "se va la solapa bajo la cabeza; mango y cabeza enteros")
+    }
+
     /// Un trozo de hoja levantado junto al pie (más alto que una solapa) solo se va si las fotos dicen que cae fuera de
     /// la silueta de la pieza; algo marcado fuera pero alto (un cable que la máscara no recogió) no se toca, y la base
     /// sigue cerrándose.

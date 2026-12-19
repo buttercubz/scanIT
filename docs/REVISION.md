@@ -930,3 +930,12 @@ Cambios:
 - **Ajustes de cámara**: si se bloqueaba la óptica antes de la primera foto (aún sin sesión), no se guardaban en el
   escaneo (`camera` vacío). Ahora la sesión nueva los recoge.
 - La profundidad TrueDepth de ese escaneo (99 fotos, 4493 rayos, MAD 1,0 %) sigue a −9 % de la hoja.
+- **Recorte por el plano de la hoja en el modo manual** (petición del usuario): `CropVolume.make(sheet:mesh:paper:multiPass:)`
+  — cilindro vertical a la hoja que envuelve lo que hay encima y el mismo corte de base que el modo guiado
+  (`sheetBase`, con la medida del papel y tapa; sin tapa si hay fotos «Volteada»). `PartGeometry.currentCrop`,
+  el paso «Aislando la pieza», el visor («Pieza aislada») y el inspector lo usan. En la copia del escaneo de las 18.36:
+  103,7 × 117,0 × 163,6 → 83,8 × 117,0 × 162,0 mm, con 1149 vértices de hoja quitados por las siluetas.
+- **Huella de la base para quitar solapas**: solo la sección de la pieza de 3 a 15 mm (con su interior relleno), no
+  la sombra de toda la pieza: bajo una parte en voladizo (la cabeza del soplador) la hoja ya no queda protegida. Test
+  `paperUnderAnOverhangIsRemoved`. Pendiente: bajo esa cabeza queda una lámina de hoja a más de 1,5 mm del corte
+  (no se quita: una base fina de verdad con huecos podría confundirse con ella).

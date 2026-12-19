@@ -55,11 +55,16 @@ public enum ViewerLayers {
                                           aspect: Float(size.width) / Float(max(1, size.height)), excluded: shot?.excluded ?? false))
             }
         }
-        if let model = ReconOutputs.objURL(for: folder).flatMap({ try? OBJReader.read(url: $0).mesh }), !data.cameras.isEmpty {
+        let model = ReconOutputs.objURL(for: folder).flatMap({ try? OBJReader.read(url: $0).mesh })
+        if let model, !data.cameras.isEmpty {
             let b = model.bounds
             let c = (b.min + b.max) / 2
             let d = data.cameras.map { simd_distance($0.center, c) }.sorted()
             data.cameraDistance = d[d.count / 2]
+        }
+        // Modo manual con la hoja: el recorte va por su plano (no hay ARKit).
+        if manifest.guided == nil, manifest.markerScale != nil, let model {
+            data.crop = PartGeometry.currentCrop(folder: folder, manifest: manifest, alignment: nil, rawMesh: model)
         }
 
         guard let alignment = ARKitAlignmentFile.load(folder) else { return data }
