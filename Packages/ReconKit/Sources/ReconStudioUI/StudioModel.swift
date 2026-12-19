@@ -77,6 +77,7 @@ public final class StudioModel {
         case cancelProcessing(URL)
         /// Atender la petición de volver a procesar que dejó Claude Code.
         case acceptProcessingRequest(URL)
+        case process(URL)
     }
 
     /// Lo que se ve en el centro de la ventana para la sesión elegida.
@@ -393,6 +394,29 @@ public final class StudioModel {
         say("Claude pidió \(what)", actionTitle: id == selectedID ? nil : "Abrir", action: id == selectedID ? nil : .openSession(id))
     }
 
+    /// Añade las fotos (con su máscara y su profundidad) de otro escaneo de la misma pieza a este, para reconstruirlo todo
+    /// junto: p. ej. un escaneo con el TrueDepth de la cámara frontal sobre el escaneo normal.
+    func mergeSessions(into destination: URL, from source: URL) {
+        guard !isQueuedOrProcessing(destination), runningSessionID != destination,
+              let dest = sessions.first(where: { $0.id == destination }), let src = sessions.first(where: { $0.id == source }) else {
+            say("No se puede combinar mientras se procesa")
+            return
+        }
+        let to = dest.folder, from = src.folder
+        Task {
+            do {
+                let report = try await Task.detached(priority: .userInitiated) { try SessionMerge.merge(into: to, from: from) }.value
+                refresh(destination)
+                assistant.invalidate(folder: to)
+                log.append(LogLine(kind: .info, text: "«\(dest.manifest.name)» ← «\(src.manifest.name)»: \(report.text)"))
+                say("Añadidas a «\(dest.manifest.name)»: \(report.text). Procésalo para reconstruirlo todo junto",
+                    actionTitle: "Procesar", action: .process(destination))
+            } catch {
+                say("No se pudo combinar: \(error.localizedDescription)")
+            }
+        }
+    }
+
     // MARK: - Biblioteca
 
     private static func makeItem(_ url: URL) -> SessionItem? {
@@ -574,6 +598,7 @@ public final class StudioModel {
         case .restoreFromTrash(let trashed, let original): restoreFromTrash(trashed, to: original)
         case .cancelProcessing(let id): cancelProcessing(id)
         case .acceptProcessingRequest(let id): acceptProcessingRequest(id, byUser: true)
+        case .process(let id): process(id)
         }
         banner = nil
     }
@@ -1550,7 +1575,7 @@ public final class StudioModel {
         switch s {
         case .none: "Sin escala (unidades de RealityKit)"
         case .markers: "Hoja de calibración"
-        case .lidar: "LiDAR"
+        case .lidar: "Profundidad (LiDAR o TrueDepth)"
         case .caliper: "Calibre"
         case .arkit: "ARKit (trayectoria)"
         }

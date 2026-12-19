@@ -270,6 +270,15 @@ struct SessionSidebar: View {
                             Button("Procesar") { model.process(item.id) }
                             Button("Mostrar en el Finder") { model.reveal(item.folder.root) }
                             if item.hasSTL { Button("Mostrar el STL") { model.reveal(item.folder.scaledSTLURL) } }
+                            Menu("Añadir las fotos de otro escaneo") {
+                                // Mismo objeto, otra pasada: p. ej. el escaneo con el TrueDepth (profundidad infrarroja).
+                                ForEach(model.sessions.filter { $0.id != item.id }) { other in
+                                    Button("«\(other.manifest.name)» · \(other.manifest.shots.count) fotos"
+                                           + (other.manifest.depthSourcesUsed.isEmpty ? "" : " · " + other.manifest.depthSourcesUsed.map(\.displayName).joined(separator: "/"))) {
+                                        model.mergeSessions(into: item.id, from: other.id)
+                                    }
+                                }
+                            }
                             Divider()
                             Button("Mover a la Papelera", systemImage: "trash", role: .destructive) { model.trashSession(item.id) }
                         }
@@ -502,7 +511,7 @@ struct SessionDetailView: View {
     var subtitle: String {
         var parts = ["\(item.manifest.activeShots.count) de \(item.manifest.shots.count) fotos"]
         if item.manifest.guided != nil { parts.append("captura guiada") }
-        if item.manifest.hasDepth { parts.append("LiDAR") }
+        if item.manifest.hasDepth { parts.append(item.manifest.depthSourcesUsed.filter(\.isMetric).map(\.displayName).joined(separator: " + ")) }
         let scale = item.manifest.effectiveScale
         if scale.source != .none { parts.append("escala: \(StudioModel.scaleName(scale.source).lowercased())") }
         return parts.joined(separator: " · ")

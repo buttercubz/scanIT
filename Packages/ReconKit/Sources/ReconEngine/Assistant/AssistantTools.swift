@@ -229,7 +229,7 @@ public final class AssistantToolbox: @unchecked Sendable {
                 let sharp = context.folder.readMeta(index: s.index)?.quality.map { median > 0 ? String(format: "%.0f%%", $0.laplacianVariance / median * 100) : "?" } ?? "?"
                 return "#\(s.index) anillo=\(s.ring.rawValue) guiñada=\(s.yawDegrees.map { String(format: "%.0f°", $0) } ?? "?") "
                     + "inclinación=\(s.pitchDegrees.map { String(format: "%.0f°", $0) } ?? "?") nitidez=\(sharp)"
-                    + (s.depthFile != nil ? (manifest.depthSource == .stereo ? " estéreo" : " lidar") : "") + (s.excluded ? " EXCLUIDA(\(s.exclusionReason ?? ""))" : "")
+                    + (s.depthFile != nil ? " " + manifest.depthSource(of: s).displayName : "") + (s.excluded ? " EXCLUIDA(\(s.exclusionReason ?? ""))" : "")
             }
             return [.text(lines.joined(separator: "\n"))]
 
@@ -426,7 +426,7 @@ extension AssistantToolbox {
         if focals.count >= 10, let lo = focals.min(), let hi = focals.max(), lo > 0 {
             lines.append(String(format: "- Focal entre fotos (ARKit): varía %.1f %% (al reenfocar a distancias distintas la lente cambia de focal; por encima de ~1,5 %% afecta a la precisión)", (hi / lo - 1) * 100))
         }
-        lines.append("- Máscaras de Vision: \(m.shots.filter { $0.maskFile != nil }.count) · profundidad \(m.depthSource == .stereo ? "estéreo (cámara doble)" : "LiDAR"): \(m.shots.filter { $0.depthFile != nil }.count)")
+        lines.append("- Máscaras de Vision: \(m.shots.filter { $0.maskFile != nil }.count) · profundidad: " + (m.depthSourcesUsed.isEmpty ? "ninguna" : m.depthSourcesUsed.map { source in "\(source.displayName) \(m.shots.filter { m.depthSource(of: $0) == source }.count)" }.joined(separator: ", ")))
         if let st = m.stereoScale {
             let current = m.effectiveScale.factor
             lines.append(String(format: "- Comprobación con la profundidad estéreo: escala ×%.5f (dispersión %.1f %%)", st.factor, st.relativeMAD * 100)

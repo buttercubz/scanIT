@@ -287,6 +287,8 @@ public final class ReconRunner: @unchecked Sendable {
 
         var options = SampleFactory.Options(settings: settings)
         options.useDepth = settings.useLiDARDepth && manifest.hasDepth
+        // Solo la profundidad en metros (LiDAR, TrueDepth): la estéreo o relativa no entra en la reconstrucción.
+        options.depthShots = Set(manifest.shots.filter { manifest.hasMetricDepth($0) }.map(\.index))
         let factory = try SampleFactory(folder: folder, options: options)
         factory.onAuxiliaryFailure = { id, reason in emit(.log("Foto #\(id): \(reason); se usa sin ese dato")) }
         let loaded = Counter()

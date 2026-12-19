@@ -23,12 +23,14 @@ public enum DepthFusion {
     /// Estima la escala LiDAR de una reconstrucción (malla + poses) sin tocar `session.json`.
     /// - Parameter maxShots: si hay más tomas con profundidad, se usa una muestra repartida (vista previa en vivo).
     public static func estimate(folder: SessionFolder, manifest: SessionManifest, objURL: URL, posesURL: URL,
-                                options: DepthScaleEstimator.Options = .init(), maxShots: Int? = nil) throws -> Report {
+                                options: DepthScaleEstimator.Options = .init(), maxShots: Int? = nil,
+                                include: ((ShotRecord) -> Bool)? = nil) throws -> Report {
         guard let poseData = try? Data(contentsOf: posesURL) else { throw ReconError.missingPoses }
         let poses = try ScanJSON.decoder().decode(PoseFile.self, from: poseData).posesByID
         let mesh = RayMesh(mesh: try OBJReader.read(url: objURL).mesh)
 
-        let depthShots = manifest.shots.filter { $0.depthFile != nil && !$0.excluded }
+        // Por defecto, la profundidad en metros (LiDAR o TrueDepth) de cada toma.
+        let depthShots = manifest.shots.filter { !$0.excluded && $0.depthFile != nil && (include?($0) ?? manifest.hasMetricDepth($0)) }
         var usable = depthShots.filter { poses[$0.index] != nil && $0.intrinsics != nil }
         if let maxShots, usable.count > maxShots {
             let step = Double(usable.count) / Double(maxShots)
@@ -51,17 +53,12 @@ public enum DepthFusion {
     public static func estimateStereoAndStore(folder: SessionFolder) throws -> (report: Report?, note: String) {
         let manifest = try folder.readManifest()
         guard manifest.hasStereoDepth, let objURL = ReconOutputs.objURL(for: folder) else { return (nil, "sin profundidad estéreo") }
-        let metric = manifest.shots.filter { $0.depthFile != nil && $0.depthAccuracy == "absolute" && !$0.excluded }
+        func stereo(_ s: ShotRecord) -> Bool { manifest.depthSource(of: s) == .stereo && s.depthAccuracy == "absolute" }
+        let metric = manifest.shots.filter { stereo($0) && !$0.excluded }
         guard metric.count >= 3 else {
-            return (nil, "la cámara doble dio profundidad relativa (sin escala) en \(manifest.shots.filter { $0.depthFile != nil }.count) fotos: no sirve para comprobar la escala")
+            return (nil, "la cámara doble dio profundidad relativa (sin escala) en \(manifest.shots.filter { manifest.depthSource(of: $0) == .stereo }.count) fotos: no sirve para comprobar la escala")
         }
-        var only = manifest
-        only.shots = manifest.shots.map { s in
-            var s = s
-            if s.depthAccuracy != "absolute" { s.depthFile = nil }
-            return s
-        }
-        let report = try estimate(folder: folder, manifest: only, objURL: objURL, posesURL: folder.posesURL)
+        let report = try estimate(folder: folder, manifest: manifest, objURL: objURL, posesURL: folder.posesURL, include: stereo)
         try folder.updateManifest { $0.stereoScale = report.result.estimate }
         let e = report.result.estimate
         var note = String(format: "estéreo ×%.5f (dispersión %.1f %%, %d fotos)", e.factor, e.relativeMAD * 100, e.shotsUsed)

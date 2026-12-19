@@ -103,7 +103,10 @@ protocol CameraSource: AnyObject, Sendable {
     var hasLiDAR: Bool { get }
 
     /// `useStereo`: sin LiDAR, la cámara doble (principal + gran angular) con profundidad por disparidad.
-    func configure(useLiDAR: Bool, useStereo: Bool) async throws -> CameraConfiguration
+    /// `useTrueDepth`: la cámara frontal de Face ID con su profundidad infrarroja (gana a las otras dos).
+    func configure(useLiDAR: Bool, useStereo: Bool, useTrueDepth: Bool) async throws -> CameraConfiguration
+    /// La cámara frontal de Face ID (TrueDepth) existe.
+    var hasTrueDepth: Bool { get }
     /// El iPhone tiene dos cámaras traseras que dan profundidad juntas (y no tiene LiDAR).
     var hasStereo: Bool { get }
     func start()

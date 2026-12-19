@@ -30,6 +30,21 @@ public enum DepthSource: String, Codable, Sendable, CaseIterable {
     /// `builtInDualWideCamera` (iPhone sin LiDAR): profundidad por disparidad entre las dos cámaras traseras. Métrica solo
     /// si la cámara la da como absoluta; de momento solo sirve para comprobar la escala, no entra en la reconstrucción.
     case stereo
+    /// `builtInTrueDepthCamera` (la cámara frontal de Face ID): luz estructurada infrarroja, métrica, de 20 a 50 cm.
+    /// Cuenta como la del LiDAR (escala y reconstrucción).
+    case truedepth
+
+    public var displayName: String {
+        switch self {
+        case .none: "sin profundidad"
+        case .lidar: "LiDAR"
+        case .stereo: "estéreo"
+        case .truedepth: "TrueDepth"
+        }
+    }
+
+    /// Profundidad en metros de verdad (no solo forma).
+    public var isMetric: Bool { self == .lidar || self == .truedepth }
 }
 
 /// Cómo obtuvo la app la profundidad LiDAR junto a las fotos de alta resolución.
@@ -213,6 +228,8 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
     public var depthSHA256: String?
     /// Lo que dijo la cámara de su profundidad: `absolute` (métrica) o `relative` (solo forma, escala desconocida).
     public var depthAccuracy: String?
+    /// De dónde viene la profundidad de esta toma (en un escaneo combinado hay de varias); `nil` = la de la sesión.
+    public var depthSource: DepthSource?
     /// Intrínsecos de la toma (vertical). Imprescindibles para fusionar la profundidad LiDAR con la malla.
     public var intrinsics: CameraIntrinsics?
     /// Resolución de la foto ya girada; en modo `alternating` las tomas con profundidad son más pequeñas.
@@ -281,7 +298,7 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case index, frameFile, sha256, byteCount, maskFile, maskSHA256, depthFile, depthSHA256, depthAccuracy, intrinsics, imageSize, metaFile
+        case index, frameFile, sha256, byteCount, maskFile, maskSHA256, depthFile, depthSHA256, depthAccuracy, depthSource, intrinsics, imageSize, metaFile
         case gravity, ring, yawDegrees, pitchDegrees, capturedAt, arkit, domeTarget, excluded, exclusionReason
     }
 
@@ -296,6 +313,7 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
         depthFile = try c.decodeIfPresent(String.self, forKey: .depthFile)
         depthSHA256 = try c.decodeIfPresent(String.self, forKey: .depthSHA256)
         depthAccuracy = try? c.decodeIfPresent(String.self, forKey: .depthAccuracy)
+        depthSource = (try? c.decodeIfPresent(DepthSource.self, forKey: .depthSource)) ?? nil
         intrinsics = try c.decodeIfPresent(CameraIntrinsics.self, forKey: .intrinsics)
         imageSize = try c.decodeIfPresent(PixelSize.self, forKey: .imageSize)
         metaFile = try c.decodeIfPresent(String.self, forKey: .metaFile)
@@ -477,10 +495,25 @@ public struct SessionManifest: Codable, Sendable, Equatable {
 
     public var activeShots: [ShotRecord] { shots.filter { !$0.excluded } }
 
-    /// Profundidad LiDAR (la que entra en la escala y en la reconstrucción).
-    public var hasDepth: Bool { depthSource == .lidar && shots.contains { $0.depthFile != nil } }
+    /// De dónde viene la profundidad de una toma (la suya o, si no la dice, la de la sesión).
+    public func depthSource(of shot: ShotRecord) -> DepthSource {
+        shot.depthFile == nil ? .none : (shot.depthSource ?? depthSource)
+    }
+
+    /// La toma trae profundidad en metros (LiDAR o TrueDepth, y la cámara no la dio como relativa): entra en la escala
+    /// y en la reconstrucción.
+    public func hasMetricDepth(_ shot: ShotRecord) -> Bool {
+        depthSource(of: shot).isMetric && shot.depthAccuracy != "relative"
+    }
+
+    /// Hay profundidad métrica (LiDAR o TrueDepth) en alguna toma.
+    public var hasDepth: Bool { shots.contains { hasMetricDepth($0) } }
     /// Profundidad estéreo de la cámara doble (solo para comprobar la escala).
-    public var hasStereoDepth: Bool { depthSource == .stereo && shots.contains { $0.depthFile != nil } }
+    public var hasStereoDepth: Bool { shots.contains { depthSource(of: $0) == .stereo } }
+    /// Fuentes de profundidad de las tomas (para decirlo en la interfaz).
+    public var depthSourcesUsed: [DepthSource] {
+        DepthSource.allCases.filter { s in s != .none && shots.contains { depthSource(of: $0) == s } }
+    }
 
     /// Escalas disponibles, en orden de prioridad por defecto: hoja de marcadores (geometría conocida),
     /// LiDAR, calibre de 2 puntos y, por último, la trayectoria de ARKit (la menos precisa, pero siempre hay).

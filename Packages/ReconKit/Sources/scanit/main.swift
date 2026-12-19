@@ -88,7 +88,8 @@ struct Args {
                                       "max-side", "sensitivity", "ordering", "a", "b", "mm", "factor", "presets", "masks", "views",
                                       "paper", "sheet-h", "sheet-v", "print-scale",
                                       "kind", "nominal", "tol", "at", "axis", "provider", "model", "ask",
-                                      "max-shots", "code", "port", "host", "mac", "interval", "arkit-scale-error", "photos", "corner-weight"]
+                                      "max-shots", "code", "port", "host", "mac", "interval", "arkit-scale-error", "photos", "corner-weight",
+                                      "width", "height", "fov", "depth-source"]
 
     func url(_ n: Int) throws -> URL {
         guard positional.count > n else { throw CLIError.usage }
@@ -379,6 +380,12 @@ func main() async throws {
         say("Hoja de calibración \(paper.displayName) en \(url.path)")
         say("Imprímela al 100 % (tamaño real) y mide con el calibre A–B y C–D (nominal \(Int(CalibrationSheet.nominalCheckDistance)) mm).")
 
+    case "merge":
+        // Añade las fotos de otro escaneo de la misma pieza (p. ej. con TrueDepth) a este.
+        let dest = SessionFolder(root: try rest.url(0)), src = SessionFolder(root: try rest.url(1))
+        let report = try SessionMerge.merge(into: dest, from: src)
+        say("Combinado: \(report.text). Procésalo para reconstruirlo todo junto (scanit auto \(dest.root.path)).")
+
     case "markers":
         let (folder, manifest) = try openSession(try rest.url(0))
         var sheet = manifest.calibrationSheet ?? manifest.markerScale?.sheet ?? CalibrationSheetInfo()
@@ -454,6 +461,11 @@ func main() async throws {
         let rest = Args(synthRaw)
         if let v = rest.options["views"].flatMap(Int.init) { o.views = v }
         if rest.flags.contains("no-depth") { o.withDepth = false }
+        // Otra cámara (para simular un segundo escaneo, p. ej. con la frontal): resolución, campo de visión y fuente.
+        if let w = rest.options["width"].flatMap(Int.init) { o.width = w }
+        if let h = rest.options["height"].flatMap(Int.init) { o.height = h }
+        if let f = rest.options["fov"].flatMap(Float.init) { o.verticalFOVDegrees = f }
+        if let src = rest.options["depth-source"].flatMap(DepthSource.init(rawValue:)) { o.depthSource = src }
         if rest.flags.contains("sheet") { o.withSheet = true }
         if let m = rest.options["masks"] {
             guard let kind = Synth.MaskKind(rawValue: m) else { throw CLIError.invalid("--masks part|sheet") }

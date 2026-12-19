@@ -142,3 +142,31 @@ struct StereoDepthSessionTests {
         #expect(back.depthSource == .stereo && back.shots[0].depthAccuracy == "relative")
     }
 }
+
+@Suite("Profundidad por foto")
+struct PerShotDepthTests {
+    @Test func mixedScanUsesOnlyMetricDepth() {
+        var m = SessionManifest(name: "combinado", captureMode: .heif48)
+        func shot(_ i: Int, _ source: DepthSource?, accuracy: String? = "absolute") -> ShotRecord {
+            var s = ShotRecord(index: i, frameFile: "frames/\(SessionFolder.padded(i)).heic", sha256: "\(i)", byteCount: 1, ring: .low)
+            if let source {
+                s.depthFile = SessionFolder.depthFileName(index: i)
+                s.depthSource = source
+                s.depthAccuracy = accuracy
+            }
+            return s
+        }
+        m.shots = [shot(1, nil), shot(2, .truedepth), shot(3, .stereo), shot(4, .truedepth, accuracy: "relative")]
+        // Guiada sin profundidad + TrueDepth métrica + estéreo (solo comprobación) + una relativa.
+        #expect(m.hasDepth)
+        #expect(m.hasStereoDepth)
+        #expect(m.shots.filter { m.hasMetricDepth($0) }.map(\.index) == [2])
+        #expect(m.depthSourcesUsed == [.stereo, .truedepth])
+        // Una sesión LiDAR antigua (sin fuente por foto) sigue contando como métrica.
+        var old = SessionManifest(name: "lidar", captureMode: .heif48, depthSource: .lidar)
+        var s = ShotRecord(index: 1, frameFile: "frames/0001.heic", sha256: "a", byteCount: 1, ring: .low)
+        s.depthFile = "depth/0001_depth.tif"
+        old.shots = [s]
+        #expect(old.hasDepth && !old.hasStereoDepth)
+    }
+}

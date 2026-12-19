@@ -852,3 +852,23 @@ Cambios:
   una interrupción): antes cada pasada empezaba de cero. Test nuevo; el simulador completa la cúpula igual.
 - El contexto del asistente dice cuánto varió la focal entre fotos.
 - Sin probar en el iPhone: si el margen nuevo se hace incómodo a pulso (más «acércate / aléjate»).
+
+## TrueDepth (cámara frontal de Face ID) y combinar dos escaneos (petición del usuario)
+
+- **Profundidad por foto**: `ShotRecord.depthSource` (LiDAR, TrueDepth, estéreo) y `SessionManifest.hasMetricDepth`:
+  solo LiDAR y TrueDepth, y no relativa, cuentan como metros (escala `DepthFusion` y `depthDataMap` de RealityKit vía
+  `SampleFactory.Options.depthShots`); la estéreo sigue siendo solo comprobación. Las sesiones antiguas (fuente en la
+  sesión) se leen igual.
+- **iPhone**: botón «TrueDepth» en el modo manual (cualquier iPhone con Face ID): `builtInTrueDepthCamera` frontal con
+  profundidad en cada foto (misma prueba de tamaños que el LiDAR), fotos y vista previa SIN espejo (una foto en espejo es
+  otra pieza y no se uniría con las de la cámara trasera). La vista previa va al Mac («En vivo»): con la pantalla hacia la
+  pieza, se sigue desde el Mac. Sin probar en un iPhone real.
+- **Mac**: `SessionMerge` (clic derecho › «Añadir las fotos de otro escaneo», `scanit merge <destino> <origen>`): copia
+  fotos, máscaras y profundidad con números nuevos, cada toma con su fuente, sin la pose de ARKit ni el punto de la cúpula
+  del otro escaneo (otro mundo); el destino queda pendiente de procesar. La escala por profundidad se llama «TrueDepth»
+  cuando viene de ahí.
+- **Prueba sintética** (`scanit synth` con `--width/--height/--fov/--depth-source`): escaneo guiado de 60 fotos con un
+  2 % de error en ARKit + escaneo «TrueDepth» de 24 fotos con otra cámara (1200 × 1600, 60°). Combinado: 84 de 84 fotos
+  alineadas, escala por la profundidad, error en las medidas −0,6 / +1,2 / +1,0 % (solo guiado: +1,1 / +3,0 / +2,7 %).
+  Un primer intento falló (RealityKit descartó las 24 fotos con profundidad) porque el generador sintético escribía la
+  profundidad apaisada con fotos verticales; en el iPhone la profundidad ya se gira a la orientación de la foto.

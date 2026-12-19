@@ -17,6 +17,8 @@ public final class SampleFactory: @unchecked Sendable {
         public var useMasks: Bool
         public var useGravity: Bool
         public var useDepth: Bool
+        /// Tomas cuya profundidad se pasa a RealityKit (las métricas); `nil` = todas las que la traigan.
+        public var depthShots: Set<Int>?
 
         public init(maxLongSide: Int? = nil, useMasks: Bool = false, useGravity: Bool = true, useDepth: Bool = true) {
             self.maxLongSide = maxLongSide
@@ -89,11 +91,11 @@ public final class SampleFactory: @unchecked Sendable {
                 onAuxiliaryFailure?(shot.index, "máscara ilegible (\(error.localizedDescription))")
             }
         }
-        if options.useDepth, let depth = shot.depthFile {
+        if options.useDepth, options.depthShots?.contains(shot.index) ?? true, let depth = shot.depthFile {
             do {
                 sample.depthDataMap = try AuxiliaryImageIO.readDepthPixelBuffer(from: try folder.resolve(depth))
             } catch {
-                onAuxiliaryFailure?(shot.index, "profundidad LiDAR ilegible (\(error.localizedDescription))")
+                onAuxiliaryFailure?(shot.index, "profundidad ilegible (\(error.localizedDescription))")
             }
         }
         return sample

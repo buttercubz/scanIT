@@ -873,13 +873,24 @@ struct ManualScreen: View {
                         .toggleStyle(.button)
                         .disabled(model.shotCount > 0 || model.isCapturing)
                 } else if model.hasStereo {
-                    Toggle(isOn: Binding(get: { model.useStereo }, set: { v in
+                    Toggle(isOn: Binding(get: { model.useStereo && !model.useTrueDepth }, set: { v in
                         model.useStereo = v
+                        if v { model.useTrueDepth = false }
                         Task { await model.reconfigureCamera() }
                     })) { Label("Estéreo", systemImage: "camera.metering.multispot") }
                         .toggleStyle(.button)
                         .disabled(model.shotCount > 0 || model.isCapturing)
                         .accessibilityHint("Profundidad de las dos cámaras traseras, para comprobar la escala en el Mac")
+                }
+                if model.hasTrueDepth {
+                    Toggle(isOn: Binding(get: { model.useTrueDepth }, set: { v in
+                        model.useTrueDepth = v
+                        if v { model.useStereo = false }
+                        Task { await model.reconfigureCamera() }
+                    })) { Label("TrueDepth", systemImage: "faceid") }
+                        .toggleStyle(.button)
+                        .disabled(model.shotCount > 0 || model.isCapturing)
+                        .accessibilityHint("Cámara frontal con la profundidad infrarroja de Face ID: escala real y forma. Apunta la pantalla a la pieza")
                 }
             }
             .buttonStyle(.glass)
@@ -1033,6 +1044,8 @@ struct CoverageHUD: View {
                 }
                 if model.ring == .flipped {
                     Text("Pasada volteada: retira la hoja de calibración").foregroundStyle(.yellow)
+                } else if model.hasTrueDepth, model.useTrueDepth {
+                    Text("TrueDepth: la pantalla mira a la pieza (20–50 cm); sigue la imagen en el Mac (En vivo). Luego, en el Mac, añade estas fotos al escaneo normal de la pieza").foregroundStyle(.secondary)
                 } else if model.hasStereo, model.useStereo {
                     Text("Estéreo: el Mac comprueba la escala con la profundidad de las dos cámaras; con la hoja, mide cuánto acierta").foregroundStyle(.secondary)
                 } else if !model.hasLiDAR || !model.useLiDAR {

@@ -123,6 +123,19 @@ final class CaptureModel {
     var useStereo: Bool = UserDefaults.standard.bool(forKey: "useStereoDepth") {
         didSet { UserDefaults.standard.set(useStereo, forKey: "useStereoDepth") }
     }
+    /// Cámara frontal de Face ID con su profundidad infrarroja (métrica) en el modo manual.
+    let hasTrueDepth: Bool
+    var useTrueDepth: Bool = UserDefaults.standard.bool(forKey: "useTrueDepth") {
+        didSet { UserDefaults.standard.set(useTrueDepth, forKey: "useTrueDepth") }
+    }
+
+    /// Fuente de la profundidad de las fotos manuales de ahora.
+    var activeDepthSource: DepthSource {
+        if useTrueDepth && hasTrueDepth { return .truedepth }
+        if useLiDAR && hasLiDAR { return .lidar }
+        if useStereo && hasStereo { return .stereo }
+        return .none
+    }
     var captureMode: CaptureMode = .heif48
     var generateMasks = true
     var isLocked = false
@@ -302,6 +315,7 @@ final class CaptureModel {
         hasLiDAR = camera.hasLiDAR
         useLiDAR = camera.hasLiDAR
         hasStereo = camera.hasStereo
+        hasTrueDepth = camera.hasTrueDepth
         guided.model = self
     }
 
@@ -364,7 +378,8 @@ final class CaptureModel {
 
     func reconfigureCamera() async {
         do {
-            let config = try await camera.configure(useLiDAR: useLiDAR && hasLiDAR, useStereo: useStereo && hasStereo)
+            let config = try await camera.configure(useLiDAR: useLiDAR && hasLiDAR, useStereo: useStereo && hasStereo,
+                                                    useTrueDepth: useTrueDepth && hasTrueDepth)
             cameraConfig = config
             updatePreviewHandler()
             camera.setRing(ring)
@@ -378,7 +393,7 @@ final class CaptureModel {
     }
 
     var depthStrategy: DepthStrategy? {
-        guard (useLiDAR && hasLiDAR) || (useStereo && hasStereo), let support = cameraConfig?.depthSupport else { return nil }
+        guard activeDepthSource != .none, let support = cameraConfig?.depthSupport else { return nil }
         switch support {
         case .none: return nil
         // El Bayer RAW no lleva profundidad: con RAW siempre se alterna con tomas HEIF con LiDAR.
@@ -447,7 +462,7 @@ final class CaptureModel {
         let depth = guided ? nil : depthStrategy
         var manifest = SessionManifest(
             name: name, captureMode: captureMode,
-            depthSource: depth == nil ? .none : (useLiDAR && hasLiDAR ? .lidar : .stereo), depthStrategy: depth,
+            depthSource: depth == nil ? .none : activeDepthSource, depthStrategy: depth,
             source: "CaptureApp \(UIDevice.current.model)\(guided ? " · guiada" : "")"
         )
         if guided { manifest.guided = GuidedCaptureInfo() }
@@ -575,7 +590,7 @@ final class CaptureModel {
             } else if let softWarning {
                 say("#\(shot.index) guardada: \(softWarning)", warning: true)
             } else {
-                say("#\(shot.index) \(ringAtShutter.displayName)\(shot.depthFile != nil ? " + LiDAR" : "")")
+                say("#\(shot.index) \(ringAtShutter.displayName)\(shot.depthFile != nil ? " + " + activeDepthSource.displayName : "")")
             }
             if UIAccessibility.isVoiceOverRunning {
                 AccessibilityNotification.Announcement("Foto \(shot.index), anillo \(ringAtShutter.displayName)").post()
@@ -646,6 +661,7 @@ final class CaptureModel {
             shot.depthFile = depthPath
             shot.depthSHA256 = stored.depthSHA
             shot.depthAccuracy = photo.depth?.accuracy
+            shot.depthSource = activeDepthSource == .none ? nil : activeDepthSource
         }
         configure(&shot)
         manifest.shots.append(shot)

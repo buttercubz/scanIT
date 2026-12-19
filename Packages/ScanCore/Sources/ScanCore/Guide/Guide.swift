@@ -181,6 +181,7 @@ public enum Guide {
                 "**Hoja de calibración**: escribe A–B y C–D medidos y pulsa «Detectar hoja y calcular escala» (±0,2 %). «Comprobada» es el error real: la escala se recalcula apartando dos marcadores opuestos y se mide con ellos; si sale peor que lo supuesto, la app enseña el comprobado, y un marcador lejos de su sitio delata una hoja que no estaba plana.",
                 "**LiDAR** (iPhone Pro) y **Calibre**: dos puntos del modelo y su distancia real.",
                 "Sin LiDAR, en el modo manual del iPhone el botón **Estéreo** guarda la profundidad de las dos cámaras traseras: el Mac la usa para comprobar la escala (sale en el registro del proceso y en el contexto del asistente), no para escalar, hasta saber cuánto acierta en tu iPhone; con la hoja debajo se ve la diferencia.",
+                "**TrueDepth** (cámara frontal de Face ID, cualquier iPhone): profundidad infrarroja en metros, como un LiDAR de cerca (20–50 cm). Haz el escaneo normal y, sin mover la pieza, otro en el modo manual con **TrueDepth** (la pantalla mira a la pieza; síguelo en el Mac, «En vivo»). En el Mac, clic derecho en el escaneo normal › **Añadir las fotos de otro escaneo** y procésalo: la profundidad da la escala y ayuda a la forma.",
                 "Si las fuentes difieren menos de un 0,5 % aparecen en verde: la escala es fiable.",
                 "Arriba verás la **precisión estimada** en mm sobre tu pieza (también en el aviso «STL listo» y en el iPhone).",
             ]),

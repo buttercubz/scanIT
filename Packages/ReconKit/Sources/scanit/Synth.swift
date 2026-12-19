@@ -18,6 +18,7 @@ enum Synth {
         var height = 1200
         var radius: Float = 0.06 // 12 cm de diámetro nominal (solo la piedra)
         var withDepth = true
+        var depthSource: DepthSource = .lidar
         var depthWidth = 256
         var depthHeight = 192
         var verticalFOVDegrees: Float = 45
@@ -103,7 +104,7 @@ enum Synth {
 
         var manifest = SessionManifest(name: "Sintética\(o.part == .bracket ? " escuadra" : "") \(o.views) vistas"
                                            + "\(o.withDepth ? " + LiDAR" : "")\(o.withSheet ? " + hoja" : "")",
-                                       captureMode: .heif48, depthSource: o.withDepth ? .lidar : .none,
+                                       captureMode: .heif48, depthSource: o.withDepth ? o.depthSource : .none,
                                        depthStrategy: o.withDepth ? .perPhoto : nil, source: "synth")
         let folder = try SessionFolder.create(at: root, manifest: manifest)
         let intrinsics = scene.intrinsics(width: o.width, height: o.height)
@@ -171,9 +172,11 @@ enum Synth {
                 }
                 if o.withDepth {
                     let pose = scene.pose(azimuth: azimuth, elevationDegrees: elevation)
-                    let depth = scene.depth(pose: pose, width: o.depthWidth, height: o.depthHeight)
+                    // Con la misma orientación que la foto (en el iPhone la profundidad se gira a la de la foto).
+                    let (dw, dh) = (o.width >= o.height) == (o.depthWidth >= o.depthHeight) ? (o.depthWidth, o.depthHeight) : (o.depthHeight, o.depthWidth)
+                    let depth = scene.depth(pose: pose, width: dw, height: dh)
                     let depthPath = SessionFolder.depthFileName(index: index)
-                    try AuxiliaryImageIO.writeDepthTIFF(values: depth, width: o.depthWidth, height: o.depthHeight, to: try folder.resolve(depthPath))
+                    try AuxiliaryImageIO.writeDepthTIFF(values: depth, width: dw, height: dh, to: try folder.resolve(depthPath))
                     shot.depthFile = depthPath
                     shot.depthSHA256 = try FileHasher.sha256Hex(of: try folder.resolve(depthPath))
                 }

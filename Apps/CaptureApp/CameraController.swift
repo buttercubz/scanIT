@@ -51,6 +51,13 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         !hasLiDAR && AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back) != nil
     }
 
+    var hasTrueDepth: Bool {
+        AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) != nil
+    }
+
+    /// La cámara activa es la frontal (TrueDepth).
+    private(set) var isFront = false
+
     static func requestAccess() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: true
@@ -102,18 +109,22 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
 
     // MARK: - Configuración
 
-    func configure(useLiDAR: Bool, useStereo: Bool) async throws -> CameraConfiguration {
-        try await onQueue { try self.configureOnQueue(useLiDAR: useLiDAR, useStereo: useStereo) }
+    func configure(useLiDAR: Bool, useStereo: Bool, useTrueDepth: Bool) async throws -> CameraConfiguration {
+        try await onQueue { try self.configureOnQueue(useLiDAR: useLiDAR, useStereo: useStereo, useTrueDepth: useTrueDepth) }
     }
 
-    private func configureOnQueue(useLiDAR: Bool, useStereo: Bool) throws -> CameraConfiguration {
-        let lidar = useLiDAR ? AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) : nil
+    private func configureOnQueue(useLiDAR: Bool, useStereo: Bool, useTrueDepth: Bool) throws -> CameraConfiguration {
+        // TrueDepth (la cámara frontal de Face ID): luz estructurada infrarroja, profundidad en metros de 20 a 50 cm.
+        let trueDepth = useTrueDepth ? AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) : nil
+        let lidar = trueDepth == nil && useLiDAR ? AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) : nil
         // Sin LiDAR: la cámara doble (principal + gran angular) calcula profundidad por disparidad, como el modo Retrato.
-        let stereo = lidar == nil && useStereo ? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back) : nil
-        guard let device = lidar ?? stereo ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
+        let stereo = trueDepth == nil && lidar == nil && useStereo
+            ? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back) : nil
+        guard let device = trueDepth ?? lidar ?? stereo ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
             throw CameraError.noCamera
         }
-        let depthDevice = lidar ?? stereo
+        isFront = trueDepth != nil
+        let depthDevice = trueDepth ?? lidar ?? stereo
         self.device = device
         locked = nil
         // Calor: la cámara baja la calidad o se para; se avisa antes de que pase.
@@ -180,6 +191,12 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         }
         if let c = photoOutput.connection(with: .video), c.isVideoRotationAngleSupported(90) {
             c.videoRotationAngle = 90 // la app trabaja en vertical: las fotos llevan EXIF 6
+        }
+        // La cámara frontal da las fotos en espejo por defecto: una foto en espejo es otra pieza (simétrica) y no se
+        // uniría con las de la cámara trasera.
+        if let c = photoOutput.connection(with: .video), c.isVideoMirroringSupported {
+            c.automaticallyAdjustsVideoMirroring = false
+            c.isVideoMirrored = false
         }
         // La cámara doble empieza en la gran angular (0,5×): se pasa a la principal (1×), que es la que da detalle; la
         // gran angular sigue sirviendo de segunda cámara para la profundidad.
@@ -435,6 +452,10 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             videoOutput.deliversPreviewSizedOutputBuffers = true
             videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
             if let c = videoOutput.connection(with: .video), c.isVideoRotationAngleSupported(90) { c.videoRotationAngle = 90 }
+            if let c = videoOutput.connection(with: .video), c.isVideoMirroringSupported {
+                c.automaticallyAdjustsVideoMirroring = false
+                c.isVideoMirrored = false
+            }
         } else {
             videoOutput.setSampleBufferDelegate(nil, queue: nil)
             session.removeOutput(videoOutput)

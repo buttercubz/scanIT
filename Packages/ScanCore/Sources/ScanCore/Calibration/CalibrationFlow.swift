@@ -136,7 +136,10 @@ public struct ScalePrecision: Sendable, Equatable {
             return (claimed, (measured ? "Hoja de calibración medida con calibre" : "Hoja de calibración sin medir (se asume impresión al 100 %)")
                     + (e.checks.map { String(format: "; comprobada con %d par(es) de marcadores apartados (±%.2f %%)", $0.pairs, $0.scaleRMS * 100) } ?? ""))
         case .lidar:
-            return (max(0.005, m.depthScale?.relativeMAD ?? 0.005), "Profundidad LiDAR")
+            let sources = m.depthSourcesUsed.filter(\.isMetric)
+            let name = sources == [.truedepth] ? "Profundidad TrueDepth (infrarroja, cámara frontal)"
+                : sources.contains(.truedepth) ? "Profundidad LiDAR y TrueDepth" : "Profundidad LiDAR"
+            return (max(0.005, m.depthScale?.relativeMAD ?? 0.005), name)
         case .caliper:
             guard let c = m.calibration, c.measuredMillimeters > 0 else { return nil }
             return (max(0.002, 0.5 / c.measuredMillimeters), "Calibre entre dos puntos (\(mm(c.measuredMillimeters, decimals: 1)))")
