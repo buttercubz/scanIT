@@ -38,6 +38,19 @@ public enum ViewRenderer {
         }
     }
 
+    /// Acercar la cámara a una zona (mm, sistema de la malla); `direction`: desde dónde se mira (si no, la vista).
+    public struct Focus: Sendable {
+        public var center: SIMD3<Double>
+        public var radius: Double
+        public var direction: SIMD3<Double>?
+
+        public init(center: SIMD3<Double>, radius: Double, direction: SIMD3<Double>? = nil) {
+            self.center = center
+            self.radius = radius
+            self.direction = direction
+        }
+    }
+
     public enum Mode: String, Codable, Sendable, CaseIterable {
         /// Color real de la reconstrucción.
         case texture
@@ -47,6 +60,8 @@ public enum ViewRenderer {
         case coverage
         /// Caras planas en azules, cilindros en violeta, con sus IDs.
         case features
+        /// Desviación de la superficie (`Scene.vertexDeviation`): rojo = bulto, azul = hoyo, gris = bien.
+        case deviation
     }
 
     public struct Scene: @unchecked Sendable {
@@ -58,6 +73,8 @@ public enum ViewRenderer {
         public var triangleViews: [UInt8]?
         public var featureLabels: [Int32]?
         public var features: MeshFeatures?
+        /// Desviación de cada vértice (mm, + hacia fuera), para el modo `deviation`.
+        public var vertexDeviation: [Double]?
 
         public init(mesh: TriangleMesh, textured: OBJModel? = nil, frame: PartFrame? = nil, triangleViews: [UInt8]? = nil,
                     featureLabels: [Int32]? = nil, features: MeshFeatures? = nil) {
@@ -70,7 +87,8 @@ public enum ViewRenderer {
         }
     }
 
-    public static func render(_ scene: Scene, view: View, mode requested: Mode, size: CGSize = CGSize(width: 1280, height: 960)) throws -> CGImage {
+    public static func render(_ scene: Scene, view: View, mode requested: Mode, size: CGSize = CGSize(width: 1280, height: 960),
+                              focus: Focus? = nil) throws -> CGImage {
         // Sin textura difusa (p. ej. detalle `custom` sin ese mapa) el modo textura sería una silueta plana: se sombrea.
         let hasTexture = scene.textured.map { !$0.uvs.isEmpty && $0.materials.contains { $0.diffuseTexture != nil } } ?? false
         let mode: Mode = requested == .texture && !(hasTexture && scene.frame != nil) ? .shaded : requested
@@ -81,20 +99,23 @@ public enum ViewRenderer {
 
         let b = scene.mesh.bounds
         let lo = SIMD3<Double>(b.min), hi = SIMD3<Double>(b.max)
-        let center = (lo + hi) / 2
-        let radius = max(simd_length(hi - lo) / 2, 1)
+        let whole = max(simd_length(hi - lo) / 2, 1)
+        let center = focus?.center ?? (lo + hi) / 2
+        let radius = focus.map { max($0.radius, 0.5) } ?? whole
+        let direction = focus?.direction.flatMap { simd_length($0) > 1e-9 ? simd_normalize($0) : nil } ?? view.direction
         let camera = SCNCamera()
         camera.usesOrthographicProjection = true
         camera.orthographicScale = radius * 1.1
         camera.zNear = 0.1
-        camera.zFar = radius * 20
+        // De cerca, la cámara sigue fuera de la pieza: el plano lejano llega a toda ella.
+        camera.zFar = (whole + radius) * 20
         let cameraNode = SCNNode()
         cameraNode.camera = camera
-        let eye = center + view.direction * radius * 6
+        let eye = center + direction * (focus == nil ? radius * 6 : whole * 3 + radius)
         cameraNode.simdPosition = SIMD3<Float>(eye)
         // Orientación construida a mano: `simdLook` devuelve un cuaternión nulo cuando la cámara mira justo
         // en sentido contrario a su eje frontal (vista desde abajo) y la imagen sale vacía.
-        let up: SIMD3<Double> = (view == .top || view == .bottom) ? [0, 1, 0] : [0, 0, 1]
+        let up: SIMD3<Double> = abs(direction.z) > 0.9 ? [0, 1, 0] : [0, 0, 1]
         let forward = simd_normalize(center - eye)
         let right = simd_normalize(simd_cross(forward, up))
         let cameraUp = simd_cross(right, forward)
@@ -160,6 +181,14 @@ public enum ViewRenderer {
             case .coverage:
                 let v = scene.triangleViews.map { $0[t] } ?? 0
                 color = v == 0 ? [0.86, 0.16, 0.12, 1] : v <= 2 ? [0.98, 0.6, 0.12, 1] : [0.2, 0.7, 0.3, 1]
+            case .deviation:
+                // Media de sus vértices: ±0,1 mm gris; hasta ±1 mm, de gris a rojo (bulto) o azul (hoyo).
+                let d = scene.vertexDeviation.map { dev -> Double in
+                    let i = (3 * t..<3 * t + 3).map { Int(m.indices[$0]) }.filter { $0 < dev.count }
+                    return i.isEmpty ? 0 : i.map { dev[$0] }.reduce(0, +) / Double(i.count)
+                } ?? 0
+                let k = Float(min(1, max(0, (abs(d) - 0.1) / 0.9)))
+                color = d > 0 ? [0.78 + 0.2 * k, 0.78 - 0.6 * k, 0.78 - 0.65 * k, 1] : [0.78 - 0.65 * k, 0.78 - 0.4 * k, 0.78 + 0.2 * k, 1]
             case .features:
                 let l = scene.featureLabels.map { Int($0[t]) } ?? -1
                 if l < 0 {

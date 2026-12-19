@@ -44,6 +44,15 @@ public actor AssistantSession {
       Método: inspect_print_mesh (cómo se imprimiría) → un cambio cada vez, con una razón que cite IDs o datos → comprueba
       el resultado (inspect_print_mesh con una vista si hace falta) → si empeora (abierta, tamaño que no cuadra, cotas peor,
       una zona deformada), undo_edit. No apliques algo que no esté justificado por los datos.
+    - Defectos locales: find_defects da bultos, hoyos y huecos (S*) con posición, tamaño y si están en una cara plana, y
+      un mapa de color (scale_mm 8 para lo pequeño, 20–40 para abolladuras grandes); render_region los enseña de cerca.
+      Arregla cada uno con edit_mesh (flatten en caras planas, smooth en superficies curvas, round para abolladuras grandes
+      de piezas de revolución, fill_holes para huecos grandes) y comprueba la zona después. Lo que sea de la pieza (un
+      rótulo en relieve, un cable, una arista) no es un defecto: míralo antes de tocarlo.
+    - Formas ideales: interpreta la pieza (imágenes + find_defects, que mide cada cara plana P*, agujero o resalte C* y
+      las secciones de una pieza de revolución respecto a su forma ideal) y deja exactas las que la pieza tiene de verdad
+      con perfect_shape (un plano, un cilindro con su diámetro si una cota o una medida estándar lo dicen con seguridad).
+      Mira la mejora en mm que devuelve y vuelve a pedir find_defects (los IDs cambian tras cada cambio).
     - Pieza de revolución (lata, botella, casquillo, polea, eje): las zonas lisas y brillantes salen abolladas; con
       revolution auto/on cada sección circular vuelve a su radio. No la uses en piezas que no lo sean.
     - Lo que necesita volver a procesar o decide el usuario (otra fuente de escala, excluir fotos, otro detalle de
@@ -71,7 +80,7 @@ public actor AssistantSession {
     private var servedModel: String?
     private var introImages = 0
 
-    public init(provider: any LLMProvider, toolbox: AssistantToolbox, maxToolRounds: Int = 20) {
+    public init(provider: any LLMProvider, toolbox: AssistantToolbox, maxToolRounds: Int = 40) {
         self.provider = provider
         self.toolbox = toolbox
         self.maxToolRounds = maxToolRounds
@@ -92,7 +101,8 @@ public actor AssistantSession {
     static let improveInstruction = """
     Procesamiento con IA: el usuario eligió que dejes esta pieza lo mejor posible para imprimir, sin intervenir. Mira cómo \
     se imprimiría (inspect_print_mesh), aplica uno a uno los arreglos que justifiquen los datos (clean_remnants, \
-    apply_print_fix, set_crop), comprueba cada uno y deshaz (undo_edit) lo que empeore. No cambies lo que ya está bien. \
+    apply_print_fix, set_crop) y luego los defectos locales (find_defects, render_region, edit_mesh), comprueba cada uno y \
+    deshaz (undo_edit) lo que empeore. La meta: sin huecos, bultos, hoyos ni deformaciones que no sean de la pieza. No cambies lo que ya está bien. \
     Lo que solo se arregla volviendo a procesar o a fotografiar, propónlo (propose_action) o ponlo en el plan. Termina con \
     report_findings: en el resumen, qué cambiaste, por qué y cómo quedó la pieza.
     """

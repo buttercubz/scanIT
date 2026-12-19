@@ -506,6 +506,9 @@ struct PrepSummary: View {
             if let rev = report.revolution {
                 Text("Pieza de revolución: abolladuras corregidas en el \(Int((rev.circularFraction * 100).rounded())) % de su altura (media \(ScalePrecision.mm(rev.meanCorrection)), máx. \(ScalePrecision.mm(rev.maxCorrection))) · Ø \(String(format: "%.2f", rev.medianDiameter)) mm.")
             }
+            if let n = report.meshEdits, n > 0 {
+                Text("\(n) retoque(s) local(es) (bultos, hoyos, huecos): se deshacen en Asistente › Cambios del asistente.")
+            }
             if let snap = report.straighten {
                 let planes = snap.changes.filter { $0.kind == "plane" }.count, cylinders = snap.changes.filter { $0.kind == "cylinder" }.count
                 Text("Enderezadas \(planes) caras y \(cylinders) cilindros (máx. \(ScalePrecision.mm(snap.maxDisplacement))).")

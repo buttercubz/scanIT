@@ -35,6 +35,9 @@ public struct PrintPrepReport: Codable, Sendable, Equatable {
     public var straighten: FeatureSnap.Report?
     /// Pieza de revolución: abolladuras corregidas (eje, cuánto de su altura y cuánto se movió).
     public var revolution: RevolutionFit.Report?
+    /// Retoques locales aplicados y vértices (o huecos) que cambiaron.
+    public var meshEdits: Int?
+    public var meshEditsChanged: Int?
     public var dimensions: [Dimension]
     /// RealityKit recortó la pieza con su propia máscara (infla la superficie 0,4–0,8 mm).
     public var objectMasking: Bool?
@@ -53,6 +56,9 @@ extension PrintPart {
         /// La pieza ya preparada (malla en mm, sistema del STL).
         public var part: Loaded
         public var report: PrintPrepReport
+        /// Lo que se bajó en Z al final para apoyarla en la cama (además de `part.frame`): para volver al modelo,
+        /// `frame.inverse(p + (0, 0, bedShift))`.
+        public var bedShift: Double = 0
     }
 
     /// Carga la pieza y la prepara para imprimir según `prep` (por defecto, la de la sesión): reparar, compensar la
@@ -156,8 +162,28 @@ extension PrintPart {
             mesh = snapped.mesh
             report.straighten = snapped.report
         }
-        if placeOnBed, let minZ = mesh.positions.map(\.z).min(), abs(minZ) > 1e-6 {
+        var bedShift = 0.0
+        func rest() {
+            guard placeOnBed, let minZ = mesh.positions.map(\.z).min(), abs(minZ) > 1e-6 else { return }
             mesh.positions = mesh.positions.map { SIMD3($0.x, $0.y, $0.z - minZ) }
+            bedShift += Double(minZ)
+        }
+        rest()
+        // Retoques locales (hoyos, bultos, huecos grandes): en el sistema del STL, que es donde se señalaron.
+        if !prep.meshEdits.isEmpty {
+            if placeOnBed {
+                var changed = 0
+                for edit in prep.meshEdits {
+                    let r = edit.apply(to: mesh)
+                    mesh = r.mesh
+                    changed += r.changed
+                }
+                report.meshEdits = prep.meshEdits.count
+                report.meshEditsChanged = changed
+                rest()
+            } else {
+                report.notes.append("Los retoques locales solo se aplican con la pieza apoyada en la cama (sistema del STL).")
+            }
         }
         if !dimensions.isEmpty {
             let after = measure(mesh).results
@@ -174,6 +200,6 @@ extension PrintPart {
             report.notes.append("Reconstruida con el recorte de RealityKit, que infla la superficie 0,4–0,8 mm: mide una cota con calibre para compensarlo, o vuelve a procesar (las capturas guiadas ya se procesan sin él).")
         }
         part.mesh = mesh
-        return Prepared(part: part, report: report)
+        return Prepared(part: part, report: report, bedShift: bedShift)
     }
 }

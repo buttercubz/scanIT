@@ -629,3 +629,29 @@ reconstrucción tal cual.
   inspect_print_mesh con imagen, apply_print_fix con STL rehecho, list_edits, undo_edit y errores.
 - Pendiente: sin la aleta de la base aplanada (ver arriba), el STL de 11:31 mide 57,4 mm de ancho en vez de 54,3 (la
   aleta de 1 mm cuenta en la caja); hay que rehacer el pie de las piezas de revolución en vez de aplastarlo.
+
+## Que la IA deje la pieza perfecta midiendo, no solo mirando (petición del usuario)
+
+- **`SurfaceDefects.find`** (ScanCore): bultos, hoyos y huecos con centro, tamaño y altura/profundidad en mm, y si están
+  en una cara plana. Referencia: en cada vértice, una cuadrática ajustada de forma robusta (Tukey) al ANILLO de vecinos
+  entre 0,45 y 1 radio con normal parecida, extrapolada al centro; solo cuenta si el anillo rodea el vértice (9 de 12
+  sectores) y la desviación es creíble (≤ radio/3). Se probó antes con suavizado de Taubin (no ve defectos de unos mm:
+  es un paso bajo que los conserva) y con la cuadrática sobre el disco entero (se dobla hacia el hoyo). La tapa de la
+  base no cuenta. Lámina de prueba: hoyo de 0,9 mm medido 0,75; bulto de 0,7 medido 0,66.
+- **`ShapeConformance`**: cada cara plana P* y agujero/resalte C* con su desviación de la forma ideal (RMS, cuánto
+  sobresale y se hunde, dónde) y, en piezas de revolución, las secciones menos redondas.
+- **`MeshEdit`** en `PrintPrep.meshEdits` (sistema del STL, en orden; se aplican al final de `prepare` y el visor
+  deshace el apoyo con `Prepared.bedShift`): `smooth` (proyecta la zona a la superficie de sus vecinos), `flatten`
+  (contra la cara que la rodea o un plano exacto, solo lo que está en esa cara: no aplana otra cara paralela),
+  `cylinder` (radio exacto), `round` (abolladura grande de pieza de revolución → radio sano de cada sección + suavizado)
+  y `fill_holes`. También se ven en la pieza aislada con textura.
+- **Herramientas del asistente (y de `scanit mcp`)**: `find_defects` (con `scale_mm` y mapa de color de la
+  desviación), `render_region` (primer plano de una zona, forma o desviación), `edit_mesh` y `perfect_shape` (una
+  forma detectada exacta, con el diámetro de una cota si se sabe), con antes/después en mm. `undo_edit` de un cambio
+  intermedio deshace antes los posteriores (antes los borraba sin marcarlos). Hasta 40 herramientas por turno.
+- **Probado** con un cliente MCP en copias: escuadra sintética sin defectos locales y sus formas a 0,07–0,14 mm RMS;
+  agujero C2 a Ø10 exacto (RMS 0,13 → 0) y Ø 10,00 al volver a medir; cara P2 0,105 → 0,050 mm RMS sin tocar la tapa
+  del resalte (en la primera versión la aplanaba: corregido con test); aerosol: par bulto/hoyo 0,72 → 0,18 mm, hombro
+  abollado de las 11:31 rellenado con `round`. Hub: defectos de 0,3–1,2 mm.
+- **Pendiente**: en la tapa y el hombro del aerosol (curvatura fuerte, pulsador) salen bultos de 1–2 mm que son forma
+  real: hay que mirarlos antes de tocarlos (la IA lo tiene en las instrucciones).

@@ -198,6 +198,28 @@ struct AssistantLoopTests {
         #expect(AssistantEditLog.load(folder).count == 1)
     }
 
+    /// Deshacer un cambio intermedio deshace antes los posteriores (cada uno guarda el estado de justo antes).
+    @Test func undoingAnEarlierEditUndoesTheLaterOnesFirst() async throws {
+        let folder = try Self.makeSession()
+        let ctx = try Diagnostics.run(folder: folder, renderImages: false)
+        let toolbox = AssistantToolbox(context: ctx, photosAllowed: false)
+        func fix(_ key: String) -> JSONValue {
+            var o: [String: JSONValue] = ["repair": "keep", "surface": "keep", "fit_to_dimensions": "keep", "straighten": "keep",
+                                          "revolution": "keep", "title": .string(key), "reason": "prueba"]
+            o[key] = key == "revolution" ? "off" : "true"
+            return .object(o)
+        }
+        _ = await toolbox.execute(call("a", "apply_print_fix", fix("straighten")))
+        _ = await toolbox.execute(call("b", "apply_print_fix", fix("revolution")))
+        let mid = try folder.readManifest().printPrep
+        #expect(mid?.revolution == .off)
+        _ = await toolbox.execute(call("u", "undo_edit", ["id": "E1"]))
+        let prep = try folder.readManifest().printPrep
+        #expect(prep?.straighten == false && prep?.revolution == .auto)
+        let undone = AssistantEditLog.load(folder).map(\.undone)
+        #expect(undone == [true, true])
+    }
+
     /// Procesamiento con IA: el primer mensaje le pide dejar la pieza lo mejor posible, y lo que aplica queda en la sesión.
     @Test func improveGoalAsksToFixAndAppliesChanges() async throws {
         let folder = try Self.makeSession()

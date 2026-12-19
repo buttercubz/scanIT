@@ -100,13 +100,14 @@ public enum ViewerLayers {
     /// visor sobre lo demás. Antes la capa enseñaba la malla recortada sin preparar: las correcciones solo se veían en
     /// el STL. `nil` si no hay recorte activo.
     public static func printedMesh(folder: SessionFolder) -> TriangleMesh? {
-        // Sin apoyar en la cama: así el sistema del STL y el del modelo solo difieren en el `PartFrame`, que se deshace.
-        guard let prepared = try? PrintPart.prepare(folder: folder, placeOnBed: false), prepared.part.cropReport != nil else {
+        // En el sistema del STL (donde se señalan los retoques locales) y de vuelta al modelo: se deshace el apoyo final
+        // en la cama y el `PartFrame`.
+        guard let prepared = try? PrintPart.prepare(folder: folder), prepared.part.cropReport != nil else {
             return croppedMesh(folder: folder)
         }
-        let frame = prepared.part.frame
+        let frame = prepared.part.frame, shift = prepared.bedShift
         var mesh = prepared.part.mesh
-        mesh.positions = mesh.positions.map { SIMD3<Float>(frame.inverse(SIMD3<Double>($0))) }
+        mesh.positions = mesh.positions.map { SIMD3<Float>(frame.inverse(SIMD3<Double>($0) + SIMD3(0, 0, shift))) }
         return mesh
     }
 
@@ -118,13 +119,23 @@ public enum ViewerLayers {
               let loaded = try? PartGeometry.load(folder: folder, includeTexturing: true), loaded.cropReport != nil,
               var obj = loaded.textured else { return nil }
         let prep = manifest.printPrep ?? PrintPrep()
-        guard prep.revolution != .off else { return obj }
         // Mismo sistema (mm, Z arriba) y mismo ajuste que en `PrintPart.prepare`, sobre la malla recortada.
         let frame = PartFrame.make(manifest: manifest, mesh: loaded.mesh, tableUp: loaded.tableUp)
-        let force = prep.revolution == .on
-        guard let fit = RevolutionFit.detect(frame.transform(loaded.mesh)), RevolutionFit.qualifies(fit, force: force) else { return obj }
-        let fixed = RevolutionFit.apply(frame.transform(obj.mesh), fit: fit, force: force).mesh
-        obj.mesh.positions = fixed.positions.map { SIMD3<Float>(frame.inverse(SIMD3<Double>($0))) }
+        var mm = frame.transform(obj.mesh)
+        if prep.revolution != .off {
+            let force = prep.revolution == .on
+            if let fit = RevolutionFit.detect(frame.transform(loaded.mesh)), RevolutionFit.qualifies(fit, force: force) {
+                mm = RevolutionFit.apply(mm, fit: fit, force: force).mesh
+            }
+        }
+        // Los retoques locales, en el sistema del STL (apoyado en la cama): hace falta saber cuánto se bajó al final.
+        let local = prep.meshEdits.filter { $0.operation != .fillHoles }
+        if !local.isEmpty, let shift = (try? PrintPart.prepare(folder: folder))?.bedShift {
+            mm.positions = mm.positions.map { $0 - SIMD3<Float>(0, 0, Float(shift)) }
+            for edit in local { mm = edit.apply(to: mm).mesh }
+            mm.positions = mm.positions.map { $0 + SIMD3<Float>(0, 0, Float(shift)) }
+        }
+        obj.mesh.positions = mm.positions.map { SIMD3<Float>(frame.inverse(SIMD3<Double>($0))) }
         return obj
     }
 

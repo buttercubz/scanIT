@@ -14,7 +14,7 @@ actor MCPServer {
 
     /// Las del asistente que no tienen sentido sin la app (propuestas con botón, informe para su panel).
     static let excluded: Set<String> = ["propose_dimension_match", "propose_action", "report_findings"]
-    static let edits: Set<String> = ["apply_print_fix", "clean_remnants", "set_crop", "undo_edit"]
+    static let edits: Set<String> = ["apply_print_fix", "clean_remnants", "set_crop", "undo_edit", "edit_mesh", "perfect_shape"]
     /// Cambian la malla recortada de la que sale el diagnóstico: se vuelve a calcular.
     static let reshaping: Set<String> = ["clean_remnants", "set_crop", "undo_edit"]
 
@@ -24,7 +24,12 @@ actor MCPServer {
     get_diagnostics (huecos H*, componentes K*, caras P*, cilindros C*, zonas poco vistas Z*, cotas D*, problemas I*), \
     inspect_print_mesh (la pieza tal como se imprimiría), y luego UN cambio cada vez con una razón que cite los datos \
     (clean_remnants, apply_print_fix, set_crop), comprobando con inspect_print_mesh (con una vista si hace falta) y \
-    deshaciendo con undo_edit lo que empeore. Piezas de revolución (latas, botellas, casquillos): revolution auto/on quita \
+    deshaciendo con undo_edit lo que empeore. Interpreta la pieza como formas ideales (lo que ves en las imágenes y lo que \
+    mide find_defects: caras planas P*, agujeros y resaltes C*, secciones de revolución) y déjalas exactas con \
+    perfect_shape (y round en las de revolución). Para dejarla perfecta: find_defects (bultos, hoyos y huecos S* con \
+    posición y tamaño, y un mapa de color), render_region para ver cada uno de cerca, y edit_mesh (flatten en caras \
+    planas, smooth en curvas, round para abolladuras grandes de piezas redondas, fill_holes para huecos grandes), \
+    comprobando cada retoque. Piezas de revolución (latas, botellas, casquillos): revolution auto/on quita \
     las abolladuras de las zonas lisas. No inventes medidas. Los cambios solo tocan la preparación para imprimir (la \
     reconstrucción no) y se pueden deshacer; el STL se rehace solo. Lo que necesita volver a procesar o fotografiar, \
     díselo al usuario.

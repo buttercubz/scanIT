@@ -22,6 +22,8 @@ public struct PrintPrep: Codable, Sendable, Hashable {
     /// Piezas de revolución (latas, botellas, casquillos): quitar las abolladuras que deja la fotogrametría en las zonas
     /// lisas, llevando cada sección circular a su radio (`RevolutionFit`).
     public var revolution: Revolution = .auto
+    /// Retoques locales (aplanar un hoyo, suavizar un bulto, tapar huecos grandes), en orden, en el sistema del STL.
+    public var meshEdits: [MeshEdit] = []
 
     public enum Revolution: String, Codable, Sendable, Hashable, CaseIterable {
         /// Solo si se ve claro que la pieza es de revolución (la mayor parte de su altura tiene secciones circulares).
@@ -40,7 +42,8 @@ public struct PrintPrep: Codable, Sendable, Hashable {
         fitToDimensions = try c.decodeIfPresent(Bool.self, forKey: .fitToDimensions) ?? true
         straighten = try c.decodeIfPresent(Bool.self, forKey: .straighten) ?? false
         revolution = (try? c.decodeIfPresent(Revolution.self, forKey: .revolution)) ?? .auto
+        meshEdits = (try? c.decodeIfPresent([MeshEdit].self, forKey: .meshEdits)) ?? []
     }
 
-    private enum CodingKeys: String, CodingKey { case repair, surface, fitToDimensions, straighten, revolution }
+    private enum CodingKeys: String, CodingKey { case repair, surface, fitToDimensions, straighten, revolution, meshEdits }
 }

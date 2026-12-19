@@ -210,6 +210,7 @@ public enum Guide {
             points: [
                 "La clave queda en el Llavero de macOS, nunca en la sesión ni en archivos.",
                 "«Revisar escaneo» interpreta el diagnóstico, prioriza los problemas y te dice qué repetir.",
+                "Para dejar la pieza perfecta, mide además de mirar: encuentra cada bulto, hoyo y hueco con su tamaño en mm, mide cuánto se aparta cada cara plana y cada agujero o resalte de su forma ideal, y los arregla (aplanar, suavizar, redondear, cara o cilindro exactos, tapar huecos) comprobando la mejora. Cada retoque se ve en el visor y se deshace en «Cambios del asistente».",
                 "También desde Claude Code, con tu suscripción y sin clave: `scanit mcp` ofrece estas mismas herramientas por MCP (añádelo con `claude mcp add scanit -- <ruta>/scanit mcp`) y pídele «mejora la última pieza para imprimir».",
                 "Con «Permitir que repare la pieza» arregla él mismo lo que se puede arreglar sin volver a fotografiar (reparar, aislar la pieza, quitar restos de hoja, abolladuras de piezas de revolución…) y comprueba el resultado. Solo cambia cómo se prepara la pieza para imprimir, nunca la reconstrucción: cada cambio sale en «Cambios del asistente» con su antes y después, y se deshace con un clic.",
             ],
