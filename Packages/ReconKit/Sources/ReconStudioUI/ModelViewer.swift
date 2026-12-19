@@ -118,9 +118,21 @@ enum MeshEntityBuilder {
         d.positions = MeshBuffers.Positions(mesh.positions)
         d.normals = MeshBuffers.Normals(normals.map { simd_length($0) > 0 ? simd_normalize($0) : [0, 1, 0] })
         d.primitives = .triangles(mesh.indices)
-        let material = SimpleMaterial(color: NSColor.controlAccentColor.blended(withFraction: 0.35, of: .white) ?? .systemBlue,
-                                      roughness: 0.45, isMetallic: false)
+        // El mismo gris que «Forma»: todas las vistas de la pieza se ven igual (antes la aislada salía azulada).
+        let material = SimpleMaterial(color: .init(white: 0.8, alpha: 1), roughness: 0.5, isMetallic: false)
         return ModelEntity(mesh: try await MeshResource(from: [d]), materials: [material])
+    }
+
+    /// Una malla sin textura como geometría de render (normales suavizadas por vértice).
+    nonisolated static func renderMesh(_ mesh: TriangleMesh) -> RenderMesh {
+        var normals = [SIMD3<Float>](repeating: .zero, count: mesh.positions.count)
+        for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
+            let a = mesh.positions[Int(mesh.indices[t])], b = mesh.positions[Int(mesh.indices[t + 1])], c = mesh.positions[Int(mesh.indices[t + 2])]
+            let n = simd_cross(b - a, c - a)
+            for k in 0..<3 { normals[Int(mesh.indices[t + k])] += n }
+        }
+        return RenderMesh(positions: mesh.positions, uvs: [], normals: normals.map { simd_length($0) > 0 ? simd_normalize($0) : [0, 1, 0] },
+                          indices: mesh.indices, hasUV: false)
     }
 
     nonisolated static func renderMesh(_ obj: OBJModel) -> RenderMesh {
@@ -128,6 +140,8 @@ enum MeshEntityBuilder {
         var positions: [SIMD3<Float>] = []
         var uvs: [SIMD2<Float>] = []
         var indices: [UInt32] = []
+        /// Vértice de la malla del que sale cada vértice de render.
+        var origin: [UInt32] = []
         indices.reserveCapacity(obj.mesh.indices.count)
         if hasUV {
             var remap: [UInt64: UInt32] = [:]
@@ -141,22 +155,29 @@ enum MeshEntityBuilder {
                     remap[key] = new
                     positions.append(obj.mesh.positions[Int(v)])
                     uvs.append(t == .max ? .zero : obj.uvs[Int(t)])
+                    origin.append(v)
                     indices.append(new)
                 }
             }
         } else {
             positions = obj.mesh.positions
             indices = obj.mesh.indices
+            origin = (0..<UInt32(positions.count)).map { $0 }
         }
 
-        // Normales por vértice para el sombreado del modelo sin textura.
-        var normals = [SIMD3<Float>](repeating: .zero, count: positions.count)
-        for t in stride(from: 0, to: indices.count, by: 3) {
-            let a = positions[Int(indices[t])], b = positions[Int(indices[t + 1])], c = positions[Int(indices[t + 2])]
+        // Normales por vértice DE LA MALLA (no del render, que se parte en las costuras de la textura): con «Forma» las
+        // costuras salían como líneas de sombra que no son de la pieza.
+        var meshNormals = [SIMD3<Float>](repeating: .zero, count: obj.mesh.positions.count)
+        let m = obj.mesh
+        for t in stride(from: 0, to: m.indices.count - 2, by: 3) {
+            let a = m.positions[Int(m.indices[t])], b = m.positions[Int(m.indices[t + 1])], c = m.positions[Int(m.indices[t + 2])]
             let n = simd_cross(b - a, c - a)
-            for k in 0..<3 { normals[Int(indices[t + k])] += n }
+            for k in 0..<3 { meshNormals[Int(m.indices[t + k])] += n }
         }
-        normals = normals.map { simd_length($0) > 0 ? simd_normalize($0) : [0, 1, 0] }
+        let normals = origin.map { o -> SIMD3<Float> in
+            let n = meshNormals[Int(o)]
+            return simd_length(n) > 0 ? simd_normalize(n) : [0, 1, 0]
+        }
         return RenderMesh(positions: positions, uvs: uvs, normals: normals, indices: indices, hasUV: hasUV)
     }
 }

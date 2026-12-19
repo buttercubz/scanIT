@@ -1644,8 +1644,10 @@ public final class StudioModel {
         let (repaired, check) = MeshRepair.printCheck(part.mesh, minWallThickness: minWall)
         try? ScanJSON.encoder().encode(check).write(to: folder.exportsDirectory.appending(path: "print_check.json"), options: .atomic)
         let frame = part.frame
+        // La malla preparada está apoyada en la cama: se deshace ese apoyo para pintar cada marca donde está la pared fina
+        // en el visor (antes salían desplazadas en altura lo que se bajó la pieza).
         let thin = check.thinRegions.map { r -> SIMD3<Float> in
-            let q = SIMD3<Double>(r.thinnestPoint.x, r.thinnestPoint.y, r.thinnestPoint.z)
+            let q = SIMD3<Double>(r.thinnestPoint.x, r.thinnestPoint.y, r.thinnestPoint.z + prepared.bedShift)
             return SIMD3<Float>(frame.rotation.inverse.act(q - frame.translation) / frame.scale)
         }
         var mesh = prepared.report.prep.repair ? repaired.mesh : part.mesh

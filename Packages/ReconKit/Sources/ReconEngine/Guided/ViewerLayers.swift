@@ -103,46 +103,114 @@ public enum ViewerLayers {
 
     /// La pieza TAL COMO SE IMPRIME (recortada y preparada: reparada, con las abolladuras de revolución corregidas,
     /// enderezada, ajustada a las cotas… y con los cambios del asistente), devuelta al sistema del modelo para verla en el
-    /// visor sobre lo demás. Antes la capa enseñaba la malla recortada sin preparar: las correcciones solo se veían en
-    /// el STL. `nil` si no hay recorte activo.
+    /// visor sobre lo demás. `nil` si no hay recorte activo.
     public static func printedMesh(folder: SessionFolder) -> TriangleMesh? {
-        // En el sistema del STL (donde se señalan los retoques locales) y de vuelta al modelo: se deshace el apoyo final
-        // en la cama y el `PartFrame`.
-        guard let prepared = try? PrintPart.prepare(folder: folder), prepared.part.cropReport != nil else {
-            return croppedMesh(folder: folder)
-        }
-        let frame = prepared.part.frame, shift = prepared.bedShift
-        var mesh = prepared.part.mesh
-        mesh.positions = mesh.positions.map { SIMD3<Float>(frame.inverse(SIMD3<Double>($0) + SIMD3(0, 0, shift))) }
-        return mesh
+        guard let views = printedViews(folder: folder, texture: false) else { return croppedMesh(folder: folder) }
+        return views.mesh
     }
 
-    /// El modelo con textura recortado como la pieza (sin mesa ni restos) y con la misma corrección de abolladuras que la
-    /// malla que se imprime, para verla con sus colores reales. La tapa de la base y los huecos que cierra la reparación
-    /// no tienen textura, así que no están; la forma para imprimir es `printedMesh`. `nil` sin recorte activo.
+    /// La pieza con textura sobre la misma superficie que se imprime (ver `printedViews`).
     public static func printedTexturedOBJ(folder: SessionFolder) -> OBJModel? {
-        guard let manifest = try? folder.readManifest(),
-              let loaded = try? PartGeometry.load(folder: folder, includeTexturing: true), loaded.cropReport != nil,
-              var obj = loaded.textured else { return nil }
-        let prep = manifest.printPrep ?? PrintPrep()
-        // Mismo sistema (mm, Z arriba) y mismo ajuste que en `PrintPart.prepare`, sobre la malla recortada.
-        let frame = PartFrame.make(manifest: manifest, mesh: loaded.mesh, tableUp: loaded.tableUp)
-        var mm = frame.transform(obj.mesh)
-        if prep.revolution != .off {
-            let force = prep.revolution == .on
-            if let fit = RevolutionFit.detect(frame.transform(loaded.mesh)), RevolutionFit.qualifies(fit, force: force) {
-                mm = RevolutionFit.apply(mm, fit: fit, force: force).mesh
-            }
+        printedViews(folder: folder)?.textured
+    }
+
+    /// Todo lo que el visor enseña de la pieza que se imprime, salido de UNA preparación, para que «Forma», «Textura»,
+    /// «Cobertura», la caja con medidas y la cama enseñen exactamente la misma pieza (antes la textura llevaba solo la
+    /// corrección de revolución y la caja salía de la malla sin preparar: tamaños y formas distintos según la vista).
+    public struct PrintedViews: Sendable {
+        /// La malla que se imprime, en el sistema del modelo.
+        public var mesh: TriangleMesh
+        /// La misma, 0,12 mm hacia dentro: va debajo de la textura y rellena en gris lo que no sale en ninguna foto
+        /// (la tapa de la base, los huecos que cierra la reparación) sin asomar por encima.
+        public var underlay: TriangleMesh
+        /// El modelo con textura llevado a esa misma superficie (cada vértice al punto más cercano de la pieza que se
+        /// imprime, tras deshacer el cambio de escala de las cotas). Sin los trozos que la preparación quitó.
+        public var textured: OBJModel?
+        /// Cama y caja con medidas de la pieza que se imprime (las del STL).
+        public var guides: BedGuides
+        /// Marco del modelo a los mm de la pieza y lo que se bajó al apoyarla (para pasar de un sistema a otro).
+        public var frame: PartFrame
+        public var bedShift: Double
+    }
+
+    public static func printedViews(folder: SessionFolder, texture: Bool = true) -> PrintedViews? {
+        guard let prepared = try? PrintPart.prepare(folder: folder), prepared.part.cropReport != nil else { return nil }
+        let frame = prepared.part.frame, shift = SIMD3<Double>(0, 0, prepared.bedShift)
+        // En mm, donde estaba antes de apoyarla en la cama (el mismo sitio que la reconstrucción).
+        let printed = prepared.part.mesh.positions.map { SIMD3<Double>($0) + shift }
+        let indices = prepared.part.mesh.indices
+        var mesh = prepared.part.mesh
+        mesh.positions = printed.map { SIMD3<Float>(frame.inverse($0)) }
+        var underlay = mesh
+        let normals = vertexNormals(printed, indices)
+        underlay.positions = zip(printed, normals).map { SIMD3<Float>(frame.inverse($0 - $1 * 0.12)) }
+        let guides = bedGuides(frame: frame, mesh: mesh)
+        var views = PrintedViews(mesh: mesh, underlay: underlay, textured: nil, guides: guides, frame: frame, bedShift: prepared.bedShift)
+        guard texture, let loaded = try? PartGeometry.load(folder: folder, includeTexturing: true), var obj = loaded.textured,
+              !printed.isEmpty else { return views }
+
+        var source = obj.mesh.positions.map { frame.apply($0) }
+        // El ajuste a las cotas escala la pieza alrededor del centro de su base: se hace lo mismo antes de buscar el
+        // punto más cercano (si no, en una pieza alta la textura resbalaría milímetros hacia arriba).
+        let k = prepared.report.scaleCorrection
+        let lo = printed.reduce(SIMD3<Double>(repeating: .infinity)) { simd_min($0, $1) }
+        let hi = printed.reduce(SIMD3<Double>(repeating: -.infinity)) { simd_max($0, $1) }
+        if k.isFinite, k > 0, abs(k - 1) > 1e-6 {
+            let pivot = SIMD3((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z)
+            source = source.map { pivot + ($0 - pivot) * k }
         }
-        // Los retoques locales, en el sistema del STL (apoyado en la cama): hace falta saber cuánto se bajó al final.
-        let local = prep.meshEdits.filter { $0.operation != .fillHoles }
-        if !local.isEmpty, let shift = (try? PrintPart.prepare(folder: folder))?.bedShift {
-            mm.positions = mm.positions.map { $0 - SIMD3<Float>(0, 0, Float(shift)) }
-            for edit in local { mm = edit.apply(to: mm).mesh }
-            mm.positions = mm.positions.map { $0 + SIMD3<Float>(0, 0, Float(shift)) }
+        let grid = ClosestPointGrid(positions: printed, indices: indices)
+        // Lo que la preparación movió más que esto ya no es la misma superficie (restos quitados, aleta aplanada): fuera.
+        let maxDistance = max(3.0, 0.02 * simd_length(hi - lo))
+        let n = source.count
+        let results = UnsafeMutableBufferPointer<SIMD3<Double>?>.allocate(capacity: n)
+        _ = results.initialize(from: repeatElement(nil, count: n))
+        defer { results.deallocate() }
+        nonisolated(unsafe) let out = results
+        let frozen = source
+        let chunks = max(1, min(64, n / 2000))
+        DispatchQueue.concurrentPerform(iterations: chunks) { c in
+            for i in stride(from: c, to: n, by: chunks) { out[i] = grid.closest(to: frozen[i], maxDistance: maxDistance)?.point }
         }
-        obj.mesh.positions = mm.positions.map { SIMD3<Float>(frame.inverse(SIMD3<Double>($0))) }
-        return obj
+        let moved = Array(results)
+        var keptIndices: [UInt32] = [], keptCorners: [UInt32] = [], keptMaterials: [UInt16] = []
+        let hasCorners = obj.cornerUVIndices.count == obj.mesh.indices.count
+        let hasMaterials = obj.triangleMaterials.count == obj.mesh.indices.count / 3
+        for t in 0..<(obj.mesh.indices.count / 3) {
+            let tri = (0..<3).map { Int(obj.mesh.indices[3 * t + $0]) }
+            guard tri.allSatisfy({ moved[$0] != nil }) else { continue }
+            keptIndices += tri.map(UInt32.init)
+            if hasCorners { keptCorners += (0..<3).map { obj.cornerUVIndices[3 * t + $0] } }
+            if hasMaterials { keptMaterials.append(obj.triangleMaterials[t]) }
+        }
+        obj.mesh.positions = moved.enumerated().map { i, p in SIMD3<Float>(frame.inverse(p ?? source[i])) }
+        obj.mesh.indices = keptIndices
+        if hasCorners { obj.cornerUVIndices = keptCorners }
+        if hasMaterials { obj.triangleMaterials = keptMaterials }
+        views.textured = obj
+        return views
+    }
+
+    static func vertexNormals(_ p: [SIMD3<Double>], _ indices: [UInt32]) -> [SIMD3<Double>] {
+        var n = [SIMD3<Double>](repeating: .zero, count: p.count)
+        for t in stride(from: 0, to: indices.count - 2, by: 3) {
+            let a = Int(indices[t]), b = Int(indices[t + 1]), c = Int(indices[t + 2])
+            let f = simd_cross(p[b] - p[a], p[c] - p[a])
+            n[a] += f; n[b] += f; n[c] += f
+        }
+        return n.map { simd_length($0) > 0 ? simd_normalize($0) : .zero }
+    }
+
+    /// Cobertura (cámaras que ven cada triángulo) de la pieza que se imprime, para enseñarla aislada como las demás vistas.
+    public static func printedCoverage(folder: SessionFolder) throws -> (mesh: TriangleMesh, views: [UInt8])? {
+        guard let views = printedViews(folder: folder, texture: false) else { return nil }
+        let manifest = try folder.readManifest()
+        guard let raw = try? Data(contentsOf: folder.posesURL) else { throw ReconError.missingPoses }
+        let poses = try ScanJSON.decoder().decode(PoseFile.self, from: raw)
+        let (cameras, focal) = Diagnostics.cameras(folder: folder, manifest: manifest, poses: poses, frame: views.frame)
+        var mm = views.mesh
+        mm.positions = views.mesh.positions.map { SIMD3<Float>(views.frame.apply($0)) }
+        return (views.mesh, CoverageAnalyzer.analyze(partMesh: mm, cameras: cameras, focalSource: focal).triangleViews)
     }
 
     /// Cámaras que ven cada triángulo del OBJ (mismo orden), para la capa de cobertura.
@@ -203,9 +271,11 @@ extension ViewerLayers {
             mesh.indices += [base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2]
         }
         var x = x0
-        while x <= x1 + 1e-9 { ribbon([x, y0, 0], [x, y1, 0], across: [1, 0, 0], into: &grid); x += step }
+        // La cama, donde se apoya la pieza en el STL (su punto más bajo), no en el plano de la mesa.
+        let bed = lo.z
+        while x <= x1 + 1e-9 { ribbon([x, y0, bed], [x, y1, bed], across: [1, 0, 0], into: &grid); x += step }
         var y = y0
-        while y <= y1 + 1e-9 { ribbon([x0, y, 0], [x1, y, 0], across: [0, 1, 0], into: &grid); y += step }
+        while y <= y1 + 1e-9 { ribbon([x0, y, bed], [x1, y, bed], across: [0, 1, 0], into: &grid); y += step }
 
         var box = TriangleMesh(positions: [], indices: [])
         let c = [SIMD3(lo.x, lo.y, lo.z), SIMD3(hi.x, lo.y, lo.z), SIMD3(hi.x, hi.y, lo.z), SIMD3(lo.x, hi.y, lo.z),

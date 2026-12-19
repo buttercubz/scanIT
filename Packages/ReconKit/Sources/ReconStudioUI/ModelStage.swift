@@ -59,6 +59,8 @@ struct ModelStage: View {
     @ViewState private var isolatedFrame: SIMD4<Float>?
     /// Para elegir puntos sobre la pieza aislada (la que se ve), no sobre la malla entera.
     @ViewState private var isolatedRays: RayMesh?
+    /// Cobertura de la pieza aislada (se calcula al elegir «Cobertura»).
+    @ViewState private var isolatedCoverage: ModelEntityBox?
     @ViewState private var layers: ViewerLayerData?
     @ViewState private var overlay: EntityBox?
     @ViewState private var loadError: String?
@@ -94,13 +96,18 @@ struct ModelStage: View {
         LayersKey(mesh: meshKey, crop: model.cropRevision, report: item.autoReport?.finishedAt, prep: item.manifest.printPrep)
     }
 
-    var showingIsolated: Bool { isolated && isolatedEntity != nil && surface != .coverage }
+    var showingIsolated: Bool { isolated && isolatedEntity != nil }
 
     var shownEntity: ModelEntity? {
-        // Pieza aislada con textura: sus colores reales sobre la geometría corregida (sin la tapa de la base, que no tiene
-        // textura); con «Forma», la malla que se imprime.
-        if isolated, surface == .texture, let isolatedTextured { return isolatedTextured.entity }
-        if isolated, let isolatedEntity, surface != .coverage { return isolatedEntity.entity }
+        // Pieza aislada: en las tres vistas la MISMA superficie, la que se imprime. Con textura, sus colores reales encima
+        // (lo que no sale en ninguna foto, en gris); con cobertura, sus cámaras.
+        if isolated, let isolatedEntity {
+            switch surface {
+            case .texture: return (isolatedTextured ?? isolatedEntity).entity
+            case .shaded: return isolatedEntity.entity
+            case .coverage: return (isolatedCoverage ?? isolatedEntity).entity
+            }
+        }
         switch surface {
         case .texture: return textured?.entity
         case .shaded: return (shaded ?? textured)?.entity
@@ -141,6 +148,17 @@ struct ModelStage: View {
         .overlay(alignment: .bottomTrailing) {
             if loaded != nil, surface == .coverage, !model.selectedIsReconstructing { CoverageLegend(busy: coverageBusy).padding(14) }
         }
+        .overlay(alignment: .top) {
+            // Sin «Pieza aislada» se ve otra cosa que en el STL: que se sepa.
+            if loaded != nil, !showingIsolated, layers?.crop?.enabled == true, !model.selectedIsReconstructing {
+                Label("Reconstrucción sin preparar", systemImage: "info.circle")
+                    .font(.caption)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .glassEffect(in: .capsule)
+                    .padding(.top, 52)
+                    .help("Así salió de las fotos, con mesa y restos y sin las correcciones. Lo que se imprime es lo que se ve con «Pieza aislada» en cualquier vista.")
+            }
+        }
         .task(id: meshKey) { await loadMesh() }
         .task(id: layersKey) { await loadLayers() }
         .overlay(alignment: .topTrailing) {
@@ -155,6 +173,7 @@ struct ModelStage: View {
             buildOverlay()
         }
         .task(id: surface == .coverage ? meshKey : nil) { await loadCoverage() }
+        .task(id: surface == .coverage && isolated ? layersKey : nil) { await loadIsolatedCoverage() }
         .task(id: surface == .shaded ? meshKey : nil) { await loadShaded() }
     }
 
@@ -261,6 +280,7 @@ struct ModelStage: View {
         layers = data
         isolatedEntity = nil
         isolatedTextured = nil
+        isolatedCoverage = nil
         isolatedFrame = nil
         isolatedRays = nil
         guides = nil
@@ -272,27 +292,43 @@ struct ModelStage: View {
                                                            isolatedFrame: isolatedFrame, isolatedRays: isolatedRays, guides: guides))
             }
         }
+        // Una sola preparación para todo lo de la pieza que se imprime: forma, textura, caja y cama.
         if data.crop?.enabled == true,
-           let (mesh, rays) = await Task.detached(priority: .userInitiated, operation: {
-               ViewerLayers.printedMesh(folder: folder).map { ($0, RayMesh(mesh: $0)) }
+           let (views, rays) = await Task.detached(priority: .userInitiated, operation: {
+               ViewerLayers.printedViews(folder: folder).map { ($0, RayMesh(mesh: $0.mesh)) }
            }).value,
-           let entity = try? await MeshEntityBuilder.isolated(mesh), !Task.isCancelled {
+           let entity = try? await MeshEntityBuilder.isolated(views.mesh), !Task.isCancelled {
+            let mesh = views.mesh
             let b = mesh.bounds
             isolatedFrame = SIMD4((b.min + b.max) / 2, max(1e-4, simd_length(b.max - b.min) / 2))
             isolatedRays = rays
             isolatedSource = entity
             isolatedEntity = ModelEntityBox(entity: entity.clone(recursive: true))
-            if let obj = await Task.detached(priority: .userInitiated, operation: { ViewerLayers.printedTexturedOBJ(folder: folder) }).value,
-               !Task.isCancelled {
-                let b = obj.mesh.bounds
+            guides = views.guides
+            if let obj = views.textured {
                 let model = LoadedModel(obj: obj, rays: rays, center: (b.min + b.max) / 2, radius: max(1e-4, simd_length(b.max - b.min) / 2))
-                if let built = try? await MeshEntityBuilder.entities(for: model), !Task.isCancelled {
+                if let built = try? await MeshEntityBuilder.entities(for: model),
+                   let underlay = try? await MeshEntityBuilder.isolated(views.underlay), !Task.isCancelled {
+                    // Debajo de la textura, la pieza que se imprime en gris (tapa de la base, huecos cerrados).
+                    built.textured.addChild(underlay)
                     texturedSource = built.textured
                     isolatedTextured = ModelEntityBox(entity: built.textured.clone(recursive: true))
                 }
             }
+            return
         }
         guides = await Task.detached(priority: .utility) { ViewerLayers.bedGuides(folder: folder) }.value
+    }
+
+    private func loadIsolatedCoverage() async {
+        guard surface == .coverage, isolated, isolatedCoverage == nil, layers?.crop?.enabled == true else { return }
+        coverageBusy = true
+        defer { coverageBusy = false }
+        let folder = item.folder
+        guard let (mesh, views) = try? await Task.detached(priority: .userInitiated, operation: { try ViewerLayers.printedCoverage(folder: folder) }).value,
+              !Task.isCancelled,
+              let entity = try? await MeshEntityBuilder.coverage(MeshEntityBuilder.renderMesh(mesh), views: views) else { return }
+        isolatedCoverage = ModelEntityBox(entity: entity)
     }
 
     /// Vistas rápidas, como en un programa de CAD.

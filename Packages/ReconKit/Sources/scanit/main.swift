@@ -707,6 +707,42 @@ func main() async throws {
             }
         }
 
+    case "views":
+        // Las vistas del visor de la pieza aislada, comparadas: todas deben ser la misma pieza que el STL.
+        let folder = SessionFolder(root: try rest.url(0))
+        let start = Date()
+        guard let views = ViewerLayers.printedViews(folder: folder) else { say("Sin recorte activo: el visor enseña la malla entera."); break }
+        say(String(format: "Preparada en %.1f s", Date().timeIntervalSince(start)))
+        func size(_ positions: [SIMD3<Float>], used: [UInt32]? = nil) -> SIMD3<Double> {
+            let pts = used.map { Set($0).map { positions[Int($0)] } } ?? positions
+            var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
+            for p in pts { let q = views.frame.apply(p); lo = simd_min(lo, q); hi = simd_max(hi, q) }
+            return hi - lo
+        }
+        let printed = size(views.mesh.positions)
+        say(String(format: "Forma (se imprime): %.2f × %.2f × %.2f mm", printed.x, printed.y, printed.z))
+        say(String(format: "Caja y medidas:     %.2f × %.2f × %.2f mm", views.guides.sizeMillimeters.x, views.guides.sizeMillimeters.y, views.guides.sizeMillimeters.z))
+        if let stl = AutoPipeline.loadReport(folder)?.stl {
+            say(String(format: "STL:                %.2f × %.2f × %.2f mm", stl.sizeMillimeters[0], stl.sizeMillimeters[1], stl.sizeMillimeters[2]))
+        }
+        if let obj = views.textured {
+            let t = size(obj.mesh.positions, used: obj.mesh.indices)
+            say(String(format: "Textura:            %.2f × %.2f × %.2f mm · %d de %d triángulos con foto", t.x, t.y, t.z,
+                        obj.mesh.indices.count / 3, (try? PartGeometry.load(folder: folder, includeTexturing: true).textured?.mesh.indices.count ?? 0).map { $0 / 3 } ?? 0))
+            // Superficie de la pieza que queda sin textura (en gris): vértices de la malla que se imprime a más de 0,5 mm.
+            let mm = obj.mesh.positions.map { views.frame.apply($0) }
+            let grid = ClosestPointGrid(positions: mm, indices: obj.mesh.indices)
+            let pr = views.mesh.positions.map { views.frame.apply($0) }
+            let bare = pr.filter { grid.closest(to: $0, maxDistance: 0.5) == nil }.count
+            say(String(format: "Sin foto (gris): %.1f %% de los vértices de la pieza", Double(bare) / Double(max(1, pr.count)) * 100))
+        }
+        let old = try? PartGeometry.load(folder: folder)
+        if let old {
+            let raw = size(old.mesh.positions)
+            say(String(format: "Antes (caja sin preparar): %.2f × %.2f × %.2f mm", raw.x, raw.y, raw.z))
+        }
+        say(String(format: "Total %.1f s", Date().timeIntervalSince(start)))
+
     case "revolve":
         let folder = SessionFolder(root: try rest.url(0))
         var prep = (try folder.readManifest()).printPrep ?? PrintPrep()

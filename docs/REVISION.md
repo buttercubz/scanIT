@@ -735,3 +735,31 @@ vuelta; que se adapte a piezas grandes, medianas y pequeñas y que el foco se aj
   pasada girada con sus puntos y su giro.
 - **Sin probar en un iPhone real**: el giro medido con la hoja (el simulador no gira la pieza), la exposición sobre la
   pieza y la distancia mínima de enfoque real; la reconstrucción de una captura real hecha girando la pieza.
+
+## Todas las vistas del visor enseñan la misma pieza (petición del usuario: «revísalo a profundidad»)
+
+Discrepancias encontradas en el visor del Mac (las mismas de antes, más de las que se veían):
+1. «Pieza aislada» con **Textura** no era la pieza que se imprime: solo llevaba la corrección de revolución y los
+   retoques locales; le faltaban el ajuste a las cotas (−1,7 % de escala en el aerosol de las 11:42), las caras
+   enderezadas, la compensación de superficie y la reparación. Forma y textura de tamaño y forma distintos.
+2. **Cobertura** ignoraba «Pieza aislada» y enseñaba la malla entera, con mesa.
+3. **Caja y medidas** y la **cama** salían de la malla recortada sin preparar: la caja no medía lo mismo que el STL (hasta
+   2,6 mm en el aerosol) y la cama quedaba en el plano de la mesa, no donde se apoya la pieza.
+4. Las marcas de **paredes finas** salían desplazadas en altura lo que se bajó la pieza para apoyarla.
+5. La pieza aislada salía azulada y la reconstrucción gris; con «Forma», las costuras de la textura salían como líneas
+   de sombra (normales partidas por vértice de render).
+
+Cambios:
+- `ViewerLayers.printedViews`: UNA preparación para todo (forma, textura, fondo gris, cama y caja). La textura es el OBJ
+  recortado con cada vértice llevado al punto más cercano de la malla que se imprime (`ClosestPointGrid`, nuevo, test
+  contra fuerza bruta), tras deshacer el cambio de escala de las cotas alrededor del centro de la base para que no
+  resbale; los triángulos que la preparación quitó (a > 3 mm o 2 % del tamaño) se quitan, y debajo va la pieza que se
+  imprime en gris 0,12 mm hacia dentro, que rellena lo que no sale en ninguna foto (tapa de la base, huecos cerrados).
+- Cobertura de la pieza aislada (`printedCoverage`) con las cámaras en el mismo marco que la preparación.
+- Cama en la base de la pieza; caja de la pieza que se imprime; paredes finas con el apoyo deshecho; mismo gris en todas
+  las vistas sin textura; normales por vértice de la malla (sin líneas en las costuras).
+- Sin «Pieza aislada», un aviso «Reconstrucción sin preparar» (lo que se imprime es lo de la pieza aislada).
+- `scanit views <sesión>` compara las vistas. Aerosol 11:31: forma = caja = STL 56,96 × 55,16 × 190,09 mm, textura
+  56,85 × 54,98 × 190,09 (4,2 % de la pieza sin foto, en gris); 11:42: forma = caja = STL 59,96 × 56,61 × 191,22, textura
+  59,30 × 56,25 × 191,22 (0,5 % en gris). Antes la caja medía 57,31 × 55,36 × 190,77 y 60,79 × 57,63 × 193,87.
+  Comprobado en la app de pruebas: Forma, Textura y Cobertura con la misma silueta y la misma caja.
