@@ -139,6 +139,23 @@ public struct CropVolume: Codable, Sendable, Equatable {
         return (n, -e.sheetTranslationMillimeters[2], k)
     }
 
+    /// El volumen agrandado hasta donde llega la pieza según las fotos (`SilhouetteCarve`) y, si no tenía base, con la
+    /// que salió de ellas. Nunca se encoge: la estimación del iPhone puede quedarse corta, no sobrar.
+    public func extended(extent: SilhouetteCarve.Extent?, basePlane: Plane?) -> CropVolume {
+        var c = self
+        if let e = extent {
+            c.bottom = min(bottom, e.bottom)
+            c.top = max(top, e.top)
+            c.radius = max(radius, e.radius)
+        }
+        if let basePlane {
+            // Sustituye a la mesa de ARKit (la de la hoja no llega aquí: es precisa).
+            c.planes.removeAll { $0.capsBase && $0.millimetersPerUnit == nil }
+            if !c.planes.contains(where: \.capsBase) { c.planes.append(basePlane) }
+        }
+        return c
+    }
+
     /// Mismo volumen salvo la fecha y el interruptor del usuario.
     public func hasSameGeometry(as other: CropVolume) -> Bool {
         var a = self, b = other

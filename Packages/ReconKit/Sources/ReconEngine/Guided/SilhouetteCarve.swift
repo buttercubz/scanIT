@@ -23,6 +23,19 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
     /// Fotos con máscara de la pieza y pose que se usaron.
     public var cameras: Int
     public var builtAt: Date
+    /// Hasta dónde llega la pieza según las fotos (lo que cae dentro de su silueta en casi todas), a lo largo del eje
+    /// del recorte: el recorte se agranda hasta aquí si la estimación del iPhone se quedó corta o fue supuesta.
+    public var extent: Extent?
+    /// Sin mesa ni hoja (el iPhone no la midió), o con una mesa de ARKit que las fotos desmienten (pieza por debajo),
+    /// la base se corta en el punto más bajo de la pieza según las fotos.
+    public var basePlane: CropVolume.Plane?
+
+    /// Alturas a lo largo de `CropVolume.axisD` desde `axisP` y radio desde ese eje (unidades del modelo).
+    public struct Extent: Codable, Sendable, Equatable {
+        public var bottom: Double
+        public var top: Double
+        public var radius: Double
+    }
 
     /// Solo se quita lo que está hasta esta altura sobre el corte de la base: ahí quedan los trozos de hoja, y más
     /// arriba una pieza fina (un cable) puede caer fuera de una máscara que no la recoge entera.
@@ -120,12 +133,19 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         let manifest = try folder.readManifest()
         let loaded = try PartGeometry.load(folder: folder, applyCrop: false)
         let mesh = loaded.mesh
-        guard let crop = PartGeometry.currentCrop(folder: folder, manifest: manifest, alignment: ARKitAlignmentFile.load(folder),
-                                                  rawMesh: mesh), crop.enabled,
+        let alignment = ARKitAlignmentFile.load(folder)
+        guard let estimated = PartGeometry.currentCrop(folder: folder, manifest: manifest, alignment: alignment, rawMesh: mesh),
+              estimated.enabled,
               let votes = votes(folder: folder, manifest: manifest, mesh: mesh, tableUp: loaded.tableUp, options: options) else { return nil }
-        // Solo se aplica junto a una base cortada por el plano de la hoja (ahí quedan sus restos; ver `MeshCrop.removeSkirt`).
+        // mm por unidad del modelo: la hoja si se midió; si no, la escala de ARKit de la pasada principal.
+        let primary = manifest.guided?.passes.first { !$0.flipped } ?? manifest.guided?.passes.first
+        let k = manifest.markerScale.map { 1000 * $0.factor }
+            ?? primary.flatMap { alignment?.alignment(pass: $0.id) }.map { 1000 / $0.scale }
+        let (extent, basePlane) = partBounds(votes: votes, mesh: mesh, crop: estimated, millimetersPerUnit: k,
+                                             singlePass: manifest.guided?.passes.contains(where: \.flipped) != true, options: options)
+        let crop = estimated.extended(extent: extent, basePlane: basePlane)
+        // Solo se quita junto a una base cortada por un plano con escala (ahí quedan los restos; ver `MeshCrop.removeSkirt`).
         let bases = crop.planes.compactMap { plane in plane.capsBase ? plane.millimetersPerUnit.map { (plane, $0) } : nil }
-        guard !bases.isEmpty else { return nil }
         let remove = decide(votes, options: options)
         var part = 0, removedPart = 0
         var removed: [UInt32] = []
@@ -137,12 +157,54 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
             removed.append(UInt32(i))
             if inPart { removedPart += 1 }
         }
-        guard part > 0, Double(removedPart) <= options.maximumPartFraction * Double(part) else { return nil }
+        if part == 0 || Double(removedPart) > options.maximumPartFraction * Double(part) {
+            // Las siluetas no cuadran con la malla para quitar restos; los límites de la pieza siguen valiendo si salieron.
+            removed = []
+            removedPart = 0
+        }
+        guard !removed.isEmpty || extent != nil || basePlane != nil else { return nil }
         let carve = SilhouetteCarve(rawVertexCount: mesh.positions.count, rawTriangleCount: mesh.indices.count / 3,
                                     removedVertices: removed, partVertices: part, removedPartVertices: removedPart,
-                                    cameras: votes.cameras, builtAt: Date())
+                                    cameras: votes.cameras, builtAt: Date(), extent: extent, basePlane: basePlane)
         try ScanJSON.encoder().encode(carve).write(to: url(folder), options: .atomic)
         return carve
+    }
+
+    /// Lo que cae dentro de la silueta de la pieza en casi todas las fotos en que se ve (≤ 25 % fuera) es pieza: su
+    /// extensión a lo largo del eje del recorte (con 3 mm de margen) y, con una sola pasada, si no hay plano de base (sin
+    /// mesa ni hoja) o la mesa de ARKit quedó por encima del pie, un corte 0,6 mm por encima de su punto más bajo, que luego
+    /// se tapa y baja a ese punto.
+    static func partBounds(votes: Votes, mesh: TriangleMesh, crop: CropVolume, millimetersPerUnit k: Double?, singlePass: Bool,
+                           options: Options) -> (Extent?, CropVolume.Plane?) {
+        let minSeen = max(options.minimumViews, votes.cameras / 4)
+        let a = crop.axisP, d = simd_normalize(crop.axisD)
+        var heights: [Double] = [], radii: [Double] = []
+        for (i, p) in mesh.positions.enumerated() where Int(votes.seen[i]) >= minSeen && Double(votes.outside[i]) <= 0.25 * Double(votes.seen[i]) {
+            let v = SIMD3<Double>(p) - a
+            let h = simd_dot(v, d)
+            heights.append(h)
+            radii.append(simd_length(v - h * d))
+        }
+        guard heights.count >= 100, let k, k > 0 else { return (nil, nil) }
+        heights.sort(); radii.sort()
+        func pct(_ x: [Double], _ q: Double) -> Double { x[min(x.count - 1, Int(Double(x.count - 1) * q))] }
+        let margin = 3 / k
+        let extent = Extent(bottom: pct(heights, 0.002) - margin, top: pct(heights, 0.998) + margin, radius: pct(radii, 0.998) + margin)
+        guard singlePass else { return (extent, nil) }
+        let cut = 0.6 / k, lowest = pct(heights, 0.005)
+        if !crop.planes.isEmpty {
+            // Mesa de ARKit (sin la hoja, que es precisa): si las fotos ven pieza por debajo de ella, ARKit la puso alta y
+            // el corte se comía el pie (un aerosol perdió 11 mm). Se baja al punto más bajo de la pieza, solo si es un error
+            // como los de ARKit (≤ 25 mm): más abajo podría ser el reflejo de la pieza en una mesa brillante.
+            guard let table = crop.planes.first(where: { $0.capsBase && $0.millimetersPerUnit == nil }),
+                  abs(simd_dot(simd_normalize(table.n), d)) > 0.95 else { return (extent, nil) }
+            let tableHeight = (table.offset - simd_dot(table.n, a)) / simd_dot(table.n, d)
+            let below = heights.filter { $0 < tableHeight - 3 / k }.count
+            guard Double(below) >= 0.02 * Double(heights.count), lowest > tableHeight - 25 / k else { return (extent, nil) }
+        }
+        let plane = CropVolume.Plane(pass: 1, normal: [d.x, d.y, d.z], offset: simd_dot(d, a) + lowest + cut, capsBase: true,
+                                     baseDrop: cut, millimetersPerUnit: k)
+        return (extent, plane)
     }
 
     /// Máscara rebajada y engordada, en memoria: 255 = pieza.

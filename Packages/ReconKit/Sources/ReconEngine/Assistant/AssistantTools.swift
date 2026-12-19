@@ -74,7 +74,8 @@ public struct AssistantReport: Codable, Sendable {
     public var actions: [ProposedAction]?
 }
 
-/// Herramientas que el asistente puede llamar. Todas de solo lectura sobre la sesión: no editan la malla ni `session.json`.
+/// Herramientas que el asistente puede llamar: de diagnóstico (solo lectura) y, con permiso, de reparación
+/// (`AssistantEdits.swift`): cambian cómo se prepara la pieza para imprimir, nunca la reconstrucción, y se pueden deshacer.
 public final class AssistantToolbox: @unchecked Sendable {
     public let context: Diagnostics.Context
     /// Permiso para enviar fotos reales de la captura. Se puede cambiar a mitad de conversación (la interfaz lo refleja
@@ -84,6 +85,18 @@ public final class AssistantToolbox: @unchecked Sendable {
         set { lock.withLock { _photosAllowed = newValue } }
     }
     private var _photosAllowed: Bool
+    /// Permiso para que el asistente cambie el modelo por su cuenta (preparación para imprimir, recorte, limpieza de
+    /// restos; nunca la reconstrucción, y todo se puede deshacer). Sin él solo propone.
+    public var editsAllowed: Bool {
+        get { lock.withLock { _editsAllowed } }
+        set { lock.withLock { _editsAllowed = newValue } }
+    }
+    private var _editsAllowed = true
+    /// Cambios aplicados en esta conversación: la app rehace el STL y el visor al terminar.
+    public var editCount: Int { lock.withLock { _editCount } }
+    private var _editCount = 0
+    func markEdited() { lock.withLock { _editCount += 1 } }
+    func bumpImages() { lock.withLock { imagesSent += 1 } }
     /// El informe de diagnóstico ya viaja en el primer mensaje de la revisión.
     public var reportAlreadySent: Bool {
         get { lock.withLock { _reportAlreadySent } }
@@ -97,9 +110,10 @@ public final class AssistantToolbox: @unchecked Sendable {
     private(set) var photosSent: [Int] = []
     private(set) var imagesSent = 0
 
-    public init(context: Diagnostics.Context, photosAllowed: Bool) {
+    public init(context: Diagnostics.Context, photosAllowed: Bool, editsAllowed: Bool = true) {
         self.context = context
         self._photosAllowed = photosAllowed
+        self._editsAllowed = editsAllowed
     }
 
     public var reportedFindings: (summary: String, items: [AssistantFinding], plan: [RecaptureStep])? { lock.withLock { findings } }
@@ -175,7 +189,7 @@ public final class AssistantToolbox: @unchecked Sendable {
                             ]],
                         ],
                      ]),
-        ]
+        ] + editSpecs
     }
 
     // MARK: - Ejecución
@@ -190,6 +204,7 @@ public final class AssistantToolbox: @unchecked Sendable {
     }
 
     func run(_ name: String, _ args: JSONValue) async throws -> [ContentPart] {
+        if let parts = try await runEdit(name, args) { return parts }
         let report = context.report
         switch name {
         case "get_diagnostics":

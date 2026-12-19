@@ -275,6 +275,13 @@ public final class StudioModel {
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         assistant.onSessionChanged = { [weak self] folder in self?.refresh(folder.root) }
         assistant.onApplyAction = { [weak self] action, folder in self?.applyAssistantAction(action, folder: folder) }
+        // El asistente reparó algo (o se deshizo): STL, visor y estado de impresión al día.
+        assistant.onModelEdited = { [weak self] folder in
+            guard let self else { return }
+            self.refresh(folder.root)
+            self.cropRevision += 1
+            if let item = self.sessions.first(where: { $0.id == folder.root }) { self.rebuildSTL(item, because: "los cambios del asistente") }
+        }
         // Carpetas de trabajo que RealityKit dejó de ejecuciones anteriores cerradas a medias.
         Task.detached(priority: .utility) { ReconRunner.sweepStaleWorkFolders() }
         reload()

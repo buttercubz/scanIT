@@ -157,6 +157,16 @@ public enum AutoPipeline {
         return arkitVolume(crop)
     }
 
+    /// Acotar la reconstrucción al cilindro del iPhone solo si es de fiar y hace falta. Con máscaras de la pieza en casi
+    /// todas las fotos RealityKit ya reconstruye solo la pieza, y el cilindro solo podía cortarla si la estimación salió
+    /// corta; sin mesa (ni hoja) el iPhone no localizó la pieza y la supuso a 30 cm: un aerosol de 18 cm salió de 13.
+    static func shouldBoundReconstruction(_ manifest: SessionManifest) -> Bool {
+        guard let guided = manifest.guided, let primary = guided.passes.first(where: { !$0.flipped }) ?? guided.passes.first else { return false }
+        let active = manifest.activeShots
+        if !active.isEmpty, Double(active.filter(\.hasPartMask).count) >= 0.8 * Double(active.count) { return false }
+        return primary.tableHeight != nil
+    }
+
     /// Cilindro de la captura guiada (el mismo del recorte), alineado con ARKit con las poses recién calculadas.
     static func arkitCrop(manifest: SessionManifest, poses: PoseFile) -> CropVolume? {
         guard let guided = manifest.guided, let result = try? ARKitScale.estimate(manifest: manifest, poses: poses) else { return nil }
@@ -315,7 +325,7 @@ public enum AutoPipeline {
                     while true {
                         try attempt.save(to: settingsURL)
                         let runner = ReconRunner(folder: folder, settings: attempt, label: manifest.name)
-                        if !attempt.objectMasking, manifest.guided != nil {
+                        if !attempt.objectMasking, AutoPipeline.shouldBoundReconstruction((try? folder.readManifest()) ?? manifest) {
                             let sessionFolder = folder
                             runner.partVolume = { posesURL, points in
                                 await AutoPipeline.partVolume(folder: sessionFolder, manifest: manifest, posesURL: posesURL, points: points)

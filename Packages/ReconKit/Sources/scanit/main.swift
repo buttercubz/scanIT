@@ -27,6 +27,7 @@ USO
   scanit masks <sesión> [--no-mesh] [--out <carpeta>]
                                               recalcula las máscaras de la pieza (no de la hoja); con --out
                                               las deja en esa carpeta sin tocar la sesión
+  scanit revolve <sesión> [--force]           ¿pieza de revolución? eje, secciones circulares y abolladuras corregidas
   scanit carve <sesión> [--stats]             quita de la malla los restos que caen fuera de la silueta de la pieza
                                               en la mayoría de las fotos (trozos de hoja pegados a la base)
   scanit compare <sesión sintética>           superficie reconstruida frente a la verdad (escena de `synth --sheet [--part bracket]`)
@@ -690,6 +691,22 @@ func main() async throws {
                    report.shots.count + report.failed.count, methods.map { "\($0.key) \($0.value)" }.sorted().joined(separator: ", "),
                    report.regionSource, report.seconds))
         if !report.failed.isEmpty { say("  Sin máscara de la pieza: \(report.failed.map(String.init).joined(separator: ", "))") }
+
+    case "revolve":
+        let folder = SessionFolder(root: try rest.url(0))
+        var prep = (try folder.readManifest()).printPrep ?? PrintPrep()
+        prep.revolution = .off
+        let mesh = try PrintPart.prepare(folder: folder, prep: prep).part.mesh
+        guard let fit = RevolutionFit.detect(mesh) else { say("No hay un eje con secciones circulares."); break }
+        say(String(format: "Eje (%.2f, %.2f, %.2f) · secciones circulares: %.0f %% de la altura", fit.direction.x, fit.direction.y,
+                   fit.direction.z, fit.circularFraction * 100))
+        let (_, report) = RevolutionFit.apply(mesh, force: rest.flags.contains("force"))
+        if let r = report {
+            say(String(format: "Corregido: %d vértices · media %.2f mm · máx %.2f mm · Ø mediano %.2f mm", r.verticesMoved,
+                       r.meanCorrection, r.maxCorrection, r.medianDiameter))
+        } else {
+            say("Sin corregir (en automático hace falta ≥ \(Int(RevolutionFit.Options().autoMinimumCircularFraction * 100)) % de secciones circulares; --force corrige las que lo son).")
+        }
 
     case "carve":
         let folder = SessionFolder(root: try rest.url(0))

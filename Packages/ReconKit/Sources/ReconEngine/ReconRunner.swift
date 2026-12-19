@@ -608,7 +608,7 @@ public enum ReconError: Error, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unsupported: "PhotogrammetrySession no es compatible con este equipo"
-        case .notEnoughPhotos(let n): "Solo hay \(n) fotos activas; hacen falta al menos 3 (recomendado 150–200)"
+        case .notEnoughPhotos(let n): "Solo hay \(n) fotos activas; hacen falta al menos 3 (recomendado 60 o más, bien repartidas)"
         case .noOutputs: "No se pidió ninguna salida"
         case .missingModel: "No hay modelo OBJ reconstruido en exports/obj"
         case .missingPoses: "No hay poses (exports/poses.json): reconstruye con la salida de poses activada"

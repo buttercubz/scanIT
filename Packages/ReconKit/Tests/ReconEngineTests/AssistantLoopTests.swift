@@ -162,6 +162,38 @@ struct AssistantLoopTests {
         "recapture_plan": [],
     ]
 
+    /// El asistente repara él mismo (con permiso): el cambio queda en la sesión con antes/después y se deshace.
+    @Test func assistantAppliesAFixAndUndoesIt() async throws {
+        let folder = try Self.makeSession()
+        let ctx = try Diagnostics.run(folder: folder, renderImages: false)
+        let toolbox = AssistantToolbox(context: ctx, photosAllowed: false)
+        let inspect = await toolbox.execute(call("i1", "inspect_print_mesh", ["view": "none"]))
+        #expect(!inspect.isError)
+        let fix: JSONValue = ["repair": "keep", "surface": "0.2", "fit_to_dimensions": "keep", "straighten": "true",
+                                        "revolution": "off", "title": "Enderezar", "reason": "C1 y P1 detectados"]
+        let applied = await toolbox.execute(call("a1", "apply_print_fix", fix))
+        #expect(!applied.isError)
+        var prep = try folder.readManifest().printPrep
+        #expect(prep?.straighten == true && prep?.surface == .manual(0.2) && prep?.revolution == .off)
+        var log = AssistantEditLog.load(folder)
+        #expect(log.count == 1 && log[0].id == "E1" && log[0].before != nil && log[0].after != nil)
+        #expect(toolbox.editCount == 1)
+
+        let undone = await toolbox.execute(call("u1", "undo_edit", ["id": "last"]))
+        #expect(!undone.isError)
+        prep = try folder.readManifest().printPrep
+        #expect(prep?.straighten == false && prep?.surface == .auto && prep?.revolution == .auto)
+        log = AssistantEditLog.load(folder)
+        #expect(log[0].undone)
+        #expect(toolbox.editCount == 2)
+
+        // Sin permiso, no cambia nada.
+        toolbox.editsAllowed = false
+        _ = await toolbox.execute(call("a2", "apply_print_fix", fix))
+        #expect(try folder.readManifest().printPrep?.straighten == false)
+        #expect(AssistantEditLog.load(folder).count == 1)
+    }
+
     @Test func truncatedToolCallIsAnsweredWithoutRunningIt() async throws {
         let ctx = try Diagnostics.run(folder: try Self.makeSession(), renderImages: false)
         // La respuesta se cortó por el límite de tokens justo en una llamada: sus argumentos pueden estar incompletos.

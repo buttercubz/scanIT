@@ -33,6 +33,8 @@ public struct PrintPrepReport: Codable, Sendable, Equatable {
     /// Escala aplicada por las cotas (1 = ninguna).
     public var scaleCorrection: Double
     public var straighten: FeatureSnap.Report?
+    /// Pieza de revolución: abolladuras corregidas (eje, cuánto de su altura y cuánto se movió).
+    public var revolution: RevolutionFit.Report?
     public var dimensions: [Dimension]
     /// RealityKit recortó la pieza con su propia máscara (infla la superficie 0,4–0,8 mm).
     public var objectMasking: Bool?
@@ -72,6 +74,15 @@ extension PrintPart {
             report.repair = .init(holesFilled: r.report.filledHoles.count, holesLeft: r.report.holesLeft.count,
                                   floatersRemoved: r.report.removedFloaters.count, flippedTriangles: r.report.flippedTriangles,
                                   watertight: r.report.isWatertight)
+        }
+
+        // Pieza de revolución: cada sección circular a su radio (las abolladuras de las zonas lisas no son de la pieza).
+        if prep.revolution != .off {
+            let fitted = RevolutionFit.apply(mesh, force: prep.revolution == .on)
+            if let r = fitted.report {
+                mesh = fitted.mesh
+                report.revolution = r
+            }
         }
 
         // Cotas conocidas medidas sobre esta malla (mismo sistema que el STL).

@@ -234,6 +234,8 @@ struct AssistantTab: View {
                                     Button("Guardar") { assistant.saveKey(keyInput); keyInput = "" }
                                 }
                             }
+                            Toggle("Permitir que repare la pieza", isOn: $assistant.editsAllowed)
+                                .help("Con permiso, el asistente aplica él mismo los arreglos (reparar, aislar la pieza, quitar restos de hoja, abolladuras de piezas de revolución…) y comprueba el resultado. Solo cambia cómo se prepara la pieza para imprimir, nunca la reconstrucción, y cada cambio se puede deshacer. Sin permiso, solo los propone.")
                             Toggle("Permitir enviar fotos de la captura (reducidas a 1280 px)", isOn: $assistant.photosAllowed)
                             Text(assistant.photosAllowed
                                  ? "Se envían al proveedor elegido el informe, renders de la malla (con su textura) y las fotos que pida. Los datos salen del Mac: revisa la política de retención del proveedor."
@@ -290,6 +292,10 @@ struct AssistantTab: View {
                                 .controlSize(.small)
                                 .disabled(!assistant.canRun || !item.hasModel || model.selectedIsReconstructing)
                         }
+                    }
+
+                    if !assistant.edits.isEmpty {
+                        AssistantEditsBox(edits: assistant.edits) { edit in assistant.undo(edit, folder: item.folder) }
                     }
 
                     if let report = assistant.assistantReport {
@@ -643,5 +649,48 @@ struct KnownDimensionRow: View {
             Button(role: .destructive, action: onDelete) { Image(systemName: "trash") }
                 .buttonStyle(.borderless)
         }
+    }
+}
+
+
+/// Cambios que el asistente aplicó por su cuenta, con antes/después y «Deshacer».
+struct AssistantEditsBox: View {
+    let edits: [AssistantEdit]
+    let undo: (AssistantEdit) -> Void
+
+    var body: some View {
+        GroupBox("Cambios del asistente") {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(edits.reversed()) { edit in
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: edit.undone ? "arrow.uturn.backward.circle" : "wand.and.stars")
+                            .foregroundStyle(edit.undone ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint)).frame(width: 18)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(edit.title).font(.callout.weight(.medium)).strikethrough(edit.undone)
+                            if !edit.reason.isEmpty { Text(edit.reason).font(.caption).foregroundStyle(.secondary) }
+                            if let before = edit.before, let after = edit.after {
+                                Text(Self.change(before, after)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        if edit.undone {
+                            Text("Deshecho").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Button("Deshacer") { undo(edit) }.controlSize(.small)
+                        }
+                    }
+                }
+                Text("Solo cambian cómo se prepara la pieza para imprimir; la reconstrucción no se toca.")
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    static func change(_ a: PrintSnapshot, _ b: PrintSnapshot) -> String {
+        func size(_ s: PrintSnapshot) -> String { s.sizeMillimeters.map { String(format: "%.1f", $0) }.joined(separator: " × ") }
+        var text = "\(size(a)) → \(size(b)) mm"
+        if a.watertight != b.watertight { text += b.watertight ? " · ahora cerrada" : " · ahora abierta" }
+        return text
     }
 }

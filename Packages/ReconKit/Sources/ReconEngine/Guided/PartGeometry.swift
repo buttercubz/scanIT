@@ -53,10 +53,19 @@ public enum PartGeometry {
         }
         // Se rehace si cambió algo de lo que depende (alineación, hoja medida después…), no solo por fecha; el
         // interruptor del usuario se conserva.
-        if let saved, saved.hasSameGeometry(as: fresh) { return saved }
-        fresh.enabled = saved?.enabled ?? true
-        try? fresh.save(folder)
-        return fresh
+        var crop = fresh
+        if let saved, saved.hasSameGeometry(as: fresh) {
+            crop = saved
+        } else {
+            fresh.enabled = saved?.enabled ?? true
+            try? fresh.save(folder)
+            crop = fresh
+        }
+        // Con la malla a mano: agrandado hasta donde llega la pieza en las fotos (si el iPhone la estimó corta o la supuso).
+        if let rawMesh, let carve = SilhouetteCarve.load(folder), carve.matches(rawMesh) {
+            crop = crop.extended(extent: carve.extent, basePlane: carve.basePlane)
+        }
+        return crop
     }
 
     /// Activa o desactiva el recorte de una sesión (se recuerda en `exports/crop.json`).

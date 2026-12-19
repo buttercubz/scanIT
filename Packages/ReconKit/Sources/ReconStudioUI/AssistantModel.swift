@@ -53,8 +53,19 @@ public final class AssistantModel {
             for key in states.keys { states[key]?.toolbox?.photosAllowed = photosAllowed }
         }
     }
+    /// El asistente puede reparar la pieza por su cuenta (preparación para imprimir, recorte, restos de hoja; nunca la
+    /// reconstrucción y todo se puede deshacer). Sin permiso solo propone.
+    public var editsAllowed: Bool = UserDefaults.standard.object(forKey: "assistantEdits") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(editsAllowed, forKey: "assistantEdits")
+            for key in states.keys { states[key]?.toolbox?.editsAllowed = editsAllowed }
+        }
+    }
     public var availableModels: [String] = []
     private var modelRevision = 0
+    /// Cambios del asistente en la sesión en pantalla (se relee al terminar cada turno y al deshacer).
+    public private(set) var edits: [AssistantEdit] = []
+    private var editsFolder: URL?
 
     public var model: String {
         get {
@@ -95,6 +106,8 @@ public final class AssistantModel {
         var diagnosticsStale = false
         /// Propuestas del asistente que el usuario ya aplicó.
         var appliedActions: Set<String> = []
+        /// Cambios del asistente ya comunicados a la app (para no rehacer el STL dos veces).
+        var editsReported = 0
     }
 
     private var states: [URL: FolderState] = [:]
@@ -135,6 +148,27 @@ public final class AssistantModel {
     public var onSessionChanged: ((SessionFolder) -> Void)?
     /// La app aplica un cambio propuesto por el asistente.
     public var onApplyAction: ((ProposedAction, SessionFolder) -> Void)?
+    /// El asistente cambió la pieza (o se deshizo un cambio suyo): la app rehace el STL y el visor.
+    public var onModelEdited: ((SessionFolder) -> Void)?
+
+    /// Relee los cambios del asistente de una sesión.
+    public func loadEdits(folder: SessionFolder) {
+        editsFolder = folder.root
+        edits = AssistantEditLog.load(folder)
+    }
+
+    /// Deshace un cambio del asistente desde la interfaz.
+    public func undo(_ edit: AssistantEdit, folder: SessionFolder) {
+        do {
+            guard try AssistantEditLog.undo(edit.id, folder: folder) != nil else { return }
+            mutate(folder.root) { $0.chat.append(ChatItem(kind: .notice("Deshecho: \(edit.title)"))) }
+            loadEdits(folder: folder)
+            onModelEdited?(folder)
+            saveTranscript(folder.root)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
 
     public func isApplied(_ action: ProposedAction) -> Bool { current.appliedActions.contains(action.id) }
 
@@ -171,6 +205,7 @@ public final class AssistantModel {
         guard diagnosticsFolder != key else { return }
         if let previous = diagnosticsFolder { saveTranscript(previous) }
         diagnosticsFolder = key
+        loadEdits(folder: folder)
         globalError = nil
         recent.removeAll { $0 == key }
         recent.append(key)
@@ -347,6 +382,7 @@ public final class AssistantModel {
             state.reviewStale = false
             state.session = nil
             state.toolbox = nil
+            state.editsReported = 0
             state.usage = TokenUsage()
             state.cost = nil
             state.chat = [ChatItem(kind: .notice("Revisión con \(provider.displayName) · \(model)\(photosAllowed ? " · fotos permitidas" : " · sin fotos")"))]
@@ -362,7 +398,7 @@ public final class AssistantModel {
             case .openai: OpenAIProvider(apiKey: apiKey, model: model)
             case .gemini: GeminiProvider(apiKey: apiKey, model: model)
             }
-            let toolbox = AssistantToolbox(context: context, photosAllowed: self.photosAllowed)
+            let toolbox = AssistantToolbox(context: context, photosAllowed: self.photosAllowed, editsAllowed: self.editsAllowed)
             let session = AssistantSession(provider: llm, toolbox: toolbox)
             self.mutate(key) { $0.toolbox = toolbox; $0.session = session }
             do {
@@ -389,6 +425,14 @@ public final class AssistantModel {
     /// Fin de una revisión o pregunta (también si la sesión ya no está en pantalla): se guarda la conversación.
     private func finish(_ key: URL, token: UUID) {
         guard states[key]?.token == token else { return }
+        // Cambios nuevos del asistente en este turno: la app rehace el STL y el visor.
+        let made = states[key]?.toolbox?.editCount ?? 0
+        if made > (states[key]?.editsReported ?? 0) {
+            mutate(key) { $0.editsReported = made }
+            let folder = SessionFolder(root: key)
+            if editsFolder == key || diagnosticsFolder == key { loadEdits(folder: folder) }
+            onModelEdited?(folder)
+        }
         mutate(key) { state in
             state.running = false
             state.task = nil
@@ -434,6 +478,7 @@ public final class AssistantModel {
             // La conversación puede haber quedado a medias: hay que empezar otra revisión para seguir preguntando.
             state.session = nil
             state.toolbox = nil
+            state.editsReported = 0
             state.token = UUID()
             for i in state.chat.indices where state.chat[i].running { state.chat[i].running = false }
             state.chat.append(ChatItem(kind: .notice("Detenido. Lanza otra revisión para seguir.")))

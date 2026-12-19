@@ -387,9 +387,17 @@ public enum Diagnostics {
             }
         }
         let c = r.capture
-        if c.active < 60 {
-            add(.warning, "capture", "Pocas fotos activas (\(c.active)); para piezas pequeñas se recomiendan 150–200.", [],
-                "Repite con 2–3 anillos completos y pasadas de detalle.")
+        // Una cúpula guiada completa (≈ 60 fotos bien repartidas) basta; el aviso es para capturas a mano o cúpulas a medias.
+        let domes = manifest.guided?.passes ?? []
+        let domeDone = !domes.isEmpty && domes.allSatisfy { pass in
+            Double(pass.capturedTargets.count + (pass.skippedTargets?.count ?? 0)) >= 0.9 * Double(max(1, pass.targetsTotal))
+        }
+        if domeDone ? c.active < 40 : c.active < 60 {
+            add(.warning, "capture", domeDone
+                ? "Pocas fotos activas (\(c.active)) tras descartar las movidas: la cúpula pedía \(domes.map(\.targetsTotal).reduce(0, +))."
+                : "Pocas fotos activas (\(c.active)); con 60 o más bien repartidas (3 anillos completos) la malla sale más completa.", [],
+                domeDone ? "Repite los puntos de las fotos descartadas (más luz o más quieto)."
+                    : "Usa la captura guiada (cúpula de 60 puntos) o haz 2–3 anillos completos y pasadas de detalle.")
         }
         if c.excluded > max(5, c.shots / 10) {
             add(.info, "capture", "\(c.excluded) fotos excluidas en la curación.", [], "Revisa la estabilidad y la luz (fotos movidas o quemadas).")

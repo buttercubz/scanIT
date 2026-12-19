@@ -19,6 +19,17 @@ public struct PrintPrep: Codable, Sendable, Hashable {
     public var fitToDimensions = true
     /// Aplanar las caras planas y redondear agujeros y resaltes detectados (piezas mecánicas).
     public var straighten = false
+    /// Piezas de revolución (latas, botellas, casquillos): quitar las abolladuras que deja la fotogrametría en las zonas
+    /// lisas, llevando cada sección circular a su radio (`RevolutionFit`).
+    public var revolution: Revolution = .auto
+
+    public enum Revolution: String, Codable, Sendable, Hashable, CaseIterable {
+        /// Solo si se ve claro que la pieza es de revolución (la mayor parte de su altura tiene secciones circulares).
+        case auto
+        case off
+        /// Corrige las secciones circulares aunque el resto de la pieza no lo sea.
+        case on
+    }
 
     public init() {}
 
@@ -28,7 +39,8 @@ public struct PrintPrep: Codable, Sendable, Hashable {
         surface = (try? c.decodeIfPresent(Surface.self, forKey: .surface)) ?? .auto
         fitToDimensions = try c.decodeIfPresent(Bool.self, forKey: .fitToDimensions) ?? true
         straighten = try c.decodeIfPresent(Bool.self, forKey: .straighten) ?? false
+        revolution = (try? c.decodeIfPresent(Revolution.self, forKey: .revolution)) ?? .auto
     }
 
-    private enum CodingKeys: String, CodingKey { case repair, surface, fitToDimensions, straighten }
+    private enum CodingKeys: String, CodingKey { case repair, surface, fitToDimensions, straighten, revolution }
 }

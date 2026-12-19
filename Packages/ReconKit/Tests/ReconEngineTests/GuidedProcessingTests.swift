@@ -291,6 +291,42 @@ struct GuidedProcessingTests {
         #expect(Array(kept[..<boxCount]) == Array(triangles[..<boxCount]), "la caja entera")
     }
 
+    /// Lo que dicen las fotos agranda el recorte (nunca lo encoge) y sustituye una mesa de ARKit desmentida; el plano de
+    /// la hoja, que es preciso, se queda.
+    @Test func silhouettesExtendTheCropAndReplaceAWrongARKitTable() {
+        let table = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0.1, capsBase: true)
+        let sheet = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0.0, capsBase: true, baseDrop: 0.001, millimetersPerUnit: 1000)
+        let crop = CropVolume(enabled: true, axisPoint: [0, 0, 0], axisDirection: [0, 1, 0], radius: 0.05, bottom: 0, top: 0.1,
+                              planes: [table], builtAt: Date())
+        let base = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0.09, capsBase: true, baseDrop: 0.0006, millimetersPerUnit: 1000)
+        let grown = crop.extended(extent: .init(bottom: -0.01, top: 0.2, radius: 0.03), basePlane: base)
+        #expect(grown.bottom == -0.01 && grown.top == 0.2 && grown.radius == 0.05, "crece donde hace falta y no encoge")
+        #expect(grown.planes == [base], "la mesa de ARKit desmentida se sustituye")
+        var withSheet = crop
+        withSheet.planes = [sheet]
+        #expect(withSheet.extended(extent: nil, basePlane: base).planes == [sheet], "la hoja manda")
+        var bare = crop
+        bare.planes = []
+        #expect(bare.extended(extent: nil, basePlane: base).planes == [base], "sin mesa ni hoja, la base de las fotos")
+    }
+
+    /// El cilindro del iPhone acota la reconstrucción solo si es de fiar y hace falta.
+    @Test func reconstructionIsBoundedOnlyByATrustedEstimateWithoutPartMasks() {
+        var manifest = SessionManifest(name: "guiada", captureMode: .heif48)
+        let located = GuidedCaptureInfo.Pass(id: 1, flipped: false, center: Vector3(x: 0, y: 0, z: 0), radius: 0.04, height: 0.2,
+                                             tableHeight: -0.1, targetsTotal: 60)
+        manifest.guided = GuidedCaptureInfo(passes: [located])
+        manifest.shots = (1...10).map { ShotRecord(index: $0, frameFile: "frames/\($0).heic", sha256: "s\($0)", byteCount: 1, ring: .mid) }
+        #expect(AutoPipeline.shouldBoundReconstruction(manifest))
+        var guessed = located
+        guessed.tableHeight = nil
+        manifest.guided = GuidedCaptureInfo(passes: [guessed])
+        #expect(!AutoPipeline.shouldBoundReconstruction(manifest), "pieza supuesta a 30 cm: el cilindro no vale")
+        manifest.guided = GuidedCaptureInfo(passes: [located])
+        for i in manifest.shots.indices { manifest.shots[i].maskFile = SessionFolder.partMaskFileName(index: i + 1) }
+        #expect(!AutoPipeline.shouldBoundReconstruction(manifest), "con máscaras de la pieza no hace falta")
+    }
+
     @Test func silhouetteVotesNeedEnoughViewsAndAClearMajority() {
         let votes = SilhouetteCarve.Votes(seen: [10, 10, 2, 10], outside: [6, 5, 2, 0], cameras: 10)
         #expect(SilhouetteCarve.decide(votes) == [true, false, false, false])

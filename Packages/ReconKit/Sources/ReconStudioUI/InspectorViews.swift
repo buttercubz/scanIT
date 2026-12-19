@@ -502,6 +502,9 @@ struct PrepSummary: View {
             if abs(report.surfaceOffset) >= 0.01 {
                 Text("Superficie desplazada \(ScalePrecision.mm(report.surfaceOffset)) hacia dentro (\(report.surfaceSource == "cotas" ? "por tus cotas" : "a mano")).")
             }
+            if let rev = report.revolution {
+                Text("Pieza de revolución: abolladuras corregidas en el \(Int((rev.circularFraction * 100).rounded())) % de su altura (media \(ScalePrecision.mm(rev.meanCorrection)), máx. \(ScalePrecision.mm(rev.maxCorrection))) · Ø \(String(format: "%.2f", rev.medianDiameter)) mm.")
+            }
             if let snap = report.straighten {
                 let planes = snap.changes.filter { $0.kind == "plane" }.count, cylinders = snap.changes.filter { $0.kind == "cylinder" }.count
                 Text("Enderezadas \(planes) caras y \(cylinders) cilindros (máx. \(ScalePrecision.mm(snap.maxDisplacement))).")
@@ -626,6 +629,13 @@ struct PrintSection: View {
                       : "Corrige escala y superficie con las medidas de calibre (solo si lo determinan y es creíble).")
             Toggle("Enderezar caras y agujeros", isOn: binding(\.straighten))
                 .help("Aplana las caras planas y redondea agujeros y resaltes detectados (piezas mecánicas). Un agujero con cota de diámetro queda exactamente a esa medida.")
+            Picker("Pieza de revolución", selection: Binding(get: { prep.revolution },
+                                                            set: { v in var p = prep; p.revolution = v; model.setPrintPrep(p) })) {
+                Text("Automático").tag(PrintPrep.Revolution.auto)
+                Text("Sí").tag(PrintPrep.Revolution.on)
+                Text("No").tag(PrintPrep.Revolution.off)
+            }
+            .help("Latas, botellas, casquillos, poleas: en las zonas lisas y brillantes la fotogrametría deja abolladuras. Cada sección circular vuelve a su radio; lo que no es circular (un pulsador, una pestaña) no se toca. «Automático» solo actúa si la mayor parte de la pieza es de revolución; «Sí» corrige también las partes circulares de una pieza que no lo es del todo.")
             if let report = model.printStatus[item.id]?.prep {
                 PrepSummary(report: report)
             }

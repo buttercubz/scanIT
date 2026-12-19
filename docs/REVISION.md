@@ -517,3 +517,61 @@ Causas y arreglos:
   STL al momento). Solo con la hoja de calibración (hace falta su plano y los mm por unidad).
 - **Pendiente**: queda a veces una aleta fina en la tapa (+1…3 mm en una esquina); sin hoja (solo la mesa de ARKit) no
   se aplica.
+
+## Revisión de las dos capturas del aerosol (petición del usuario)
+
+Capturas de las 11:31 (versión anterior) y 11:42 (ya con la segmentación nueva) del mismo aerosol, sin hoja.
+- **11:42 salió cortada (127,8 mm, base abierta)**: el iPhone no localizó la pieza al pulsar «Empezar» (radio 5 cm y
+  alto 10 cm por defecto, sin mesa: «supuesta a 30 cm») y el Mac acotó RealityKit a ese cilindro: la malla misma solo
+  tenía 139 mm. Las máscaras de la pieza de las 60 fotos estaban bien.
+  - Con máscaras de la pieza en ≥ 80 % de las fotos, o sin mesa medida, ya no se acota la reconstrucción al cilindro del
+    iPhone (`AutoPipeline.shouldBoundReconstruction`): las máscaras ya aíslan la pieza.
+  - El recorte se agranda hasta donde llega la pieza según las fotos (vértices dentro de la silueta en ≥ 75 % de las
+    vistas, `SilhouetteCarve.partBounds`), y sin mesa ni hoja la base se corta en su punto más bajo y se tapa.
+  - Resultado: 55,2 × 54,1 × 193,9 mm, cerrada.
+- **11:31 perdió 11 mm de pie**: la mesa de ARKit quedó ~11 mm alta y el corte se comió la base. Si las fotos ven pieza
+  por debajo de la mesa de ARKit (≥ 2 % de los vértices, y a ≤ 25 mm: más abajo podría ser un reflejo), el corte baja a
+  su punto más bajo. Con la hoja no cambia nada (su plano es preciso). Resultado: 190,7 mm; las dos capturas cuadran
+  ahora con la diferencia de escala de ARKit entre ellas (1,6 %, la misma que en el diámetro).
+- **Escala sin hoja**: ARKit da Ø 53,1 y 53,9 mm en las dos (lata estándar de 53 mm): ±1,5 % es lo esperable; para cotas
+  precisas, la hoja o una cota de calibre.
+
+## Abolladuras de piezas de revolución (petición del usuario)
+
+`RevolutionFit` (ScanCore) y `PrintPrep.revolution` (auto / sí / no, en «Precisión de la pieza»):
+- Eje entre X, Y, Z y el principal; rodajas de 1 mm; radio de cada rodaja con una recta radio–altura (los hombros y
+  conos no cuentan como falta de redondez). Una rodaja es circular si ≥ 50 % de sus puntos está en el círculo (± 3,5 % o
+  0,35 mm) y ≤ 12 % sobresale: las abolladuras se hunden; las esquinas de un hexágono, un cuadrado o un óvalo sobresalen
+  y no se tocan.
+- Corrección hasta 8 mm (30 % del radio) hacia dentro y 1,5 mm hacia fuera (3 mm forzado): un saliente de verdad no se
+  aplana. Lo que se pasa del límite en una zona circular sigue a sus vecinos (sin cráteres); un pico suelto también.
+  La aleta de 1 mm que deja la tapa de la base en los 2 mm de abajo va al radio del perfil.
+- En automático solo si ≥ 60 % de la altura es circular. Aerosoles: 73–86 % circular, corrección media 0,2–0,4 mm,
+  Ø mediano 53,1/53,9 mm; el hub y la escuadra no se tocan (0–4 %). Tests: lata abollada redonda otra vez (< 0,15 mm),
+  cono con escalón conservado, hexágono y caja intactos.
+- `scanit revolve <sesión> [--force]`.
+- Pendiente: si más de la mitad de una sección está hundida (el hombro de la captura de las 11:31) no se corrige (el
+  radio verdadero es ambiguo), y un bulto de 2 mm en la de las 11:42 se respeta como posible saliente.
+
+## Asistente: repara él mismo (petición del usuario)
+
+Herramientas nuevas (`AssistantEdits.swift`), con permiso «Permitir que repare la pieza» (por defecto sí):
+- `inspect_print_mesh` (la pieza tal como se imprimiría, con imagen sombreada opcional), `apply_print_fix` (reparar,
+  superficie, cotas, enderezar, revolución), `clean_remnants` (máscaras de la pieza + restos de hoja + recorte a la
+  pieza), `set_crop`, `undo_edit`, `list_edits`.
+- Solo cambian la preparación para imprimir, el recorte y la limpieza de restos, nunca la reconstrucción. Cada cambio
+  queda en `exports/assistant_edits.json` con antes/después; la pestaña Asistente lo enseña con «Deshacer», y la app
+  rehace el STL y el visor al terminar cada turno. Volver a procesar, excluir fotos o cambiar la escala siguen siendo
+  propuestas con botón. Hasta 20 llamadas a herramientas por turno (antes 12).
+- El prompt le pide el método: mirar → un cambio justificado → comprobar → deshacer si empeora.
+- Test con proveedor simulado: aplicar, deshacer y sin permiso no cambia nada. Sin probar con un modelo real (sin
+  llamadas de pago).
+
+## Cúpula y aviso de fotos
+
+- La cúpula se dibujaba con el radio horizontal de la pieza: en una pieza alta (aerosol de 24 cm) quedaba más pequeña
+  que ella y flotaba en su mitad de arriba. Ahora envuelve la pieza entera (esfera que la contiene).
+- El diagnóstico avisaba «pocas fotos (57); se recomiendan 150–200» tras una cúpula completa de 60: con la cúpula
+  completa solo avisa si quedan menos de 40 tras descartar las movidas.
+- La cúpula de 60 puntos funcionó bien en las dos capturas (57–58 alineadas de 58–60; 92–100 % de cobertura sin contar
+  la base). Lo que falló fue localizar la pieza al empezar; ahora el Mac ya no depende de eso.

@@ -623,7 +623,11 @@ struct DomeOverlay: View {
         Canvas { context, size in
             guard let frame = controller.overlay.frame, let shutter = controller.shutter else { return }
             let center = shutter.center
-            let radius = max(controller.objectRadius * 1.7, controller.objectRadius + 0.035)
+            // La esfera que envuelve la pieza entera (no solo su ancho): en una pieza alta (un aerosol) la cúpula salía
+            // más pequeña que ella y flotaba alrededor de su mitad de arriba.
+            let enclosing = (controller.objectRadius * controller.objectRadius
+                + controller.objectHeight * controller.objectHeight / 4).squareRoot()
+            let radius = max(enclosing * 1.25, enclosing + 0.03)
             let toCamera = simd_normalize(frame.position - center)
             let captured = shutter.captured, next = controller.nextTarget?.id
             // Anillos: una línea tenue por banda.
