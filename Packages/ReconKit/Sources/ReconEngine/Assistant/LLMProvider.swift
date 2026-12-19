@@ -119,6 +119,12 @@ public struct ToolCall: Sendable, Equatable {
     public var name: String
     public var argumentsJSON: Data
 
+    public init(id: String, name: String, argumentsJSON: Data) {
+        self.id = id
+        self.name = name
+        self.argumentsJSON = argumentsJSON
+    }
+
     public var arguments: JSONValue { (try? JSONValue.parse(argumentsJSON)) ?? .object([:]) }
 }
 

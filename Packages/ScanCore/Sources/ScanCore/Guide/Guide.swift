@@ -210,6 +210,7 @@ public enum Guide {
             points: [
                 "La clave queda en el Llavero de macOS, nunca en la sesión ni en archivos.",
                 "«Revisar escaneo» interpreta el diagnóstico, prioriza los problemas y te dice qué repetir.",
+                "También desde Claude Code, con tu suscripción y sin clave: `scanit mcp` ofrece estas mismas herramientas por MCP (añádelo con `claude mcp add scanit -- <ruta>/scanit mcp`) y pídele «mejora la última pieza para imprimir».",
                 "Con «Permitir que repare la pieza» arregla él mismo lo que se puede arreglar sin volver a fotografiar (reparar, aislar la pieza, quitar restos de hoja, abolladuras de piezas de revolución…) y comprueba el resultado. Solo cambia cómo se prepara la pieza para imprimir, nunca la reconstrucción: cada cambio sale en «Cambios del asistente» con su antes y después, y se deshace con un clic.",
             ],
             note: "Se envían métricas, vistas renderizadas y fotos reducidas a 1280 px; la pestaña muestra lo enviado y el coste estimado."),

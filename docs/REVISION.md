@@ -614,3 +614,18 @@ reconstrucción tal cual.
   triángulos tras filtrar.
 - Comprobado en copias de las dos capturas del aerosol: la lata sale recta, con su etiqueta, sin abolladuras y casi sin
   flecos en el pie.
+
+## Claude Code repara las piezas (petición del usuario)
+
+- `scanit mcp [carpeta-de-sesiones]`: servidor MCP por stdio (JSON-RPC 2.0, un mensaje por línea; por defecto la
+  biblioteca de ReconStudio) con las herramientas del asistente: `list_sessions`, diagnóstico (`get_diagnostics`,
+  `get_session_context`, `render_view`, `list_photos`, `get_photos`, `measure_features`, `check_known_dimensions`) y
+  reparación (`inspect_print_mesh`, `apply_print_fix`, `clean_remnants`, `set_crop`, `undo_edit`, `list_edits`). Cada
+  una lleva `session` (id, su comienzo, nombre o "latest"). Tras cada cambio rehace el STL y la comprobación para
+  imprimir. Las instrucciones del servidor resumen el método (mirar → un cambio → comprobar → deshacer si empeora).
+- Así Claude Code trabaja con la suscripción del usuario, sin clave de API. Se conecta con
+  `claude mcp add scanit --scope user -- <repo>/Packages/ReconKit/.build/release/scanit mcp`.
+- Probado con un cliente MCP de prueba sobre una copia de la biblioteca: initialize, tools/list (14), list_sessions,
+  inspect_print_mesh con imagen, apply_print_fix con STL rehecho, list_edits, undo_edit y errores.
+- Pendiente: sin la aleta de la base aplanada (ver arriba), el STL de 11:31 mide 57,4 mm de ancho en vez de 54,3 (la
+  aleta de 1 mm cuenta en la caja); hay que rehacer el pie de las piezas de revolución en vez de aplastarlo.

@@ -27,6 +27,8 @@ USO
   scanit masks <sesión> [--no-mesh] [--out <carpeta>]
                                               recalcula las máscaras de la pieza (no de la hoja); con --out
                                               las deja en esa carpeta sin tocar la sesión
+  scanit mcp [carpeta-de-sesiones]            servidor MCP (stdio) con las herramientas del asistente: Claude Code
+                                              diagnostica y repara las piezas (por defecto, la biblioteca de ReconStudio)
   scanit revolve <sesión> [--force] [--check] [--fin]           ¿pieza de revolución? eje, secciones circulares y abolladuras corregidas
   scanit carve <sesión> [--stats]             quita de la malla los restos que caen fuera de la silueta de la pieza
                                               en la mayoría de las fotos (trozos de hoja pegados a la base)
@@ -691,6 +693,19 @@ func main() async throws {
                    report.shots.count + report.failed.count, methods.map { "\($0.key) \($0.value)" }.sorted().joined(separator: ", "),
                    report.regionSource, report.seconds))
         if !report.failed.isEmpty { say("  Sin máscara de la pieza: \(report.failed.map(String.init).joined(separator: ", "))") }
+
+    case "mcp":
+        // Solo stdout lleva el protocolo: aquí no se usa `say`.
+        let root = rest.positional.first.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/ReconStudio/Sessions", directoryHint: .isDirectory)
+        warn("scanit mcp · biblioteca: \(root.path)")
+        let server = MCPServer(root: root)
+        while let line = readLine(strippingNewline: true) {
+            guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            if let response = await server.handle(line: line) {
+                FileHandle.standardOutput.write(Data((response + "\n").utf8))
+            }
+        }
 
     case "revolve":
         let folder = SessionFolder(root: try rest.url(0))
