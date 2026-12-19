@@ -87,9 +87,11 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
     }
 
     /// Cuenta los votos. `nil` si no hay poses o no hay bastantes fotos con máscara de la pieza.
+    /// `poses`: otras poses que las de la sesión (las de una reconstrucción a medias, antes de pedir la malla).
     public static func votes(folder: SessionFolder, manifest: SessionManifest, mesh: TriangleMesh, tableUp: SIMD3<Double>?,
-                             options: Options = Options()) -> Votes? {
-        guard let data = try? Data(contentsOf: folder.posesURL), let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) else { return nil }
+                             poses: PoseFile? = nil, options: Options = Options()) -> Votes? {
+        guard let poses = poses ?? (try? Data(contentsOf: folder.posesURL)).flatMap({ try? ScanJSON.decoder().decode(PoseFile.self, from: $0) })
+        else { return nil }
         let shots = Dictionary(manifest.activeShots.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
         let frame = PartFrame.make(manifest: manifest, mesh: mesh, tableUp: tableUp)
         let (cameras, _) = Diagnostics.cameras(folder: folder, manifest: manifest, poses: poses, frame: frame)

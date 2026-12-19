@@ -162,6 +162,36 @@ public enum AutoPipeline {
         return arkitVolume(crop)
     }
 
+    /// Caja de la pieza según las máscaras del iPhone: los puntos de la nube dispersa de RealityKit que caen dentro de la
+    /// silueta en casi todas las fotos donde se ven (casco visual), con un margen del 5 % de la diagonal. Para cuando
+    /// RealityKit no pudo reconstruir con las máscaras y se repite sin ellas: sin esta caja salía la escena entera
+    /// (mesa, hoja, lo de alrededor). `nil` si no hay bastantes fotos con máscara o puntos dentro.
+    static func maskVolume(folder: SessionFolder, manifest: SessionManifest, posesURL: URL,
+                           points: [SIMD3<Float>]) -> ReconRunner.PartVolume? {
+        guard points.count >= 50, let data = try? Data(contentsOf: posesURL),
+              let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data),
+              let votes = SilhouetteCarve.votes(folder: folder, manifest: manifest, mesh: TriangleMesh(positions: points, indices: []),
+                                                tableUp: nil, poses: poses) else { return nil }
+        let minimumViews = max(3, votes.cameras / 6)
+        let kept = points.indices.filter { i in
+            Int(votes.seen[i]) >= minimumViews && Double(votes.outside[i]) <= 0.15 * Double(votes.seen[i])
+        }.map { points[$0] }
+        guard kept.count >= 30 else { return nil }
+        // Percentiles 1–99 % por eje: unos pocos puntos sueltos no agrandan la caja.
+        func range(_ axis: Int) -> (Float, Float) {
+            let v = kept.map { $0[axis] }.sorted()
+            return (v[v.count / 100], v[(v.count - 1) * 99 / 100])
+        }
+        let (x, y, z) = (range(0), range(1), range(2))
+        var lo = SIMD3(x.0, y.0, z.0), hi = SIMD3(x.1, y.1, z.1)
+        let margin = simd_length(hi - lo) * 0.05
+        lo -= SIMD3(repeating: margin)
+        hi += SIMD3(repeating: margin)
+        var corners: [SIMD3<Float>] = []
+        for cx in [lo.x, hi.x] { for cy in [lo.y, hi.y] { for cz in [lo.z, hi.z] { corners.append(SIMD3(cx, cy, cz)) } } }
+        return .init(corners: corners, source: "máscaras")
+    }
+
     /// Acotar la reconstrucción al cilindro del iPhone solo si es de fiar y hace falta. Con máscaras de la pieza en casi
     /// todas las fotos RealityKit ya reconstruye solo la pieza, y el cilindro solo podía cortarla si la estimación salió
     /// corta; sin mesa (ni hoja) el iPhone no localizó la pieza y la supuso a 30 cm: un aerosol de 18 cm salió de 13.
@@ -327,6 +357,7 @@ public enum AutoPipeline {
                     }
                     var attempt = settings
                     var retried: (before: Int, total: Int)?
+                    var withoutMasks = false
                     while true {
                         try attempt.save(to: settingsURL)
                         let runner = ReconRunner(folder: folder, settings: attempt, label: manifest.name)
@@ -335,21 +366,30 @@ public enum AutoPipeline {
                             runner.partVolume = { posesURL, points in
                                 await AutoPipeline.partVolume(folder: sessionFolder, manifest: manifest, posesURL: posesURL, points: points)
                             }
+                        } else if withoutMasks {
+                            // Sin las máscaras RealityKit reconstruye la escena entera: se acota a la pieza con ellas.
+                            let sessionFolder = folder
+                            let current = (try? folder.readManifest()) ?? manifest
+                            runner.partVolume = { posesURL, points in
+                                AutoPipeline.maskVolume(folder: sessionFolder, manifest: current, posesURL: posesURL, points: points)
+                            }
                         }
                         lock.withLock { self.runner = runner }
                         try checkCancelled()
                         // El reintento ocupa la segunda mitad de la barra.
                         let full = Stage.reconstruct.span
                         let half = (full.upperBound - full.lowerBound) / 2
-                        let span = retried == nil ? full : (full.lowerBound + half)...full.upperBound
+                        let span = retried == nil && !withoutMasks ? full : (full.lowerBound + half)...full.upperBound
                         var record: BenchRecord?
                         var incomplete = false
+                        do {
                         for try await event in runner.run() {
                             reconEvents?(event)
                             switch event {
                             case .progress(let f, let s, _):
                                 progress(Progress(stage: .reconstruct, fraction: span.lowerBound + (span.upperBound - span.lowerBound) * f,
-                                                  detail: retried == nil ? s : "Sensibilidad alta · " + (s ?? "")))
+                                                  detail: retried != nil ? "Sensibilidad alta · " + (s ?? "")
+                                                      : withoutMasks ? "Sin las máscaras · " + (s ?? "") : s))
                             case .automaticDownsampling:
                                 report.warnings.append("RealityKit redujo las fotos por presión de memoria")
                             case .stitchingIncomplete:
@@ -357,6 +397,20 @@ public enum AutoPipeline {
                             case .finished(let r): record = r
                             default: break
                             }
+                        }
+                        } catch let error as ReconError {
+                            lock.withLock { self.runner = nil }
+                            // Pieza oscura o lisa: con las máscaras del iPhone RealityKit solo ve la pieza, sin la hoja ni la
+                            // mesa de donde saca los puntos para orientar las fotos, y falla en segundos (escaneo TrueDepth
+                            // real: «processError» con máscaras, bien sin ellas). Se repite una vez sin ellas; RealityKit
+                            // sigue aislando la pieza (`objectMasking`) y el recorte posterior usa igual las máscaras.
+                            guard case .photogrammetry = error, attempt.useCaptureMasks, !withoutMasks else { throw error }
+                            try checkCancelled()
+                            withoutMasks = true
+                            attempt.useCaptureMasks = false
+                            report.warnings.append("RealityKit no pudo con las máscaras de la pieza (\(error.localizedDescription)): "
+                                                   + "se repitió sin ellas, con la hoja y la mesa como referencia.")
+                            continue
                         }
                         lock.withLock { self.runner = nil }
                         if record?.cancelled == true { throw CancellationError() }

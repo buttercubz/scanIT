@@ -914,3 +914,19 @@ Cambios:
   bajar o el Control de Cámara). La foto se hace al soltar el botón y cuando el teléfono vuelve a estar quieto (los
   límites de AUTO, como mucho 0,8 s), sin el sonido propio del evento (ya suena el de la foto). El simulador no lo
   recibe (iOS solo lo pasa a una sesión de cámara real); sin probar aún en el iPhone.
+
+## Escaneo TrueDepth de las 18.36 que no se reconstruía (petición del usuario)
+
+- **Causa**: no era la profundidad. Con las máscaras de la pieza RealityKit falló en 13–15 s («processError») con
+  cualquier detalle, incluso sin profundidad; sin ellas reconstruye (99 de 100 fotos). La pieza es oscura y lisa: con
+  la máscara RealityKit solo veía la pieza, sin la hoja ni la mesa de donde saca los puntos para orientar las fotos.
+  Las máscaras eran correctas (superpuestas a las fotos casan con la pieza).
+- **Arreglo** (`AutoPipeline`): si RealityKit falla con las máscaras del iPhone, se repite una vez sin ellas. Sin
+  máscaras reconstruía la escena entera (457 × 574 × 305 mm), así que ese reintento se acota a la caja de la pieza
+  según las máscaras (`maskVolume`: puntos de la nube dispersa dentro de la silueta en ≥ 85 % de las fotos donde se
+  ven, percentiles 1–99 % y 5 % de margen; `SilhouetteCarve.votes` admite ya otras poses). Resultado en una copia:
+  103,7 × 117,0 × 163,6 mm, cobertura 95 %; queda un trozo plano de la hoja bajo la base (pendiente: recorte por el
+  plano de la hoja en el modo manual).
+- **Ajustes de cámara**: si se bloqueaba la óptica antes de la primera foto (aún sin sesión), no se guardaban en el
+  escaneo (`camera` vacío). Ahora la sesión nueva los recoge.
+- La profundidad TrueDepth de ese escaneo (99 fotos, 4493 rayos, MAD 1,0 %) sigue a −9 % de la hoja.

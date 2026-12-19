@@ -174,6 +174,8 @@ final class CaptureModel {
     private var lastFreeCovered = true
     /// La cámara configurada es la frontal (TrueDepth).
     private(set) var cameraIsFront = false
+    /// Ajustes de la última vez que se bloqueó la óptica (para la sesión que se cree después).
+    private var lockedParameters: LockedCameraParameters?
     /// Direcciones de las fotos de la sesión (rumbo relativo + inclinación) por grupo de anillos, para el disparo libre:
     /// la pasada volteada ve otra cara de la pieza y el detalle mira de cerca, así que cada uno solo se compara con los suyos.
     private var viewDirections: [Int: [SIMD3<Double>]] = [:]
@@ -518,6 +520,9 @@ final class CaptureModel {
             source: "CaptureApp \(UIDevice.current.model)\(guided ? " · guiada" : "")"
         )
         if guided { manifest.guided = GuidedCaptureInfo() }
+        // Óptica bloqueada antes de la primera foto (aún sin sesión): sus ajustes también van al escaneo. Sin esto el
+        // Mac no sabía la focal ni el foco de esas fotos (escaneo TrueDepth de las 18.36).
+        if !guided, isLocked, let lockedParameters { manifest.camera = lockedParameters }
         // Con la hoja medida, el Mac usa estas medidas para la escala (±0,2 %) sin tener que teclearlas allí.
         if let sheetProfile, sheetReady { manifest.calibrationSheet = sheetProfile }
         let root = Self.sessionsRoot.appending(path: manifest.sessionID.uuidString, directoryHint: .isDirectory)
@@ -556,6 +561,7 @@ final class CaptureModel {
             var params = try await camera.lockOptics()
             params.photoDimensions = captureMode == .heif48 ? (cameraConfig?.highResDimensions ?? params.photoDimensions) : params.photoDimensions
             isLocked = true
+            lockedParameters = params
             // Disparo automático: con exposición larga hay que estar más quieto para que la foto no salga movida.
             let focalPixels = params.focalLength35mmEquivalent.map {
                 Double($0) / 36 * Double(max(params.photoDimensions.width, params.photoDimensions.height))
