@@ -73,6 +73,8 @@ struct ModelStage: View {
         var mesh: MeshKey
         var crop: Int
         var report: Date?
+        /// La pieza aislada es la que se imprime: cambia con la preparación (reparar, revolución, cotas…).
+        var prep: PrintPrep?
     }
 
     struct OverlayKey: Hashable {
@@ -86,7 +88,9 @@ struct ModelStage: View {
     }
 
     var meshKey: MeshKey { MeshKey(session: item.id, stamp: item.meshStamp) }
-    var layersKey: LayersKey { LayersKey(mesh: meshKey, crop: model.cropRevision, report: item.autoReport?.finishedAt) }
+    var layersKey: LayersKey {
+        LayersKey(mesh: meshKey, crop: model.cropRevision, report: item.autoReport?.finishedAt, prep: item.manifest.printPrep)
+    }
 
     var showingIsolated: Bool { isolated && isolatedEntity != nil && surface != .coverage }
 
@@ -168,7 +172,7 @@ struct ModelStage: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     layerToggle("Pieza aislada", "scissors", $isolated, enabled: layers?.crop?.enabled == true,
-                                help: "La pieza tal como sale en el STL: sin mesa ni restos, con la base cerrada")
+                                help: "La pieza tal como se imprime: sin mesa ni restos, con la base cerrada, reparada y con lo de «Precisión de la pieza» (abolladuras de revolución, caras enderezadas, cotas) y los cambios del asistente")
                     layerToggle("Cámaras", "camera.viewfinder", $showCameras, enabled: layers.map { !$0.cameras.isEmpty } == true,
                                 help: "Dónde estaba cada foto según la reconstrucción")
                     layerToggle("Trayectoria ARKit", "point.3.connected.trianglepath.dotted", $showARKit,
@@ -262,7 +266,7 @@ struct ModelStage: View {
         }
         if data.crop?.enabled == true,
            let (mesh, rays) = await Task.detached(priority: .userInitiated, operation: {
-               ViewerLayers.croppedMesh(folder: folder).map { ($0, RayMesh(mesh: $0)) }
+               ViewerLayers.printedMesh(folder: folder).map { ($0, RayMesh(mesh: $0)) }
            }).value,
            let entity = try? await MeshEntityBuilder.isolated(mesh), !Task.isCancelled {
             let b = mesh.bounds

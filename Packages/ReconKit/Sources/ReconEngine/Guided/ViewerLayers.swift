@@ -95,6 +95,21 @@ public enum ViewerLayers {
         return loaded.mesh
     }
 
+    /// La pieza TAL COMO SE IMPRIME (recortada y preparada: reparada, con las abolladuras de revolución corregidas,
+    /// enderezada, ajustada a las cotas… y con los cambios del asistente), devuelta al sistema del modelo para verla en el
+    /// visor sobre lo demás. Antes la capa enseñaba la malla recortada sin preparar: las correcciones solo se veían en
+    /// el STL. `nil` si no hay recorte activo.
+    public static func printedMesh(folder: SessionFolder) -> TriangleMesh? {
+        // Sin apoyar en la cama: así el sistema del STL y el del modelo solo difieren en el `PartFrame`, que se deshace.
+        guard let prepared = try? PrintPart.prepare(folder: folder, placeOnBed: false), prepared.part.cropReport != nil else {
+            return croppedMesh(folder: folder)
+        }
+        let frame = prepared.part.frame
+        var mesh = prepared.part.mesh
+        mesh.positions = mesh.positions.map { SIMD3<Float>(frame.inverse(SIMD3<Double>($0))) }
+        return mesh
+    }
+
     /// Cámaras que ven cada triángulo del OBJ (mismo orden), para la capa de cobertura.
     public static func coverage(folder: SessionFolder) throws -> [UInt8] {
         let manifest = try folder.readManifest()

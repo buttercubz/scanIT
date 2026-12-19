@@ -27,7 +27,7 @@ USO
   scanit masks <sesión> [--no-mesh] [--out <carpeta>]
                                               recalcula las máscaras de la pieza (no de la hoja); con --out
                                               las deja en esa carpeta sin tocar la sesión
-  scanit revolve <sesión> [--force]           ¿pieza de revolución? eje, secciones circulares y abolladuras corregidas
+  scanit revolve <sesión> [--force] [--check] [--fin]           ¿pieza de revolución? eje, secciones circulares y abolladuras corregidas
   scanit carve <sesión> [--stats]             quita de la malla los restos que caen fuera de la silueta de la pieza
                                               en la mayoría de las fotos (trozos de hoja pegados a la base)
   scanit compare <sesión sintética>           superficie reconstruida frente a la verdad (escena de `synth --sheet [--part bracket]`)
@@ -700,7 +700,15 @@ func main() async throws {
         guard let fit = RevolutionFit.detect(mesh) else { say("No hay un eje con secciones circulares."); break }
         say(String(format: "Eje (%.2f, %.2f, %.2f) · secciones circulares: %.0f %% de la altura", fit.direction.x, fit.direction.y,
                    fit.direction.z, fit.circularFraction * 100))
-        let (_, report) = RevolutionFit.apply(mesh, force: rest.flags.contains("force"))
+        var revOptions = RevolutionFit.Options()
+        if rest.flags.contains("fin") { revOptions.clampBaseFin = true }
+        let (fixed, report) = RevolutionFit.apply(mesh, force: rest.flags.contains("force"), options: revOptions)
+        if rest.flags.contains("check") {
+            for (label, m) in [("sin corregir", mesh), ("corregida", fixed)] {
+                let check = MeshRepair.printCheck(m).check
+                say("  Comprobación \(label): " + (check.issues.isEmpty ? "lista" : check.issues.map(\.message).joined(separator: " | ")))
+            }
+        }
         if let r = report {
             say(String(format: "Corregido: %d vértices · media %.2f mm · máx %.2f mm · Ø mediano %.2f mm", r.verticesMoved,
                        r.meanCorrection, r.maxCorrection, r.medianDiameter))

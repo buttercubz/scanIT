@@ -575,3 +575,15 @@ Herramientas nuevas (`AssistantEdits.swift`), con permiso «Permitir que repare 
   completa solo avisa si quedan menos de 40 tras descartar las movidas.
 - La cúpula de 60 puntos funcionó bien en las dos capturas (57–58 alineadas de 58–60; 92–100 % de cobertura sin contar
   la base). Lo que falló fue localizar la pieza al empezar; ahora el Mac ya no depende de eso.
+
+## «No veo diferencias en el primero» (tras volver a procesar)
+
+- Los dos se procesaron bien (11:31: 54,6 × 54,3 × 190,7 mm; 11:42: 55,1 × 54,6 × 193,9 mm; revolución aplicada en el
+  71 y el 87 % de la altura), pero el visor enseñaba en «Pieza aislada» la malla recortada SIN preparar: reparar,
+  abolladuras, enderezado, cotas y cambios del asistente solo se veían en el STL. Ahora la capa enseña la pieza tal como
+  se imprime (`ViewerLayers.printedMesh`: `PrintPart.prepare` sin apoyar en la cama y devuelta al sistema del modelo) y
+  se rehace al cambiar la preparación. Comprobado en una copia: 11:42 sale como un cilindro limpio; en 11:31 queda la
+  abolladura del hombro (más de media vuelta hundida, ver arriba).
+- El STL de 11:42 tenía «4 huecos, 5 aristas con tres caras, paredes de 0,01 mm»: lo causaba aplastar contra la pared la
+  aleta de 1 mm que deja la tapa de la base (juntaba sus caras). Desactivado (`clampBaseFin`, `scanit revolve --fin`):
+  ahora «Lista para imprimir»; la aleta queda como aviso de pared fina.

@@ -31,6 +31,10 @@ public enum RevolutionFit {
         public var maxInwardAbsolute = 8.0
         /// En automático, la pieza es de revolución si lo es al menos esta fracción de su altura.
         public var autoMinimumCircularFraction = 0.6
+        /// Llevar al perfil la aleta que deja la tapa de la base (ver `apply`). Apagado: aplastarla juntaba sus caras
+        /// de arriba y de abajo contra la pared (aristas con tres caras, huecos de 2–3 mm y paredes de 0,01 mm en el
+        /// aerosol de las 11:42); la aleta de 1 mm es menos mala.
+        public var clampBaseFin = false
 
         public init() {}
     }
@@ -138,7 +142,7 @@ public enum RevolutionFit {
         // mesa u hoja (una pestaña de 1 mm), no la pieza: va al radio del perfil justo encima. Un pie de verdad es más alto.
         let lowest = geometry.map(\.h).min() ?? 0
         let start = min(n - 1, max(0, Int(((lowest - fit.bottom) + 3) / options.sliceHeight)))
-        if let reference = (start..<min(n, start + Int(12 / options.sliceHeight))).first(where: { fit.circular[$0] }) {
+        if options.clampBaseFin, let reference = (start..<min(n, start + Int(12 / options.sliceHeight))).first(where: { fit.circular[$0] }) {
             let rRef = profile[reference]
             for k in 0..<count where geometry[k].h - lowest < 2 && geometry[k].r > rRef + max(0.3, options.maxRelativeSpread * rRef) {
                 correction[k] = rRef - geometry[k].r
