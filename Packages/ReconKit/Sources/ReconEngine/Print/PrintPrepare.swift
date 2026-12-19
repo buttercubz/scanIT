@@ -116,7 +116,11 @@ extension PrintPart {
                 // Lo que se sabe antes de mirar las cotas: la escala viene de la hoja/LiDAR (±0,3 %) y la superficie,
                 // según cómo se reconstruyó (con la máscara de RealityKit sale inflada).
                 let offsetPrior = masking == false ? DimensionFit.Prior(mean: 0, sigma: 0.15) : DimensionFit.Prior(mean: 0.5, sigma: 0.4)
-                report.fit = DimensionFit.solve(observations, scalePrior: .init(mean: 1, sigma: 0.003), offsetPrior: offsetPrior)
+                // La escala es tan buena como su fuente: hoja o LiDAR ±0,3 %, pero la trayectoria de ARKit (iPhone sin
+                // LiDAR ni hoja) ±1,5 %. Con ±0,3 % fijo, una cota de diámetro apenas corregía la escala de ARKit y
+                // se la llevaba la superficie.
+                let scaleSigma = max(0.003, ScalePrecision.estimate(manifest)?.relative ?? 0.003)
+                report.fit = DimensionFit.solve(observations, scalePrior: .init(mean: 1, sigma: scaleSigma), offsetPrior: offsetPrior)
             }
         }
 

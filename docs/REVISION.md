@@ -688,3 +688,16 @@ reconstrucción tal cual.
   Probado de punta a punta con la copia de pruebas.
 - **Pendiente**: la base de las piezas de revolución sigue con una aleta fina (T1–T5 de 0,13–0,57 mm en el aerosol):
   reconstruir el pie en vez de dejarlo así.
+
+## Cotas reales del aerosol y precisión de la escala (petición del usuario)
+
+- El usuario dio las medidas de internet del aerosol: Ø 53 mm (medida estándar de bote) y ~201 mm de alto con la tapa.
+- Cuerpo medido (cilindro C1): 53,25 mm (11:31) y 53,92 mm (11:42): +0,5 % y +1,7 %, dentro del ±1,5 % de la escala
+  de ARKit (iPhone 15 Plus sin LiDAR ni hoja). Altura: 190,8 y 193,9 mm. Las dos capturas dan la misma proporción
+  alto/diámetro (3,60), que la escala no cambia: o la altura de internet es de otra versión del bote o ambas pierden
+  ~10 mm; la comparación con las fotos solo ve ~2 mm de falta en la base. Pendiente: medirla con una regla.
+- **Cambio**: `PrintPart.prepare` ajustaba las cotas suponiendo una escala de ±0,3 % (hoja/LiDAR); ahora usa la
+  precisión real de la escala de la sesión (`ScalePrecision`, ±1,5 % con ARKit). Con la cota Ø 53 en C1, las dos
+  capturas pasan a 190,1 y 191,2 mm de alto (antes 190,8 y 193,9: diferencia 3,1 → 1,1 mm) y el cuerpo a 52,96 y 53,17.
+- Cota Ø 53 ± 0,5 guardada en las dos sesiones reales con `add_known_dimension` (E30 y E1, se deshacen en «Cambios del
+  asistente»). La altura no se guardó: contradice a las dos capturas.
