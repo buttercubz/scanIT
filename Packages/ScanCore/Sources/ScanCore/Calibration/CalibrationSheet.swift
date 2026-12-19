@@ -228,4 +228,16 @@ public struct CalibrationSheetInfo: Codable, Sendable, Equatable {
     public var centers: [Int: SIMD2<Double>] {
         CalibrationSheet.centers(measuredHorizontal: measuredHorizontalMillimeters, measuredVertical: measuredVerticalMillimeters)
     }
+
+    /// Esquinas de cada QR en la hoja (mm, y hacia arriba), en el orden en que las da Vision: arriba izquierda, arriba
+    /// derecha, abajo derecha, abajo izquierda del propio código (Vision las nombra por sus patrones de esquina, no por cómo
+    /// aparecen en la foto), con la misma corrección de impresión que los centros.
+    public var corners: [Int: [SIMD2<Double>]] {
+        let sx = (measuredHorizontalMillimeters ?? CalibrationSheet.nominalCheckDistance) / CalibrationSheet.nominalCheckDistance
+        let sy = (measuredVerticalMillimeters ?? CalibrationSheet.nominalCheckDistance) / CalibrationSheet.nominalCheckDistance
+        let h = CalibrationSheet.markerSide / 2
+        return centers.mapValues { c in
+            [c + SIMD2(-h * sx, h * sy), c + SIMD2(h * sx, h * sy), c + SIMD2(h * sx, -h * sy), c + SIMD2(-h * sx, -h * sy)]
+        }
+    }
 }

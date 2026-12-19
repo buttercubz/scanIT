@@ -88,7 +88,7 @@ struct Args {
                                       "max-side", "sensitivity", "ordering", "a", "b", "mm", "factor", "presets", "masks", "views",
                                       "paper", "sheet-h", "sheet-v", "print-scale",
                                       "kind", "nominal", "tol", "at", "axis", "provider", "model", "ask",
-                                      "max-shots", "code", "port", "host", "mac", "interval", "arkit-scale-error", "photos"]
+                                      "max-shots", "code", "port", "host", "mac", "interval", "arkit-scale-error", "photos", "corner-weight"]
 
     func url(_ n: Int) throws -> URL {
         guard positional.count > n else { throw CLIError.usage }
@@ -384,6 +384,7 @@ func main() async throws {
         var sheet = manifest.calibrationSheet ?? manifest.markerScale?.sheet ?? CalibrationSheetInfo()
         if let h = rest.options["sheet-h"].flatMap(Double.init) { sheet.measuredHorizontalMillimeters = h }
         if let v = rest.options["sheet-v"].flatMap(Double.init) { sheet.measuredVerticalMillimeters = v }
+        MarkerFusion.cornerWeightOverride = rest.options["corner-weight"].flatMap(Double.init)
         let r = try await MarkerFusion.estimateAndStore(folder: folder, sheet: sheet, force: rest.flags.contains("force")) { done, total in
             FileHandle.standardOutput.write(Data("\r  buscando la hoja \(done)/\(total)".utf8))
         }

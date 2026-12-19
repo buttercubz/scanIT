@@ -827,3 +827,16 @@ Cambios:
 - Siguientes, de la misma investigación: esquinas de los QR además del centro (cuatro veces más puntos para fijar focal y
   escala), un margen de distancia más estrecho en la captura (la focal cambia con el enfoque) y una pieza de referencia
   para validar contra una medida física.
+
+## Esquinas de los QR en la escala de la hoja (de la investigación de fotogrametría del usuario)
+
+- El detector ya guardaba las cuatro esquinas de cada QR, pero el ajuste de la hoja solo usaba el centro. Comprobado con
+  la hoja renderizada y girada 0°, 90°, 180° y 37°: Vision nombra las esquinas por los patrones del propio código (no
+  por cómo salen en la foto), así que cada una corresponde siempre al mismo punto de la hoja; sin sesgo (±0,02 mm de
+  media) y con 0,2–0,4 mm de ruido (el centro, cruce de las diagonales, es más fino).
+- `CalibrationSheetInfo.corners` (con la corrección de la hoja medida) y `MarkerObservation.corners`; el ajuste conjunto
+  de la hoja (pose, escala y focal) añade las cuatro esquinas de cada avistamiento con peso 0,5 (`Options.cornerWeight`).
+  También en los puntos de chequeo. `scanit markers --corner-weight W` para comparar.
+- Sintético con la focal desconocida (iPhone sin LiDAR) y esquinas con el ruido de Vision, 8 repeticiones: error de
+  escala 0,073 % → 0,034 % RMS, focal 0,082 % → 0,040 %. «Hub» real (focal conocida, con LiDAR): casi igual, como era de
+  esperar (comprobada ≈ 0,077 → 0,072 % RMS, marcadores apartados a 0,48 → 0,45 mm).

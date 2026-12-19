@@ -84,6 +84,9 @@ public enum MarkerFusion {
         return frames.contains { $0.sightings.count >= 2 }
     }
 
+    /// Para medir el efecto de las esquinas (`scanit markers --corner-weight`): peso de las esquinas de los QR.
+    nonisolated(unsafe) public static var cornerWeightOverride: Double?
+
     /// Detecta los marcadores y estima la escala contra unas poses dadas, sin tocar `session.json`.
     public static func estimate(folder: SessionFolder, manifest: SessionManifest, posesURL: URL, sheet: CalibrationSheetInfo? = nil,
                                 force: Bool = false, progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Report {
@@ -101,7 +104,9 @@ public enum MarkerFusion {
             observations.append(MarkerObservation(
                 shotIndex: frame.index, pose: pose, imageSize: PixelSize(width: frame.width, height: frame.height),
                 intrinsics: shot.intrinsics,
-                centers: Dictionary(frame.sightings.map { ($0.id, $0.centerPoint) }, uniquingKeysWith: { a, _ in a })))
+                centers: Dictionary(frame.sightings.map { ($0.id, $0.centerPoint) }, uniquingKeysWith: { a, _ in a }),
+                corners: Dictionary(frame.sightings.filter { $0.corners.count == 4 }.map { s in (s.id, s.corners.map { SIMD2($0[0], $0[1]) }) },
+                                    uniquingKeysWith: { a, _ in a })))
             if let f = frame.focal35mm, f > 0 {
                 // Focal equivalente a 35 mm → focal / lado largo (la diagonal de 35 mm mide 43,27 mm).
                 let diag = Double(frame.width * frame.width + frame.height * frame.height).squareRoot()
@@ -111,6 +116,7 @@ public enum MarkerFusion {
         guard !observations.isEmpty else { throw FusionError.noSheetDetected }
 
         var options = MarkerScaleEstimator.Options()
+        if let w = cornerWeightOverride { options.cornerWeight = w }
         if !focal35.isEmpty { options.initialFocal = focal35.sorted()[focal35.count / 2] }
         let info = sheet ?? manifest.calibrationSheet ?? manifest.markerScale?.sheet ?? CalibrationSheetInfo()
         let result = try MarkerScaleEstimator.estimate(observations: observations, sheet: info, options: options)

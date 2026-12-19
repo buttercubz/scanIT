@@ -76,7 +76,8 @@ struct CalibrationSheetTests {
 
     /// Escena sintética: la hoja vista desde cámaras sobre ella, en un sistema de modelo con escala, giro y traslación arbitrarios.
     static func scene(trueFactor: Double, focal fn: Double = 0.78, noisePx: Double = 0.4, outliers: Int = 0,
-                      printScale: SIMD2<Double> = [1, 1], views: Int = 36, displaced: [Int: SIMD3<Double>] = [:]) -> [MarkerObservation] {
+                      printScale: SIMD2<Double> = [1, 1], views: Int = 36, displaced: [Int: SIMD3<Double>] = [:],
+                      cornerNoisePx: Double? = nil) -> [MarkerObservation] {
         var rng = SystemRandomNumberGenerator()
         // modelo → hoja: hoja = R·(s·modelo) + t
         let r = simd_quatd(angle: 0.7, axis: simd_normalize(SIMD3(0.2, 1, 0.4)))
@@ -96,12 +97,28 @@ struct CalibrationSheetTests {
             let up = simd_cross(right, forward)
             let camInSheet = simd_double3x3(columns: (right, up, -forward)) // convención openGL
             let camInModel = simd_double3x3(r.inverse) * camInSheet
-            var centers: [Int: SIMD2<Double>] = [:]
-            for (id, p) in markers {
+            var centers: [Int: SIMD2<Double>] = [:], corners: [Int: [SIMD2<Double>]] = [:]
+            func project(_ p: SIMD3<Double>) -> SIMD2<Double>? {
                 let c = camInSheet.transpose * (p - eye)
-                guard c.z < 0 else { continue }
-                var px = SIMD2(cx + f * c.x / -c.z, cy - f * c.y / -c.z)
-                guard px.x > 0, px.y > 0, px.x < 3024, px.y < 4032 else { continue }
+                guard c.z < 0 else { return nil }
+                let px = SIMD2(cx + f * c.x / -c.z, cy - f * c.y / -c.z)
+                return px.x > 0 && px.y > 0 && px.x < 3024 && px.y < 4032 ? px : nil
+            }
+            let h = CalibrationSheet.markerSide / 2
+            for (id, p) in markers {
+                guard var px = project(p) else { continue }
+                if let cn = cornerNoisePx {
+                    // Como Vision: esquinas con ruido y el centro, el cruce de sus diagonales.
+                    let offsets: [SIMD3<Double>] = [[-h * printScale.x, h * printScale.y, 0], [h * printScale.x, h * printScale.y, 0],
+                                                    [h * printScale.x, -h * printScale.y, 0], [-h * printScale.x, -h * printScale.y, 0]]
+                    let q = offsets.compactMap { project(p + $0) }.map {
+                        $0 + SIMD2(Double.random(in: -cn...cn, using: &rng), Double.random(in: -cn...cn, using: &rng))
+                    }
+                    guard q.count == 4, let c = MarkerDetector.diagonalIntersection(q) else { continue }
+                    corners[id] = q
+                    centers[id] = c
+                    continue
+                }
                 px += SIMD2(Double.random(in: -noisePx...noisePx, using: &rng), Double.random(in: -noisePx...noisePx, using: &rng))
                 centers[id] = px
             }
@@ -109,7 +126,7 @@ struct CalibrationSheetTests {
             let q = simd_quatd(camInModel)
             let pose = CameraPose(translation: SIMD3<Float>(toModel(eye)),
                                   rotation: simd_quatf(ix: Float(q.imag.x), iy: Float(q.imag.y), iz: Float(q.imag.z), r: Float(q.real)))
-            out.append(MarkerObservation(shotIndex: i + 1, pose: pose, imageSize: size, intrinsics: nil, centers: centers))
+            out.append(MarkerObservation(shotIndex: i + 1, pose: pose, imageSize: size, intrinsics: nil, centers: centers, corners: corners))
         }
         return out
     }
@@ -155,6 +172,25 @@ struct CalibrationSheetTests {
         let skew = try MarkerScaleEstimator.estimate(observations: Self.scene(trueFactor: 1.37, printScale: [0.985, 0.992]),
                                                      sheet: CalibrationSheetInfo()).estimate
         #expect((skew.checks?.scaleMax ?? 0) > 0.002)
+    }
+
+    @Test func cornersPinTheFocalAndTheScaleBetter() throws {
+        // Con la focal desconocida (iPhone sin LiDAR), esquinas ruidosas como las de Vision.
+        let sheet = CalibrationSheetInfo(measuredHorizontalMillimeters: 140, measuredVerticalMillimeters: 140)
+        var errors: [(Double, Double, Double, Double)] = []
+        for _ in 0..<8 {
+            let obs = Self.scene(trueFactor: 0.2063, views: 24, cornerNoisePx: 2.5)
+            var off = MarkerScaleEstimator.Options()
+            off.cornerWeight = 0
+            let a = try MarkerScaleEstimator.estimate(observations: obs, sheet: sheet, options: off).estimate
+            let b = try MarkerScaleEstimator.estimate(observations: obs, sheet: sheet).estimate
+            errors.append((abs(a.factor / 0.2063 - 1), abs(b.factor / 0.2063 - 1), abs(a.focalNormalized / 0.78 - 1), abs(b.focalNormalized / 0.78 - 1)))
+        }
+        func rms(_ v: [Double]) -> Double { (v.map { $0 * $0 }.reduce(0, +) / Double(v.count)).squareRoot() }
+        let scaleOff = rms(errors.map(\.0)), scaleOn = rms(errors.map(\.1)), focalOff = rms(errors.map(\.2)), focalOn = rms(errors.map(\.3))
+        print(String(format: "ESQUINAS escala %.4f%% → %.4f%% · focal %.4f%% → %.4f%%", scaleOff * 100, scaleOn * 100, focalOff * 100, focalOn * 100))
+        #expect(scaleOn <= scaleOff * 1.05, "con esquinas la escala no empeora")
+        #expect(focalOn <= focalOff * 1.05)
     }
 
     @Test func correctsPrinterScaleAndFlagsAnisotropyWhenUnmeasured() throws {

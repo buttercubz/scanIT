@@ -60,13 +60,17 @@ public struct MarkerObservation: Sendable {
     public var intrinsics: CameraIntrinsics?
     /// Centro de cada marcador en píxeles.
     public var centers: [Int: SIMD2<Double>]
+    /// Esquinas de cada marcador en píxeles (arriba izquierda, arriba derecha, abajo derecha, abajo izquierda del código).
+    public var corners: [Int: [SIMD2<Double>]]
 
-    public init(shotIndex: Int, pose: CameraPose, imageSize: PixelSize, intrinsics: CameraIntrinsics?, centers: [Int: SIMD2<Double>]) {
+    public init(shotIndex: Int, pose: CameraPose, imageSize: PixelSize, intrinsics: CameraIntrinsics?, centers: [Int: SIMD2<Double>],
+                corners: [Int: [SIMD2<Double>]] = [:]) {
         self.shotIndex = shotIndex
         self.pose = pose
         self.imageSize = imageSize
         self.intrinsics = intrinsics
         self.centers = centers
+        self.corners = corners
     }
 }
 
@@ -91,6 +95,9 @@ public enum MarkerScaleEstimator {
         /// Intervalo de búsqueda de la focal normalizada (focal / lado largo).
         public var focalRange: ClosedRange<Double> = 0.4...1.6
         public var initialFocal: Double?
+        /// Peso de las esquinas de cada QR en el ajuste conjunto (0 = solo los centros). Las de Vision no tienen sesgo pero
+        /// son más ruidosas que el centro (que es el cruce de sus diagonales).
+        public var cornerWeight = 0.5
 
         public init() {}
     }
@@ -179,7 +186,7 @@ public enum MarkerScaleEstimator {
         // Ajuste conjunto con la hoja como cuerpo rígido (y la focal si no se conoce).
         let refined = refine(observations: observations, ids: Set(ids), inlierViews: best.solution.inlierViews,
                              initial: fit, fn: best.fn, estimateFocal: !allHaveIntrinsics,
-                             convention: best.convention, sheet: centers)
+                             convention: best.convention, sheet: centers, corners: sheet.corners, cornerWeight: options.cornerWeight)
         fit = refined.fit
         let fn = refined.fn
         let solution = triangulate(observations, fn: fn, convention: best.convention, options: options)
@@ -229,7 +236,8 @@ public enum MarkerScaleEstimator {
             sheetTranslationMillimeters: [fit.translation.x, fit.translation.y, fit.translation.z],
             estimatedAt: Date(),
             checks: checkPoints(observations: observations, ids: ids, positions: solution.positions, inlierViews: best.solution.inlierViews,
-                                fn: fn, estimateFocal: !allHaveIntrinsics, convention: best.convention, sheet: centers, options: options)
+                                fn: fn, estimateFocal: !allHaveIntrinsics, convention: best.convention, sheet: centers,
+                                corners: sheet.corners, options: options)
         )
         return Result(estimate: estimate, markerPositions: positions, markerResidualsMillimeters: residuals)
     }
@@ -244,7 +252,7 @@ public enum MarkerScaleEstimator {
     /// frente a la hoja, cuánto el conjunto. `nil` si no hay ningún par con bastantes marcadores para calcular sin él.
     static func checkPoints(observations: [MarkerObservation], ids: [Int], positions: [Int: SIMD3<Double>], inlierViews: [Int: [Int]],
                             fn: Double, estimateFocal: Bool, convention: CameraAxisConvention, sheet: [Int: SIMD2<Double>],
-                            options: Options) -> MarkerScaleEstimate.CheckPoints? {
+                            corners: [Int: [SIMD2<Double>]] = [:], options: Options) -> MarkerScaleEstimate.CheckPoints? {
         var scaleErrors: [Double] = [], pairIDs: [[Int]] = [], positionErrors: [Double] = []
         let used = Set(ids)
         for (a, b) in checkPairs where used.contains(a) && used.contains(b) {
@@ -253,7 +261,8 @@ public enum MarkerScaleEstimator {
                   let qa = sheet[a], let qb = sheet[b] else { continue }
             let initial = similarity(ids: training, model: positions, sheet: sheet)
             let refined = refine(observations: observations, ids: Set(training), inlierViews: inlierViews, initial: initial,
-                                 fn: fn, estimateFocal: estimateFocal, convention: convention, sheet: sheet)
+                                 fn: fn, estimateFocal: estimateFocal, convention: convention, sheet: sheet,
+                                 corners: corners, cornerWeight: options.cornerWeight)
             // Los dos apartados, triangulados con la focal que salió sin ellos.
             let tri = triangulate(observations, fn: refined.fn, convention: convention, options: options)
             guard let pa = tri.positions[a], let pb = tri.positions[b] else { continue }
@@ -402,11 +411,12 @@ public enum MarkerScaleEstimator {
     /// Punto del marcador i en el modelo: X_i = c + λ · R_m · Q_i, con R_m = exp(ω) · R_m0 (hoja → modelo).
     static func refine(observations: [MarkerObservation], ids: Set<Int>, inlierViews: [Int: [Int]], initial: Similarity,
                        fn: Double, estimateFocal: Bool, convention: CameraAxisConvention,
-                       sheet: [Int: SIMD2<Double>]) -> Refinement {
+                       sheet: [Int: SIMD2<Double>], corners: [Int: [SIMD2<Double>]] = [:], cornerWeight: Double = 0) -> Refinement {
         struct Sight {
             var origin: SIMD3<Double>, rotationT: simd_double3x3
             var fx: Double?, fy: Double?, cx: Double, cy: Double, longSide: Double
             var pixel: SIMD2<Double>, q: SIMD3<Double>
+            var weight = 1.0
         }
         var sights: [Sight] = []
         for o in observations {
@@ -415,10 +425,21 @@ public enum MarkerScaleEstimator {
             let k = o.intrinsics?.scaled(to: o.imageSize)
             for (id, px) in o.centers where ids.contains(id) && (inlierViews[id]?.contains(o.shotIndex) ?? false) {
                 guard let q = sheet[id] else { continue }
-                sights.append(Sight(origin: SIMD3<Double>(o.pose.translation), rotationT: simd_double3x3(rq).transpose,
-                                    fx: k?.fx, fy: k?.fy, cx: k?.cx ?? Double(o.imageSize.width) / 2,
-                                    cy: k?.cy ?? Double(o.imageSize.height) / 2,
-                                    longSide: Double(max(o.imageSize.width, o.imageSize.height)), pixel: px, q: SIMD3(q.x, q.y, 0)))
+                let base = Sight(origin: SIMD3<Double>(o.pose.translation), rotationT: simd_double3x3(rq).transpose,
+                                 fx: k?.fx, fy: k?.fy, cx: k?.cx ?? Double(o.imageSize.width) / 2,
+                                 cy: k?.cy ?? Double(o.imageSize.height) / 2,
+                                 longSide: Double(max(o.imageSize.width, o.imageSize.height)), pixel: px, q: SIMD3(q.x, q.y, 0))
+                sights.append(base)
+                // Las cuatro esquinas del QR: más puntos de la hoja en cada vista para fijar plano, escala y focal.
+                if cornerWeight > 0, let seen = o.corners[id], let known = corners[id], seen.count == 4, known.count == 4 {
+                    for (pixel, q) in zip(seen, known) {
+                        var corner = base
+                        corner.pixel = pixel
+                        corner.q = SIMD3(q.x, q.y, 0)
+                        corner.weight = cornerWeight
+                        sights.append(corner)
+                    }
+                }
             }
         }
         // Inicial: modelo = (Rᵀ(hoja − t)) / s  →  R_m0 = Rᵀ, λ = 1/s, c = −Rᵀ t / s.
@@ -449,7 +470,7 @@ public enum MarkerScaleEstimator {
                     du = s.cx + fx * cam.x / z - s.pixel.x
                     dv = s.cy + fy * cam.y / z - s.pixel.y
                 }
-                let sw = weights.map { sqrt($0[k]) } ?? 1
+                let sw = (weights.map { sqrt($0[k]) } ?? 1) * s.weight.squareRoot()
                 out.append(du * sw)
                 out.append(dv * sw)
             }
