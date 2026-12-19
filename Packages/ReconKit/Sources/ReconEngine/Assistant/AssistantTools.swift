@@ -419,6 +419,13 @@ extension AssistantToolbox {
         if let size = m.shots.first?.imageSize {
             lines.append(String(format: "- Resolución: %d × %d (%.0f MP)", size.width, size.height, Double(size.width * size.height) / 1e6))
         }
+        let focals = m.activeShots.compactMap { s -> Double? in
+            guard let k = s.intrinsics else { return nil }
+            return k.fx / Double(max(k.referenceSize.width, k.referenceSize.height, 1))
+        }
+        if focals.count >= 10, let lo = focals.min(), let hi = focals.max(), lo > 0 {
+            lines.append(String(format: "- Focal entre fotos (ARKit): varía %.1f %% (al reenfocar a distancias distintas la lente cambia de focal; por encima de ~1,5 %% afecta a la precisión)", (hi / lo - 1) * 100))
+        }
         lines.append("- Máscaras de Vision: \(m.shots.filter { $0.maskFile != nil }.count) · profundidad \(m.depthSource == .stereo ? "estéreo (cámara doble)" : "LiDAR"): \(m.shots.filter { $0.depthFile != nil }.count)")
         if let st = m.stereoScale {
             let current = m.effectiveScale.factor

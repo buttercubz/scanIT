@@ -138,6 +138,8 @@ final class GuidedController {
     @ObservationIgnored private var needsReanchor = false
     /// La siguiente pasada sigue con la pieza como estaba (no se ha pedido otro giro).
     @ObservationIgnored private var repeatTurn = false
+    /// Distancia de la primera foto de la sesión (m): todas las pasadas la piden.
+    @ObservationIgnored private var sessionDistance: Double?
 
     var isTurning: Bool { reach != .full && !flipped }
     /// Lo que falta de la pieza entera (sin contar el lado de abajo).
@@ -441,7 +443,9 @@ final class GuidedController {
         }
         configuration.preferredDistance = preferred
         configuration.minimumDistance = minimumFocus.map { $0 * 1.05 }
-        shutter = GuidedShutter(dome: dome, center: estimate.center, configuration: configuration)
+        // La distancia de la primera foto de la sesión manda en todas las pasadas (girar, voltear, seguir tras una
+        // interrupción): misma distancia, mismo enfoque y la misma focal en todas las fotos.
+        shutter = GuidedShutter(dome: dome, center: estimate.center, configuration: configuration, referenceDistance: sessionDistance)
         var info = GuidedCaptureInfo.Pass(
             id: pass, flipped: flipped, center: estimate.center.vector3, radius: estimate.radius, height: estimate.height,
             tableHeight: estimate.tableHeight, targetsTotal: dome.targets.count, rotationDegrees: rotationDegrees)
@@ -504,6 +508,7 @@ final class GuidedController {
         sheetReference = nil
         needsReanchor = false
         repeatTurn = false
+        sessionDistance = nil
         hint = nil
         lastCapturedTarget = nil
         source?.unlockOptics()
@@ -598,6 +603,7 @@ final class GuidedController {
             try await model.storeGuidedShot(shot, target: target.id, view: view, ring: band.ring(flipped: flipped), pass: pass,
                                             photoSize: source.photoSize)
             shutter?.markCaptured(target.id, distance: distance)
+            if sessionDistance == nil { sessionDistance = shutter?.referenceDistance }
             if isTurning { doneInPart.insert(target.id) }
             lastCapturedTarget = target.id
             impact.impactOccurred()

@@ -840,3 +840,15 @@ Cambios:
 - Sintético con la focal desconocida (iPhone sin LiDAR) y esquinas con el ruido de Vision, 8 repeticiones: error de
   escala 0,073 % → 0,034 % RMS, focal 0,082 % → 0,040 %. «Hub» real (focal conocida, con LiDAR): casi igual, como era de
   esperar (comprobada ≈ 0,077 → 0,072 % RMS, marcadores apartados a 0,48 → 0,45 mm).
+
+## Distancia de captura más estrecha por el «focus breathing» (de la investigación de fotogrametría del usuario)
+
+- Medido en las dos capturas del aerosol (focal de ARKit de cada foto frente a su distancia a la pieza): 11:31, fotos a
+  199–443 mm, focal 0,7654–0,7873 del lado largo (2,9 %), correlación −0,96, −1,2 % cada 10 cm; 11:42, 242–426 mm, 3,1 %,
+  −0,9 % cada 10 cm. Al reenfocar a distancias distintas la lente cambia de focal: quince veces la precisión de la hoja.
+  La escala por la hoja ya usa la focal de cada foto guiada, pero RealityKit no la recibe.
+- `GuidedShutter.Configuration.distanceRange` pasa de 0,6–1,7 a 0,8–1,25 veces la primera foto (máx/mín 2,2× → 1,56×;
+  focal ~1,2–1,6 %), y la distancia de la primera foto de la sesión manda en todas las pasadas (girar, voltear, seguir tras
+  una interrupción): antes cada pasada empezaba de cero. Test nuevo; el simulador completa la cúpula igual.
+- El contexto del asistente dice cuánto varió la focal entre fotos.
+- Sin probar en el iPhone: si el margen nuevo se hace incómodo a pulso (más «acércate / aléjate»).

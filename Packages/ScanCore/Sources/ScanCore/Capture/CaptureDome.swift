@@ -228,8 +228,10 @@ public struct GuidedShutter: Sendable {
         /// La velocidad se mide contra los fotogramas de hace `motionBaseline`…`motionWindow` s y se toma la mediana:
         /// un movimiento real aparece en todas las parejas y el temblor de la pose de ARKit no impide disparar.
         public var minimumInterval = 0.6
-        /// Distancia aceptada respecto a la de la primera foto (relativa).
-        public var distanceRange = 0.6...1.7
+        /// Distancia aceptada respecto a la de la primera foto (relativa). Antes 0,6–1,7: en las capturas reales la focal
+        /// que da ARKit cambiaba un 3 % entre la foto más cercana y la más lejana (al reenfocar, la lente «respira»:
+        /// −1 % cada 10 cm a 20–45 cm), quince veces la precisión de la hoja. Con 0,8–1,25 queda en ~1,2–1,6 %.
+        public var distanceRange = 0.8...1.25
         /// Distancia buena para el tamaño de la pieza (m): la primera foto se pide cerca de ella (después manda la de esa
         /// foto). `nil` = cualquiera.
         public var preferredDistance: Double?
@@ -308,11 +310,15 @@ public struct GuidedShutter: Sendable {
     private var steadySince: TimeInterval?
     private var lastFire: TimeInterval = -.infinity
 
-    public init(dome: CaptureDome, center: SIMD3<Double>, captured: Set<Int> = [], configuration: Configuration = .init()) {
+    /// `referenceDistance`: la de las pasadas anteriores (girar o voltear la pieza), para que todas las fotos de la
+    /// sesión se hagan a la misma distancia y con el mismo enfoque.
+    public init(dome: CaptureDome, center: SIMD3<Double>, captured: Set<Int> = [], configuration: Configuration = .init(),
+                referenceDistance: Double? = nil) {
         self.dome = dome
         self.center = center
         self.captured = captured
         self.configuration = configuration
+        self.referenceDistance = referenceDistance
     }
 
     /// Puntos a los que no se llega (pieza contra la pared, sin sitio para rodearla): no se piden. Si aun así se pasa por

@@ -83,6 +83,22 @@ struct CaptureTurnTests {
         #expect(ok != .moveCloser && ok != .moveFarther && ok != .tooCloseToFocus)
     }
 
+    @Test func laterPassesKeepTheFirstDistance() {
+        // La distancia de la primera foto de la sesión (30 cm) manda desde el primer fotograma de una pasada nueva:
+        // misma distancia, mismo enfoque, misma focal.
+        var shutter = GuidedShutter(dome: .standard(), center: .zero, referenceDistance: 0.3)
+        func hint(at distance: Double, time: Double) -> GuidedShutter.Hint {
+            let el = 18.0 * .pi / 180
+            let camera = SIMD3(0, sin(el), cos(el)) * distance
+            return shutter.update(.init(time: time, cameraPosition: camera, cameraForward: simd_normalize(-camera))).hint
+        }
+        #expect(hint(at: 0.22, time: 0) == .moveFarther)   // 0,73×
+        #expect(hint(at: 0.40, time: 1) == .moveCloser)    // 1,33×
+        let ok = hint(at: 0.33, time: 2)                   // 1,1×
+        #expect(ok != .moveCloser && ok != .moveFarther)
+        #expect(GuidedShutter.Configuration().distanceRange == 0.8...1.25)
+    }
+
     @Test func sheetTurnIsMeasuredInTheDomeConvention() throws {
         // Marcadores de la hoja colocada en el mundo; la hoja (con la pieza encima) gira 120° en el sentido del rumbo.
         var world: [Int: SIMD3<Double>] = [:]
