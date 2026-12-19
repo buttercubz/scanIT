@@ -264,9 +264,10 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
                 whiteBalanceGains: .init(red: d.deviceWhiteBalanceGains.redGain, green: d.deviceWhiteBalanceGains.greenGain,
                                          blue: d.deviceWhiteBalanceGains.blueGain),
                 photoDimensions: Self.pixelSize(self.highRes?.dimensions ?? self.photoOutput.maxPhotoDimensions),
-                // Campo de visión horizontal del formato → focal equivalente (36 mm de ancho).
+                // Campo de visión horizontal del formato → focal equivalente (36 mm de ancho), con el zoom: en la cámara
+                // doble el formato es el de la gran angular y se fotografía con la principal (2×).
                 focalLength35mmEquivalent: d.activeFormat.videoFieldOfView > 0
-                    ? Float(18 / tan(Double(d.activeFormat.videoFieldOfView) * .pi / 360)) : nil
+                    ? Float(18 / tan(Double(d.activeFormat.videoFieldOfView) * .pi / 360) * Double(d.videoZoomFactor)) : nil
             )
             try self.apply(params, to: d)
             self.locked = params
@@ -309,11 +310,15 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         } else if d.isExposureModeSupported(.locked) {
             d.exposureMode = .locked
         }
-        if d.isWhiteBalanceModeSupported(.locked) {
+        // La cámara doble («Estéreo») es un dispositivo virtual: no admite fijar el balance de blancos con ganancias
+        // concretas y lanzaba una excepción que cerraba la app. Entonces se bloquea como esté (mismo color en todas las fotos).
+        if d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
             let maxGain = d.maxWhiteBalanceGain
-            func clamp(_ g: Float) -> Float { min(max(g, 1), maxGain) }
+            func clamp(_ g: Float) -> Float { g.isFinite ? min(max(g, 1), maxGain) : 1 }
             d.setWhiteBalanceModeLocked(with: AVCaptureDevice.WhiteBalanceGains(
                 redGain: clamp(p.whiteBalanceGains.red), greenGain: clamp(p.whiteBalanceGains.green), blueGain: clamp(p.whiteBalanceGains.blue)))
+        } else if d.isWhiteBalanceModeSupported(.locked) {
+            d.whiteBalanceMode = .locked
         }
     }
 
