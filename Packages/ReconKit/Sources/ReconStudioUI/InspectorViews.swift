@@ -503,6 +503,9 @@ struct PrepSummary: View {
             if abs(report.surfaceOffset) >= 0.01 {
                 Text("Superficie desplazada \(ScalePrecision.mm(report.surfaceOffset)) hacia dentro (\(report.surfaceSource == "cotas" ? "por tus cotas" : "a mano")).")
             }
+            if let sil = report.silhouette {
+                Text("Siluetas de las fotos: " + sil.text + ".")
+            }
             if let rev = report.revolution {
                 Text("Pieza de revolución: abolladuras corregidas en el \(Int((rev.circularFraction * 100).rounded())) % de su altura (media \(ScalePrecision.mm(rev.meanCorrection)), máx. \(ScalePrecision.mm(rev.maxCorrection))) · Ø \(String(format: "%.2f", rev.medianDiameter)) mm.")
             }
@@ -633,6 +636,8 @@ struct PrintSection: View {
                       : "Corrige escala y superficie con las medidas de calibre (solo si lo determinan y es creíble).")
             Toggle("Enderezar caras y agujeros", isOn: binding(\.straighten))
                 .help("Aplana las caras planas y redondea agujeros y resaltes detectados (piezas mecánicas). Un agujero con cota de diámetro queda exactamente a esa medida.")
+            Toggle("Ajustar a las siluetas", isOn: binding(\.silhouette))
+                .help("Compara la pieza con su silueta en cada foto: rellena las abolladuras lisas que deja la fotogrametría en zonas brillantes (hasta 4 mm) y mete lo que se sale de la pieza real (hasta 2 mm). No toca agujeros ni rebajes con aristas, ni la base. Sirve sobre todo en iPhones sin LiDAR.")
             Picker("Pieza de revolución", selection: Binding(get: { prep.revolution },
                                                             set: { v in var p = prep; p.revolution = v; model.setPrintPrep(p) })) {
                 Text("Automático").tag(PrintPrep.Revolution.auto)

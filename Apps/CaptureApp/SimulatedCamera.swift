@@ -32,7 +32,9 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
     var captureSession: AVCaptureSession? { nil }
     var hasLiDAR: Bool { true }
 
-    func configure(useLiDAR: Bool) async throws -> CameraConfiguration {
+    var hasStereo: Bool { false }
+
+    func configure(useLiDAR: Bool, useStereo: Bool) async throws -> CameraConfiguration {
         var options = SyntheticScene.Options()
         options.withSheet = true
         let scene = try SyntheticScene(options: options)

@@ -180,6 +180,7 @@ public enum Guide {
                 "**ARKit**: sale sola con la captura guiada, en cualquier iPhone (aprox. ±1–2 %).",
                 "**Hoja de calibración**: escribe A–B y C–D medidos y pulsa «Detectar hoja y calcular escala» (±0,2 %).",
                 "**LiDAR** (iPhone Pro) y **Calibre**: dos puntos del modelo y su distancia real.",
+                "Sin LiDAR, en el modo manual del iPhone el botón **Estéreo** guarda la profundidad de las dos cámaras traseras: el Mac la usa para comprobar la escala (sale en el registro del proceso y en el contexto del asistente), no para escalar, hasta saber cuánto acierta en tu iPhone; con la hoja debajo se ve la diferencia.",
                 "Si las fuentes difieren menos de un 0,5 % aparecen en verde: la escala es fiable.",
                 "Arriba verás la **precisión estimada** en mm sobre tu pieza (también en el aviso «STL listo» y en el iPhone).",
             ]),
@@ -188,7 +189,7 @@ public enum Guide {
             text: "Con la pieza procesada, **Exportar para imprimir** es el botón principal de la barra (⌘E): STL o 3MF, con el nombre del escaneo, en milímetros.",
             points: [
                 "Inspector › Exportar: «Aislar la pieza» y «Apoyar como estaba sobre la hoja» (plana sobre la cama de la impresora). Al cambiarlos, el STL se rehace solo.",
-                "«Precisión de la pieza»: reparar la malla, compensar la superficie, ajustar a tus cotas de calibre, enderezar caras planas y agujeros y «Pieza de revolución» (latas, botellas, casquillos: quita las abolladuras que deja la fotogrametría en las zonas lisas; en automático solo si la pieza lo es). Se guarda en el escaneo y va en el STL, el 3MF y la estimación.",
+                "«Precisión de la pieza»: reparar la malla, compensar la superficie, ajustar a tus cotas de calibre, enderezar caras planas y agujeros «Ajustar a las siluetas» (compara la pieza con su silueta en cada foto: rellena las abolladuras lisas de las zonas brillantes y mete lo que se sale de la pieza real; activado de serie) y «Pieza de revolución» (latas, botellas, casquillos: quita las abolladuras que deja la fotogrametría en las zonas lisas; en automático solo si la pieza lo es). Se guarda en el escaneo y va en el STL, el 3MF y la estimación.",
                 "El proceso automático también deja una copia en la carpeta exports de la sesión («Mostrar el STL»).",
             ]),
         GuideStep(

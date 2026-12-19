@@ -27,6 +27,9 @@ public enum DepthSource: String, Codable, Sendable, CaseIterable {
     case none
     /// `builtInLiDARDepthCamera`: profundidad métrica en metros (DepthFloat32).
     case lidar
+    /// `builtInDualWideCamera` (iPhone sin LiDAR): profundidad por disparidad entre las dos cámaras traseras. Métrica solo
+    /// si la cámara la da como absoluta; de momento solo sirve para comprobar la escala, no entra en la reconstrucción.
+    case stereo
 }
 
 /// Cómo obtuvo la app la profundidad LiDAR junto a las fotos de alta resolución.
@@ -208,6 +211,8 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
     /// `depth/NNNN_depth.tif`: profundidad float32 en metros, ya girada a la orientación vertical (solo modo LiDAR).
     public var depthFile: String?
     public var depthSHA256: String?
+    /// Lo que dijo la cámara de su profundidad: `absolute` (métrica) o `relative` (solo forma, escala desconocida).
+    public var depthAccuracy: String?
     /// Intrínsecos de la toma (vertical). Imprescindibles para fusionar la profundidad LiDAR con la malla.
     public var intrinsics: CameraIntrinsics?
     /// Resolución de la foto ya girada; en modo `alternating` las tomas con profundidad son más pequeñas.
@@ -276,7 +281,7 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case index, frameFile, sha256, byteCount, maskFile, maskSHA256, depthFile, depthSHA256, intrinsics, imageSize, metaFile
+        case index, frameFile, sha256, byteCount, maskFile, maskSHA256, depthFile, depthSHA256, depthAccuracy, intrinsics, imageSize, metaFile
         case gravity, ring, yawDegrees, pitchDegrees, capturedAt, arkit, domeTarget, excluded, exclusionReason
     }
 
@@ -290,6 +295,7 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
         maskSHA256 = try c.decodeIfPresent(String.self, forKey: .maskSHA256)
         depthFile = try c.decodeIfPresent(String.self, forKey: .depthFile)
         depthSHA256 = try c.decodeIfPresent(String.self, forKey: .depthSHA256)
+        depthAccuracy = try? c.decodeIfPresent(String.self, forKey: .depthAccuracy)
         intrinsics = try c.decodeIfPresent(CameraIntrinsics.self, forKey: .intrinsics)
         imageSize = try c.decodeIfPresent(PixelSize.self, forKey: .imageSize)
         metaFile = try c.decodeIfPresent(String.self, forKey: .metaFile)
@@ -378,6 +384,9 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     public var calibration: ScaleCalibration?
     /// Escala automática por LiDAR, si la sesión tiene profundidad y ya se reconstruyó.
     public var depthScale: DepthScaleEstimate?
+    /// La misma estimación con la profundidad estéreo de la cámara doble: comprobación de la escala en iPhones sin LiDAR
+    /// (no se usa para escalar hasta saber cuánto acierta).
+    public var stereoScale: DepthScaleEstimate?
     /// Escala automática por la hoja de calibración con marcadores.
     public var markerScale: MarkerScaleEstimate?
     /// Medidas de la hoja impresa usada en esta sesión (sobreviven a una nueva reconstrucción).
@@ -431,7 +440,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, sessionID, name, createdAt, captureMode, depthSource, depthStrategy, camera, shots, calibration, depthScale, markerScale, calibrationSheet, knownDimensions, preferredScaleSource, alignToSheet, notes, source
-        case guided, captureFinishedAt, arkitScale, printPrep
+        case guided, captureFinishedAt, arkitScale, printPrep, stereoScale
     }
 
     public init(from decoder: any Decoder) throws {
@@ -444,7 +453,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         name = try c.decode(String.self, forKey: .name)
         createdAt = try c.decode(Date.self, forKey: .createdAt)
         captureMode = try c.decode(CaptureMode.self, forKey: .captureMode)
-        depthSource = try c.decodeIfPresent(DepthSource.self, forKey: .depthSource) ?? .none
+        depthSource = (try? c.decodeIfPresent(DepthSource.self, forKey: .depthSource)) ?? .none
         depthStrategy = try c.decodeIfPresent(DepthStrategy.self, forKey: .depthStrategy)
         // Lo que no es captura (cámara bloqueada, escalas, cotas) se lee con tolerancia: si otra versión de la app
         // cambió la forma de uno de estos bloques, se pierde ese bloque (recalculable), no la sesión entera.
@@ -463,11 +472,15 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         captureFinishedAt = (try? c.decodeIfPresent(Date.self, forKey: .captureFinishedAt)) ?? nil
         arkitScale = (try? c.decodeIfPresent(ARKitScaleEstimate.self, forKey: .arkitScale)) ?? nil
         printPrep = (try? c.decodeIfPresent(PrintPrep.self, forKey: .printPrep)) ?? nil
+        stereoScale = (try? c.decodeIfPresent(DepthScaleEstimate.self, forKey: .stereoScale)) ?? nil
     }
 
     public var activeShots: [ShotRecord] { shots.filter { !$0.excluded } }
 
-    public var hasDepth: Bool { depthSource != .none && shots.contains { $0.depthFile != nil } }
+    /// Profundidad LiDAR (la que entra en la escala y en la reconstrucción).
+    public var hasDepth: Bool { depthSource == .lidar && shots.contains { $0.depthFile != nil } }
+    /// Profundidad estéreo de la cámara doble (solo para comprobar la escala).
+    public var hasStereoDepth: Bool { depthSource == .stereo && shots.contains { $0.depthFile != nil } }
 
     /// Escalas disponibles, en orden de prioridad por defecto: hoja de marcadores (geometría conocida),
     /// LiDAR, calibre de 2 puntos y, por último, la trayectoria de ARKit (la menos precisa, pero siempre hay).

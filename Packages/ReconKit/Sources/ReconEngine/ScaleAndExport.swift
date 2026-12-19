@@ -45,6 +45,33 @@ public enum DepthFusion {
         return Report(result: result, shotsWithDepth: depthShots.count, shotsWithPose: observations.count)
     }
 
+    /// Escala con la profundidad estéreo de la cámara doble (iPhone sin LiDAR), solo con las tomas que la cámara dio
+    /// como métricas. Se guarda aparte (`stereoScale`) como comprobación: no cambia la escala vigente. Devuelve el informe
+    /// o por qué no se pudo.
+    public static func estimateStereoAndStore(folder: SessionFolder) throws -> (report: Report?, note: String) {
+        let manifest = try folder.readManifest()
+        guard manifest.hasStereoDepth, let objURL = ReconOutputs.objURL(for: folder) else { return (nil, "sin profundidad estéreo") }
+        let metric = manifest.shots.filter { $0.depthFile != nil && $0.depthAccuracy == "absolute" && !$0.excluded }
+        guard metric.count >= 3 else {
+            return (nil, "la cámara doble dio profundidad relativa (sin escala) en \(manifest.shots.filter { $0.depthFile != nil }.count) fotos: no sirve para comprobar la escala")
+        }
+        var only = manifest
+        only.shots = manifest.shots.map { s in
+            var s = s
+            if s.depthAccuracy != "absolute" { s.depthFile = nil }
+            return s
+        }
+        let report = try estimate(folder: folder, manifest: only, objURL: objURL, posesURL: folder.posesURL)
+        try folder.updateManifest { $0.stereoScale = report.result.estimate }
+        let e = report.result.estimate
+        var note = String(format: "estéreo ×%.5f (dispersión %.1f %%, %d fotos)", e.factor, e.relativeMAD * 100, e.shotsUsed)
+        let current = manifest.effectiveScale
+        if current.source != .none, current.factor > 0 {
+            note += String(format: " · difiere %+.1f %% de la escala vigente", (e.factor / current.factor - 1) * 100)
+        }
+        return (report, note)
+    }
+
     /// Lee poses, malla y mapas de profundidad de la sesión, estima la escala y la guarda en `session.json`.
     @discardableResult
     public static func estimateAndStore(folder: SessionFolder, options: DepthScaleEstimator.Options = .init()) throws -> Report {

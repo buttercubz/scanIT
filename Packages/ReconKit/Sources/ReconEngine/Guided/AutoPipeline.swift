@@ -390,6 +390,12 @@ public enum AutoPipeline {
                         catch { report.warnings.append("Escala LiDAR: \(error.localizedDescription)") }
                     }
                     try checkCancelled()
+                    if current.hasStereoDepth {
+                        do {
+                            let stereo = try DepthFusion.estimateStereoAndStore(folder: folder)
+                            done.append("comprobación " + stereo.note)
+                        } catch { report.warnings.append("Escala estéreo: \(error.localizedDescription)") }
+                    }
                     if current.shots.contains(where: { $0.arkit != nil }) {
                         do {
                             _ = try ARKitScale.estimateAndStore(folder: folder)

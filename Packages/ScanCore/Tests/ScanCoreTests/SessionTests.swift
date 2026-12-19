@@ -124,3 +124,21 @@ struct SessionTests {
         #expect(half.fx == r.fx / 2 && half.cy == r.cy / 2)
     }
 }
+
+@Suite("Profundidad estéreo")
+struct StereoDepthSessionTests {
+    @Test func stereoDepthIsNotLiDAR() throws {
+        var m = SessionManifest(name: "estéreo", captureMode: .heif48)
+        m.depthSource = .stereo
+        var shot = ShotRecord(index: 1, frameFile: "frames/0001.heic", sha256: "a", byteCount: 1, ring: .low)
+        shot.depthFile = "depth/0001_depth.tif"
+        shot.depthAccuracy = "relative"
+        m.shots = [shot]
+        // No entra en la escala LiDAR ni en la reconstrucción; sí en la comprobación estéreo.
+        #expect(!m.hasDepth)
+        #expect(m.hasStereoDepth)
+        let data = try ScanJSON.encoder().encode(m)
+        let back = try ScanJSON.decoder().decode(SessionManifest.self, from: data)
+        #expect(back.depthSource == .stereo && back.shots[0].depthAccuracy == "relative")
+    }
+}

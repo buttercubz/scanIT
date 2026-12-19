@@ -13,6 +13,8 @@ struct CapturedDepth: @unchecked Sendable {
     var storage: Storage
     /// Intrínsecos referidos a la imagen vertical.
     var intrinsics: CameraIntrinsics?
+    /// `absolute` o `relative`, como la da la cámara.
+    var accuracy: String? = nil
 
     func write(to url: URL) throws {
         switch storage {
@@ -100,7 +102,10 @@ protocol CameraSource: AnyObject, Sendable {
     var captureSession: AVCaptureSession? { get }
     var hasLiDAR: Bool { get }
 
-    func configure(useLiDAR: Bool) async throws -> CameraConfiguration
+    /// `useStereo`: sin LiDAR, la cámara doble (principal + gran angular) con profundidad por disparidad.
+    func configure(useLiDAR: Bool, useStereo: Bool) async throws -> CameraConfiguration
+    /// El iPhone tiene dos cámaras traseras que dan profundidad juntas (y no tiene LiDAR).
+    var hasStereo: Bool { get }
     func start()
     func stop()
     func focus(at devicePoint: CGPoint)

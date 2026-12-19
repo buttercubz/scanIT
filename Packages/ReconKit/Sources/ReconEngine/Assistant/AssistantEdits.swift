@@ -133,12 +133,13 @@ extension AssistantToolbox {
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["view"],
                                    "properties": ["view": ["type": "string", "enum": views]]]),
             ToolSpec(name: "apply_print_fix",
-                     description: "APLICA (no propone) un cambio en cómo se prepara la pieza para imprimir y devuelve antes/después. La reconstrucción no se toca y se puede deshacer (undo_edit). Cada campo: keep para no cambiarlo. repair: cerrar huecos, quitar flotantes, orientar caras. surface: auto | off | mm hacia dentro (p. ej. \"0.3\") para compensar superficie inflada. fit_to_dimensions: ajustar escala y superficie a las cotas del calibre. straighten: aplanar caras y redondear agujeros (piezas mecánicas). revolution: auto | on | off: pieza de revolución (lata, botella, casquillo): cada sección circular a su radio, quita abolladuras de zonas lisas; on la fuerza aunque solo parte de la pieza sea circular.",
+                     description: "APLICA (no propone) un cambio en cómo se prepara la pieza para imprimir y devuelve antes/después. La reconstrucción no se toca y se puede deshacer (undo_edit). Cada campo: keep para no cambiarlo. repair: cerrar huecos, quitar flotantes, orientar caras. surface: auto | off | mm hacia dentro (p. ej. \"0.3\") para compensar superficie inflada. fit_to_dimensions: ajustar escala y superficie a las cotas del calibre. straighten: aplanar caras y redondear agujeros (piezas mecánicas). revolution: auto | on | off: pieza de revolución (lata, botella, casquillo): cada sección circular a su radio, quita abolladuras de zonas lisas; on la fuerza aunque solo parte de la pieza sea circular. silhouette: ajustar a las siluetas de las fotos (envolvente visual): rellena abolladuras lisas de hasta 4 mm y mete lo que se sale de la pieza real (activado por defecto; apágalo si rellena un rebaje real).",
                      inputSchema: ["type": "object", "additionalProperties": false,
-                                   "required": ["repair", "surface", "fit_to_dimensions", "straighten", "revolution", "title", "reason"],
+                                   "required": ["repair", "surface", "fit_to_dimensions", "straighten", "revolution", "silhouette", "title", "reason"],
                                    "properties": ["repair": keepBool, "surface": ["type": "string"], "fit_to_dimensions": keepBool,
                                                   "straighten": keepBool,
                                                   "revolution": ["type": "string", "enum": ["keep", "auto", "on", "off"]],
+                                                  "silhouette": keepBool,
                                                   "title": ["type": "string"], "reason": ["type": "string"]]]),
             ToolSpec(name: "clean_remnants",
                      description: "APLICA: recalcula en cada foto la máscara de la pieza sola (sin hoja ni mesa) y quita de la malla los trozos de hoja o mesa pegados a la base (lo que cae fuera de la silueta de la pieza en la mayoría de las fotos). También agranda el recorte si la pieza se salía de él. Tarda unos segundos; devuelve antes/después.",
@@ -298,6 +299,7 @@ extension AssistantToolbox {
             if let v = try flag("repair") { prep.repair = v }
             if let v = try flag("fit_to_dimensions") { prep.fitToDimensions = v }
             if let v = try flag("straighten") { prep.straighten = v }
+            if let v = try flag("silhouette") { prep.silhouette = v }
             let surface = (args["surface"]?.string ?? "keep").trimmingCharacters(in: .whitespaces)
             switch surface {
             case "keep": break

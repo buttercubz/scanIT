@@ -229,7 +229,7 @@ public final class AssistantToolbox: @unchecked Sendable {
                 let sharp = context.folder.readMeta(index: s.index)?.quality.map { median > 0 ? String(format: "%.0f%%", $0.laplacianVariance / median * 100) : "?" } ?? "?"
                 return "#\(s.index) anillo=\(s.ring.rawValue) guiñada=\(s.yawDegrees.map { String(format: "%.0f°", $0) } ?? "?") "
                     + "inclinación=\(s.pitchDegrees.map { String(format: "%.0f°", $0) } ?? "?") nitidez=\(sharp)"
-                    + (s.depthFile != nil ? " lidar" : "") + (s.excluded ? " EXCLUIDA(\(s.exclusionReason ?? ""))" : "")
+                    + (s.depthFile != nil ? (manifest.depthSource == .stereo ? " estéreo" : " lidar") : "") + (s.excluded ? " EXCLUIDA(\(s.exclusionReason ?? ""))" : "")
             }
             return [.text(lines.joined(separator: "\n"))]
 
@@ -419,7 +419,13 @@ extension AssistantToolbox {
         if let size = m.shots.first?.imageSize {
             lines.append(String(format: "- Resolución: %d × %d (%.0f MP)", size.width, size.height, Double(size.width * size.height) / 1e6))
         }
-        lines.append("- Máscaras de Vision: \(m.shots.filter { $0.maskFile != nil }.count) · profundidad LiDAR: \(m.shots.filter { $0.depthFile != nil }.count)")
+        lines.append("- Máscaras de Vision: \(m.shots.filter { $0.maskFile != nil }.count) · profundidad \(m.depthSource == .stereo ? "estéreo (cámara doble)" : "LiDAR"): \(m.shots.filter { $0.depthFile != nil }.count)")
+        if let st = m.stereoScale {
+            let current = m.effectiveScale.factor
+            lines.append(String(format: "- Comprobación con la profundidad estéreo: escala ×%.5f (dispersión %.1f %%)", st.factor, st.relativeMAD * 100)
+                         + (current > 0 ? String(format: ", %+.1f %% respecto a la vigente", (st.factor / current - 1) * 100) : "")
+                         + ". Solo es una comprobación: aún no se sabe cuánto acierta la cámara doble a esta distancia.")
+        }
         if let c = m.camera {
             let iso = Int(c.iso.rounded())
             lines.append(String(format: "- Exposición bloqueada: ISO %d, 1/%.0f s%@", iso, 1 / max(c.exposureDurationSeconds, 1e-4),

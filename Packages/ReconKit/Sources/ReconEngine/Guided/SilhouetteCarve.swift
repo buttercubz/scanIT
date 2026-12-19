@@ -213,6 +213,12 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         var height: Int
         var values: [UInt8]
 
+        init(width: Int, height: Int, values: [UInt8]) {
+            self.width = width
+            self.height = height
+            self.values = values
+        }
+
         init?(url: URL, longSide: Int, dilation: Double, context: CIContext) {
             guard var image = CIImage(contentsOf: url), image.extent.width > 0, image.extent.height > 0 else { return nil }
             let s = Double(longSide) / Double(max(image.extent.width, image.extent.height))

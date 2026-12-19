@@ -118,6 +118,11 @@ final class CaptureModel {
     var cameraError: String?
     let hasLiDAR: Bool
     var useLiDAR: Bool
+    /// Sin LiDAR: profundidad de la cámara doble en el modo manual (para comprobar la escala).
+    let hasStereo: Bool
+    var useStereo: Bool = UserDefaults.standard.bool(forKey: "useStereoDepth") {
+        didSet { UserDefaults.standard.set(useStereo, forKey: "useStereoDepth") }
+    }
     var captureMode: CaptureMode = .heif48
     var generateMasks = true
     var isLocked = false
@@ -296,6 +301,7 @@ final class CaptureModel {
         self.camera = camera
         hasLiDAR = camera.hasLiDAR
         useLiDAR = camera.hasLiDAR
+        hasStereo = camera.hasStereo
         guided.model = self
     }
 
@@ -358,7 +364,7 @@ final class CaptureModel {
 
     func reconfigureCamera() async {
         do {
-            let config = try await camera.configure(useLiDAR: useLiDAR && hasLiDAR)
+            let config = try await camera.configure(useLiDAR: useLiDAR && hasLiDAR, useStereo: useStereo && hasStereo)
             cameraConfig = config
             updatePreviewHandler()
             camera.setRing(ring)
@@ -372,7 +378,7 @@ final class CaptureModel {
     }
 
     var depthStrategy: DepthStrategy? {
-        guard useLiDAR, let support = cameraConfig?.depthSupport else { return nil }
+        guard (useLiDAR && hasLiDAR) || (useStereo && hasStereo), let support = cameraConfig?.depthSupport else { return nil }
         switch support {
         case .none: return nil
         // El Bayer RAW no lleva profundidad: con RAW siempre se alterna con tomas HEIF con LiDAR.
@@ -441,7 +447,7 @@ final class CaptureModel {
         let depth = guided ? nil : depthStrategy
         var manifest = SessionManifest(
             name: name, captureMode: captureMode,
-            depthSource: depth == nil ? .none : .lidar, depthStrategy: depth,
+            depthSource: depth == nil ? .none : (useLiDAR && hasLiDAR ? .lidar : .stereo), depthStrategy: depth,
             source: "CaptureApp \(UIDevice.current.model)\(guided ? " · guiada" : "")"
         )
         if guided { manifest.guided = GuidedCaptureInfo() }
@@ -639,6 +645,7 @@ final class CaptureModel {
         if let depthPath {
             shot.depthFile = depthPath
             shot.depthSHA256 = stored.depthSHA
+            shot.depthAccuracy = photo.depth?.accuracy
         }
         configure(&shot)
         manifest.shots.append(shot)

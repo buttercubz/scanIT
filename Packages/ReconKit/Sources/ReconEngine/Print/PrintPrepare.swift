@@ -35,6 +35,8 @@ public struct PrintPrepReport: Codable, Sendable, Equatable {
     public var straighten: FeatureSnap.Report?
     /// Pieza de revolución: abolladuras corregidas (eje, cuánto de su altura y cuánto se movió).
     public var revolution: RevolutionFit.Report?
+    /// Ajuste a las siluetas de las fotos (envolvente visual).
+    public var silhouette: SilhouetteFit.Report?
     /// Retoques locales aplicados y vértices (o huecos) que cambiaron.
     public var meshEdits: Int?
     public var meshEditsChanged: Int?
@@ -80,6 +82,13 @@ extension PrintPart {
             report.repair = .init(holesFilled: r.report.filledHoles.count, holesLeft: r.report.holesLeft.count,
                                   floatersRemoved: r.report.removedFloaters.count, flippedTriangles: r.report.flippedTriangles,
                                   watertight: r.report.isWatertight)
+        }
+
+        // Siluetas de las fotos: lo que se sale de la pieza real, dentro; las abolladuras lisas, rellenas hasta la silueta.
+        if prep.silhouette, let fitted = SilhouetteFit.apply(mesh, folder: folder, frame: part.frame) {
+            mesh = fitted.mesh
+            report.silhouette = fitted.report
+            report.notes.append("Siluetas: " + fitted.report.text)
         }
 
         // Pieza de revolución: cada sección circular a su radio (las abolladuras de las zonas lisas no son de la pieza).

@@ -763,3 +763,36 @@ Cambios:
   56,85 × 54,98 × 190,09 (4,2 % de la pieza sin foto, en gris); 11:42: forma = caja = STL 59,96 × 56,61 × 191,22, textura
   59,30 × 56,25 × 191,22 (0,5 % en gris). Antes la caja medía 57,31 × 55,36 × 190,77 y 60,79 × 57,63 × 193,87.
   Comprobado en la app de pruebas: Forma, Textura y Cobertura con la misma silueta y la misma caja.
+
+## Mejoras para iPhones sin LiDAR: envolvente visual y profundidad estéreo (petición del usuario)
+
+### Envolvente visual (`SilhouetteFit`, «Ajustar a las siluetas», activado de serie)
+- Con la máscara de la pieza en cada foto y su pose: para cada vértice, cuánto puede moverse por su normal antes de
+  salirse de la silueta en cada foto que lo ve de canto (distancia con signo al borde de la máscara ÷ píxeles por mm a
+  lo largo de la normal). Mete lo que se sale de la silueta en la mayoría de esas fotos (hasta 2 mm) y rellena las
+  depresiones lisas rodeadas de superficie que sí toca la silueta (hasta 4 mm, hondo/ancho ≤ 0,25, sin aristas vivas
+  con normales suavizadas, no en la base ni en caras que miran a la mesa). Va antes de la corrección de revolución.
+- Lo que hubo que corregir midiendo (aerosol 11:31 y 11:42, «hub» real y escuadra sintética, `scanit hull`):
+  1. Abolladuras rechazadas por «aristas vivas» que eran ruido de la malla → aristas con normales suavizadas y solo si
+     son un borde entero (> 8 % de la zona).
+  2. Fotos que ven la superficie casi de frente inflaban las distancias → solo fotos que la ven casi de canto (> 72°);
+     con 60°, el techo de la escuadra sintética (perfecta) subía 1,3 mm (el borde de detrás tapa una cara horizontal).
+  3. Normales con la orientación girada: rellenar hundía → el sentido se decide con las siluetas (cómo cambia la
+     distancia al borde al avanzar), no con el de los triángulos.
+  4. Meter con la 3.ª foto más estricta se comía pieza donde una máscara recorta de más → mediana de las fotos de canto.
+  5. Escalones al meter 2–4 mm en el «hub» → desplazamiento suavizado en 6 pasadas.
+- Resultado (con revolución, como en la app): falta frente a las fotos 11:31 0,455 → 0,309 mm, IoU 0,967 → 0,970, peor
+  defecto pequeño 2,03 → 1,69 mm; 11:42 1,006 → 0,979 mm, 2,26 → 1,93; hub 0,719 → 0,662 mm; escuadra sintética igual.
+  Test con un cilindro sintético: abolladura lisa rellenada, muesca estrecha y tapa sin tocar.
+- En el inspector («Precisión de la pieza»), en el resumen de la preparación, en las notas que lee el asistente y en
+  `apply_print_fix silhouette`.
+
+### Profundidad estéreo (cámara doble, modo manual)
+- iPhone sin LiDAR: botón «Estéreo» en el modo manual: `builtInDualWideCamera` con entrega de profundidad (misma
+  prueba de tamaños y alternancia que con el LiDAR), pasando a la cámara principal (1×). Cada foto guarda si la cámara
+  dio la profundidad como `absolute` o `relative`; la sesión, `depthSource = stereo`.
+- Mac: no entra en la escala ni en RealityKit (`hasDepth` es solo LiDAR). En el paso de escala se calcula
+  `stereoScale` con las tomas métricas y se anota cuánto difiere de la escala vigente (registro del proceso y contexto
+  del asistente). Si la cámara da profundidad relativa, se dice que no sirve para la escala.
+- **Sin probar en un iPhone real**: si la cámara doble da profundidad a 1× en tu iPhone 15 Plus, si la da como
+  absoluta y cuánto acierta a 20–40 cm. Prueba propuesta: una captura manual con «Estéreo» y la hoja debajo.

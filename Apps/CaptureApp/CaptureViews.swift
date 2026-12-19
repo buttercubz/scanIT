@@ -872,6 +872,14 @@ struct ManualScreen: View {
                     })) { Label("LiDAR", systemImage: "dot.radiowaves.left.and.right") }
                         .toggleStyle(.button)
                         .disabled(model.shotCount > 0 || model.isCapturing)
+                } else if model.hasStereo {
+                    Toggle(isOn: Binding(get: { model.useStereo }, set: { v in
+                        model.useStereo = v
+                        Task { await model.reconfigureCamera() }
+                    })) { Label("Estéreo", systemImage: "camera.metering.multispot") }
+                        .toggleStyle(.button)
+                        .disabled(model.shotCount > 0 || model.isCapturing)
+                        .accessibilityHint("Profundidad de las dos cámaras traseras, para comprobar la escala en el Mac")
                 }
             }
             .buttonStyle(.glass)
@@ -1025,6 +1033,8 @@ struct CoverageHUD: View {
                 }
                 if model.ring == .flipped {
                     Text("Pasada volteada: retira la hoja de calibración").foregroundStyle(.yellow)
+                } else if model.hasStereo, model.useStereo {
+                    Text("Estéreo: el Mac comprueba la escala con la profundidad de las dos cámaras; con la hoja, mide cuánto acierta").foregroundStyle(.secondary)
                 } else if !model.hasLiDAR || !model.useLiDAR {
                     Text("Sin LiDAR: apoya la pieza en la hoja para tener escala").foregroundStyle(.secondary)
                 }

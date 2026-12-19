@@ -707,6 +707,49 @@ func main() async throws {
             }
         }
 
+    case "hull":
+        // Envolvente visual: qué hace en esta sesión y cómo queda frente a las fotos y los defectos, con y sin.
+        let folder = SessionFolder(root: try rest.url(0))
+        let original = (try folder.readManifest()).printPrep
+        var base = original ?? PrintPrep()
+        if rest.flags.contains("norev") { base.revolution = .off }
+        defer { try? folder.updateManifest { $0.printPrep = original } }
+        for on in [false, true] {
+            var prep = base
+            prep.silhouette = on
+            let start = Date()
+            let prepared = try PrintPart.prepare(folder: folder, prep: prep)
+            let mesh = prepared.part.mesh
+            let size = mesh.bounds.max - mesh.bounds.min
+            say(String(format: "== %@ (%.1f s) · %.2f × %.2f × %.2f mm", on ? "CON siluetas" : "sin siluetas", Date().timeIntervalSince(start), size.x, size.y, size.z))
+            if let r = prepared.report.silhouette {
+                say("   " + r.text + " · normales giradas: \(r.flippedNormals)")
+                for d in r.excess.sorted(by: { $0.vertices > $1.vertices }).prefix(rest.flags.contains("dents") ? 12 : 0) {
+                    say(String(format: "     METIDA z %6.1f (%.0f,%.0f) · hasta %.2f mm, %.1f de ancho, %d vért.", d.center[2], d.center[0], d.center[1],
+                               d.depth, d.width, d.vertices))
+                }
+                for d in r.dents.sorted(by: { $0.vertices > $1.vertices }).prefix(rest.flags.contains("dents") ? 40 : 0) {
+                    say(String(format: "     z %6.1f (%.0f,%.0f) · %.2f mm de hondo, %.1f de ancho, %d vért. · %@", d.center[2], d.center[0], d.center[1],
+                               d.depth, d.width, d.vertices, d.kept ?? "RELLENADA"))
+                }
+            }
+            let defects = SurfaceDefects.find(mesh).defects.filter { $0.kind != .hole }
+            say(String(format: "   defectos (escala 8): %d, peor %.2f mm", defects.count, defects.map { abs($0.height) }.max() ?? 0))
+            var big = SurfaceDefects.Options()
+            big.scale = 25
+            let large = SurfaceDefects.find(mesh, options: big).defects.filter { $0.kind != .hole }
+            say(String(format: "   abolladuras grandes (escala 25): %d, peor %.2f mm", large.count, large.map { abs($0.height) }.max() ?? 0))
+            if let fit = prepared.report.revolution { say(String(format: "   revolución: media %.2f, máx %.2f mm", fit.meanCorrection, fit.maxCorrection)) }
+            // Frente a las fotos: preparo una copia de la sesión con esta preparación y comparo.
+            let context = try Diagnostics.run(folder: folder, renderImages: false)
+            try folder.updateManifest { $0.printPrep = prep }
+            if let check = try PartFidelity.check(folder: folder, context: context) {
+                let ex = check.photos.map(\.excessMeanMillimeters).sorted(), mi = check.photos.map(\.missingMeanMillimeters).sorted()
+                say(String(format: "   fotos: IoU %.4f · sobra %.3f mm · falta %.3f mm (medianas) · zonas que sobran %d",
+                           check.meanIoU, ex[ex.count / 2], mi[mi.count / 2], check.zones.count))
+            }
+        }
+
     case "views":
         // Las vistas del visor de la pieza aislada, comparadas: todas deben ser la misma pieza que el STL.
         let folder = SessionFolder(root: try rest.url(0))

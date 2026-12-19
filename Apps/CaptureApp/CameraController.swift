@@ -47,6 +47,10 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) != nil
     }
 
+    var hasStereo: Bool {
+        !hasLiDAR && AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back) != nil
+    }
+
     static func requestAccess() async -> Bool {
         switch AVCaptureDevice.authorizationStatus(for: .video) {
         case .authorized: true
@@ -98,15 +102,18 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
 
     // MARK: - Configuración
 
-    func configure(useLiDAR: Bool) async throws -> CameraConfiguration {
-        try await onQueue { try self.configureOnQueue(useLiDAR: useLiDAR) }
+    func configure(useLiDAR: Bool, useStereo: Bool) async throws -> CameraConfiguration {
+        try await onQueue { try self.configureOnQueue(useLiDAR: useLiDAR, useStereo: useStereo) }
     }
 
-    private func configureOnQueue(useLiDAR: Bool) throws -> CameraConfiguration {
+    private func configureOnQueue(useLiDAR: Bool, useStereo: Bool) throws -> CameraConfiguration {
         let lidar = useLiDAR ? AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) : nil
-        guard let device = lidar ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
+        // Sin LiDAR: la cámara doble (principal + gran angular) calcula profundidad por disparidad, como el modo Retrato.
+        let stereo = lidar == nil && useStereo ? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back) : nil
+        guard let device = lidar ?? stereo ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
             throw CameraError.noCamera
         }
+        let depthDevice = lidar ?? stereo
         self.device = device
         locked = nil
         // Calor: la cámara baja la calidad o se para; se avisa antes de que pase.
@@ -135,7 +142,7 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             }
             session.addInput(input)
             session.addOutput(photoOutput)
-            try activate(highPlan, depth: lidar != nil, on: device)
+            try activate(highPlan, depth: depthDevice != nil, on: device)
             photoOutput.maxPhotoQualityPrioritization = .quality
         } catch {
             session.commitConfiguration()
@@ -147,7 +154,7 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         //    primero en el formato de 48 MP y, si no, en el mayor formato con profundidad.
         var support: DepthSupport = .none
         var depthPlan: ShotPlan?
-        if lidar != nil {
+        if depthDevice != nil {
             if let dims = probeDepthDimensions(in: high) {
                 depthPlan = ShotPlan(format: high, dimensions: dims)
                 support = Self.area(dims) >= Self.area(highPlan.dimensions) ? .perPhoto : .alternating
@@ -173,6 +180,12 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         }
         if let c = photoOutput.connection(with: .video), c.isVideoRotationAngleSupported(90) {
             c.videoRotationAngle = 90 // la app trabaja en vertical: las fotos llevan EXIF 6
+        }
+        // La cámara doble empieza en la gran angular (0,5×): se pasa a la principal (1×), que es la que da detalle; la
+        // gran angular sigue sirviendo de segunda cámara para la profundidad.
+        if stereo != nil, let wide = device.virtualDeviceSwitchOverVideoZoomFactors.first, (try? device.lockForConfiguration()) != nil {
+            device.videoZoomFactor = CGFloat(truncating: wide)
+            device.unlockForConfiguration()
         }
         session.commitConfiguration()
         if support == .perPhoto, !photoOutput.isDepthDataDeliveryEnabled {
@@ -500,7 +513,7 @@ private final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate, @un
         var depth: CapturedDepth?
         if let depthData = photo.depthData {
             let processed = DepthCapture.process(depthData, exifOrientation: orientation)
-            depth = CapturedDepth(storage: .buffer(processed.depth), intrinsics: processed.intrinsics)
+            depth = CapturedDepth(storage: .buffer(processed.depth), intrinsics: processed.intrinsics, accuracy: processed.accuracy)
         }
         result = CapturedPhoto(
             fileData: data,
