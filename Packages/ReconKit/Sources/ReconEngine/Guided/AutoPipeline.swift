@@ -408,7 +408,10 @@ public enum AutoPipeline {
                     }
                     try checkCancelled()
                     if await MarkerFusion.sessionHasSheet(folder: folder, manifest: current) {
-                        do { _ = try await MarkerFusion.estimateAndStore(folder: folder, sheet: options.sheet); done.append("hoja") }
+                        do {
+                            let r = try await MarkerFusion.estimateAndStore(folder: folder, sheet: options.sheet)
+                            done.append("hoja" + (r.result.estimate.checks.map { String(format: " (comprobada ±%.2f %%)", $0.scaleRMS * 100) } ?? ""))
+                        }
                         catch { report.warnings.append("Hoja de calibración: \(error.localizedDescription)") }
                     }
                     let m = try folder.readManifest()

@@ -439,6 +439,11 @@ struct SheetSection: View {
                     LabeledContent("Deformación H/V", value: String(format: "%+.2f %%", a * 100))
                         .foregroundStyle(abs(a) < 0.003 ? .green : .orange)
                 }
+                if let c = e.checks {
+                    LabeledContent("Comprobada", value: String(format: "±%.2f %% (máx %.2f %%) · marcadores a %.1f mm", c.scaleRMS * 100, c.scaleMax * 100, c.positionMaxMillimeters))
+                        .foregroundStyle(c.scaleMax < 0.003 && c.positionMaxMillimeters < 1.5 ? .green : c.scaleMax < 0.006 ? .orange : .red)
+                        .help("Puntos de chequeo: la escala se calcula otra vez apartando dos marcadores opuestos (\(c.pairs) pares) y se mide con ellos la distancia entre ambos. Es el error real de la escala en una medida que no se usó para calcularla. Un marcador lejos de su sitio delata una hoja que no estaba plana o se movió.")
+                }
             }
         } header: {
             Text("Hoja de calibración")

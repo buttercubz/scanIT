@@ -128,8 +128,13 @@ public struct ScalePrecision: Sendable, Equatable {
             // Lo que usó el cálculo, no lo que haya ahora en la sesión: medir la hoja después no mejora una escala ya hecha.
             let measured = e.sheet.isMeasured
             let base = measured ? 0.002 : 0.012
-            return ((base * base + e.relativeMAD * e.relativeMAD).squareRoot(),
-                    measured ? "Hoja de calibración medida con calibre" : "Hoja de calibración sin medir (se asume impresión al 100 %)")
+            let claimed = (base * base + e.relativeMAD * e.relativeMAD).squareRoot()
+            // Comprobada con marcadores apartados: si el error medido es mayor que el supuesto, manda el medido.
+            if let checks = e.checks, checks.scaleRMS > claimed {
+                return (checks.scaleRMS, (measured ? "Hoja medida" : "Hoja sin medir") + String(format: "; comprobada con %d par(es) de marcadores apartados", checks.pairs))
+            }
+            return (claimed, (measured ? "Hoja de calibración medida con calibre" : "Hoja de calibración sin medir (se asume impresión al 100 %)")
+                    + (e.checks.map { String(format: "; comprobada con %d par(es) de marcadores apartados (±%.2f %%)", $0.pairs, $0.scaleRMS * 100) } ?? ""))
         case .lidar:
             return (max(0.005, m.depthScale?.relativeMAD ?? 0.005), "Profundidad LiDAR")
         case .caliper:

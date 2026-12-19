@@ -231,6 +231,10 @@ func printMarkerReport(_ r: MarkerFusion.Report) {
                e.residualRMSMillimeters, e.residualMaxMillimeters, e.reprojectionRMSPixels, e.focalNormalized,
                e.focalSource, e.convention.rawValue))
     if let a = e.anisotropy { say(String(format: "  Anisotropía H/V de la hoja: %+.2f %%", a * 100)) }
+    if let c = e.checks {
+        say(String(format: "  Puntos de chequeo (%d pares apartados): escala %@ · marcadores a %.2f mm RMS (máx %.2f)", c.pairs,
+                   c.scaleErrors.map { String(format: "%+.3f %%", $0 * 100) }.joined(separator: ", "), c.positionRMSMillimeters, c.positionMaxMillimeters))
+    }
     if !e.sheet.isMeasured { say("  ⚠︎ Hoja sin medir: se asume impresión al 100 %. Mide A–B y C–D (--sheet-h/--sheet-v).") }
 }
 

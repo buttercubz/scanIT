@@ -27,6 +27,23 @@ public struct MarkerScaleEstimate: Codable, Sendable, Equatable {
     public var sheetRotation: [Double]
     public var sheetTranslationMillimeters: [Double]
     public var estimatedAt: Date
+    /// Puntos de chequeo: la escala calculada apartando marcadores y medida con ellos (error real, no supuesto).
+    public var checks: CheckPoints?
+
+    public struct CheckPoints: Codable, Sendable, Equatable {
+        /// Pares de marcadores opuestos apartados y comprobados.
+        public var pairs: Int
+        /// Error relativo de la distancia entre los dos apartados de cada par (medida / real − 1), en el orden de `pairIDs`.
+        public var scaleErrors: [Double]
+        public var pairIDs: [[Int]]
+        /// Error de posición de cada marcador apartado frente a su sitio en la hoja (mm).
+        public var positionRMSMillimeters: Double
+        public var positionMaxMillimeters: Double
+
+        /// Error de escala típico comprobado (RMS de los pares).
+        public var scaleRMS: Double { scaleErrors.isEmpty ? 0 : (scaleErrors.map { $0 * $0 }.reduce(0, +) / Double(scaleErrors.count)).squareRoot() }
+        public var scaleMax: Double { scaleErrors.map(abs).max() ?? 0 }
+    }
 
     public var rotation: simd_quatd {
         simd_quatd(ix: sheetRotation[0], iy: sheetRotation[1], iz: sheetRotation[2], r: sheetRotation[3])
@@ -210,9 +227,47 @@ public enum MarkerScaleEstimator {
             sheet: sheet,
             sheetRotation: [fit.rotation.imag.x, fit.rotation.imag.y, fit.rotation.imag.z, fit.rotation.real],
             sheetTranslationMillimeters: [fit.translation.x, fit.translation.y, fit.translation.z],
-            estimatedAt: Date()
+            estimatedAt: Date(),
+            checks: checkPoints(observations: observations, ids: ids, positions: solution.positions, inlierViews: best.solution.inlierViews,
+                                fn: fn, estimateFocal: !allHaveIntrinsics, convention: best.convention, sheet: centers, options: options)
         )
         return Result(estimate: estimate, markerPositions: positions, markerResidualsMillimeters: residuals)
+    }
+
+    // MARK: - Puntos de chequeo
+
+    /// Pares de marcadores opuestos de la hoja (en diagonal o de lado a lado): lo más separado posible.
+    static let checkPairs: [(Int, Int)] = [(0, 4), (2, 6), (1, 5), (3, 7)]
+
+    /// Para cada par opuesto: escala, plano y focal SIN esos dos marcadores (con los demás), y luego se mide con ellos. La
+    /// distancia entre los dos frente a la real dice cuánto se equivoca la escala en una medida independiente; su posición
+    /// frente a la hoja, cuánto el conjunto. `nil` si no hay ningún par con bastantes marcadores para calcular sin él.
+    static func checkPoints(observations: [MarkerObservation], ids: [Int], positions: [Int: SIMD3<Double>], inlierViews: [Int: [Int]],
+                            fn: Double, estimateFocal: Bool, convention: CameraAxisConvention, sheet: [Int: SIMD2<Double>],
+                            options: Options) -> MarkerScaleEstimate.CheckPoints? {
+        var scaleErrors: [Double] = [], pairIDs: [[Int]] = [], positionErrors: [Double] = []
+        let used = Set(ids)
+        for (a, b) in checkPairs where used.contains(a) && used.contains(b) {
+            let training = ids.filter { $0 != a && $0 != b }
+            guard training.count >= options.minMarkers, spansPlane(training.compactMap { sheet[$0] }),
+                  let qa = sheet[a], let qb = sheet[b] else { continue }
+            let initial = similarity(ids: training, model: positions, sheet: sheet)
+            let refined = refine(observations: observations, ids: Set(training), inlierViews: inlierViews, initial: initial,
+                                 fn: fn, estimateFocal: estimateFocal, convention: convention, sheet: sheet)
+            // Los dos apartados, triangulados con la focal que salió sin ellos.
+            let tri = triangulate(observations, fn: refined.fn, convention: convention, options: options)
+            guard let pa = tri.positions[a], let pb = tri.positions[b] else { continue }
+            let ma = refined.fit.apply(pa), mb = refined.fit.apply(pb)
+            let known = simd_length(qa - qb)
+            guard known > 50 else { continue }
+            scaleErrors.append(simd_distance(ma, mb) / known - 1)
+            pairIDs.append([a, b])
+            positionErrors += [simd_distance(ma, SIMD3(qa.x, qa.y, 0)), simd_distance(mb, SIMD3(qb.x, qb.y, 0))]
+        }
+        guard !scaleErrors.isEmpty else { return nil }
+        return .init(pairs: scaleErrors.count, scaleErrors: scaleErrors, pairIDs: pairIDs,
+                     positionRMSMillimeters: (positionErrors.map { $0 * $0 }.reduce(0, +) / Double(positionErrors.count)).squareRoot(),
+                     positionMaxMillimeters: positionErrors.max() ?? 0)
     }
 
     // MARK: - Triangulación

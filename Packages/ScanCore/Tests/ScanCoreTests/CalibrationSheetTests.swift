@@ -76,14 +76,14 @@ struct CalibrationSheetTests {
 
     /// Escena sintética: la hoja vista desde cámaras sobre ella, en un sistema de modelo con escala, giro y traslación arbitrarios.
     static func scene(trueFactor: Double, focal fn: Double = 0.78, noisePx: Double = 0.4, outliers: Int = 0,
-                      printScale: SIMD2<Double> = [1, 1], views: Int = 36) -> [MarkerObservation] {
+                      printScale: SIMD2<Double> = [1, 1], views: Int = 36, displaced: [Int: SIMD3<Double>] = [:]) -> [MarkerObservation] {
         var rng = SystemRandomNumberGenerator()
         // modelo → hoja: hoja = R·(s·modelo) + t
         let r = simd_quatd(angle: 0.7, axis: simd_normalize(SIMD3(0.2, 1, 0.4)))
         let s = 1000 * trueFactor
         let t = SIMD3<Double>(12, -30, 5)
         func toModel(_ sheet: SIMD3<Double>) -> SIMD3<Double> { r.inverse.act(sheet - t) / s }
-        let markers = CalibrationSheet.markers.map { ($0.id, SIMD3($0.center.x * printScale.x, $0.center.y * printScale.y, 0)) }
+        let markers = CalibrationSheet.markers.map { ($0.id, SIMD3($0.center.x * printScale.x, $0.center.y * printScale.y, 0) + (displaced[$0.id] ?? .zero)) }
         let size = PixelSize(width: 3024, height: 4032)
         let f = fn * 4032, cx = 1512.0, cy = 2016.0
         var out: [MarkerObservation] = []
@@ -130,6 +130,31 @@ struct CalibrationSheetTests {
                                                   translation: SIMD3(e.sheetTranslationMillimeters[0], e.sheetTranslationMillimeters[1], e.sheetTranslationMillimeters[2]))
         for (_, p) in result.markerPositions { #expect(abs(fit.apply(p).z) < 0.5) }
         #expect(fit.apply(SIMD3<Double>(obs[0].pose.translation)).z > 100)
+    }
+
+    /// Puntos de chequeo: la escala calculada sin dos marcadores opuestos y medida con ellos.
+    @Test func checkPointsMeasureTheRealScaleError() throws {
+        let sheet = CalibrationSheetInfo(measuredHorizontalMillimeters: 140, measuredVerticalMillimeters: 140)
+        let good = try MarkerScaleEstimator.estimate(observations: Self.scene(trueFactor: 0.2063), sheet: sheet).estimate
+        let checks = try #require(good.checks)
+        #expect(checks.pairs == 4)
+        #expect(checks.scaleRMS < 0.0015, "escala comprobada \(checks.scaleRMS)")
+        #expect(checks.positionRMSMillimeters < 0.6)
+        // Precisión que enseña la app: la supuesta (±0,2 % con la hoja medida) mientras la comprobada no sea peor.
+        var m = SessionManifest(name: "hoja", captureMode: .heif48)
+        m.markerScale = good
+        #expect(abs((ScalePrecision.estimate(m)?.relative ?? 1) - 0.002) < 0.0005)
+
+        // Hoja levantada 4 mm en una esquina (no estaba plana): los marcadores apartados lo delatan.
+        let bent = try MarkerScaleEstimator.estimate(observations: Self.scene(trueFactor: 0.2063, displaced: [4: [0, 0, 4]]), sheet: sheet).estimate
+        let bentChecks = try #require(bent.checks)
+        #expect(bentChecks.positionMaxMillimeters > 2 * checks.positionMaxMillimeters)
+        #expect(bentChecks.positionMaxMillimeters > 1.0, "posición \(bentChecks.positionMaxMillimeters)")
+
+        // Impresa al 98,5 % × 99,2 % y sin medir: la comprobación ve que la escala no cuadra en todas las direcciones.
+        let skew = try MarkerScaleEstimator.estimate(observations: Self.scene(trueFactor: 1.37, printScale: [0.985, 0.992]),
+                                                     sheet: CalibrationSheetInfo()).estimate
+        #expect((skew.checks?.scaleMax ?? 0) > 0.002)
     }
 
     @Test func correctsPrinterScaleAndFlagsAnisotropyWhenUnmeasured() throws {

@@ -809,3 +809,21 @@ Cambios:
   con el signo bueno, pero las exagera (3,3 y 3,0 mm donde la revolución corrige 1,7 y 1,3) y en zonas sanas tiene un
   ruido de ±2 mm (p10–p90); por vértice, correlación 0,32 y 0,22 con la revolución. Corregir la malla con ella metería
   más ruido que el que quita: no entra en la preparación. El comando queda para repetir la prueba con otros modelos.
+
+## Puntos de chequeo de la escala de la hoja (de la investigación de fotogrametría del usuario)
+
+- La investigación pide trazabilidad: medir el error de escala con puntos que no se usaron para calcularla (no con el
+  error de reproyección). `MarkerScaleEstimator` ya ajusta la hoja como cuerpo rígido junto con la focal; ahora, además,
+  para cada par de marcadores opuestos ((0,4), (2,6), (1,5), (3,7): 210–262 mm) recalcula escala, plano y focal SIN ellos
+  y mide la distancia entre los dos frente a la real (`MarkerScaleEstimate.checks`: error por par, RMS, máximo, y lo lejos
+  que quedan de su sitio en la hoja).
+- `ScalePrecision` usa el error comprobado si es peor que el supuesto (±0,2 % con la hoja medida); se ve en Escala
+  («Comprobada»), en el registro del proceso, en el contexto del asistente y en `scanit markers`.
+- Sintético: hoja buena ≤ 0,004 % y 0,02 mm; esquina levantada 4 mm → el marcador apartado sale a 4,0 mm de su sitio;
+  hoja sin medir impresa al 98,5 × 99,2 % → pares a +0,36 % y −0,56 % (lo supuesto era ±0,24 %).
+- Real («hub», con la hoja): escala de la hoja ±0,11 %, comprobada +0,087 / −0,004 / +0,068 / −0,104 % (RMS ≈ 0,08 %),
+  marcadores apartados a 0,48 mm RMS. En esa captura la escala de ARKit difería un 9,6 %. Las dos capturas del aerosol
+  no tienen la hoja en ninguna foto (se hicieron sin ella): su escala es la de ARKit.
+- Siguientes, de la misma investigación: esquinas de los QR además del centro (cuatro veces más puntos para fijar focal y
+  escala), un margen de distancia más estrecho en la captura (la focal cambia con el enfoque) y una pieza de referencia
+  para validar contra una medida física.

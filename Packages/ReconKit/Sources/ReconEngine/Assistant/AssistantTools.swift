@@ -451,6 +451,10 @@ extension AssistantToolbox {
             lines.append(String(format: "- Hoja: %d marcadores en %d fotos · residuo %.2f mm RMS (máx %.2f) · deformación H/V %@ · %@",
                                 e.markersUsed, e.shotsUsed, e.residualRMSMillimeters, e.residualMaxMillimeters,
                                 e.anisotropy.map { pct($0) } ?? "—", measured))
+            if let c = e.checks {
+                lines.append(String(format: "  Puntos de chequeo (escala recalculada apartando %d pares de marcadores opuestos y medida con ellos): error de escala %@ RMS (máx %@), marcadores apartados a %.2f mm RMS (máx %.2f) de su sitio",
+                                    c.pairs, pct(c.scaleRMS), pct(c.scaleMax), c.positionRMSMillimeters, c.positionMaxMillimeters))
+            }
         }
         if let a = m.arkitScale {
             lines.append(String(format: "- ARKit: %d tomas · dispersión %@ · residuo de trayectoria %.1f mm", a.shotsUsed, pct(a.relativeMAD), a.residualRMSMillimeters))

@@ -1442,6 +1442,7 @@ public final class StudioModel {
             let e = r.result.estimate
             let text = String(format: "Escala por hoja ×%.5f · residuo %.2f mm · %d marcadores en %d fotos",
                               e.factor, e.residualRMSMillimeters, e.markersUsed, r.framesWithMarkers)
+                + (e.checks.map { String(format: " · comprobada con marcadores apartados ±%.2f %%", $0.scaleRMS * 100) } ?? "")
             log.append(LogLine(kind: .info, text: text))
             if !quiet { say(text) }
             assistant.invalidate(folder: folder)
