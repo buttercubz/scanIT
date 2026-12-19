@@ -655,3 +655,36 @@ reconstrucción tal cual.
   abollado de las 11:31 rellenado con `round`. Hub: defectos de 0,3–1,2 mm.
 - **Pendiente**: en la tapa y el hombro del aerosol (curvatura fuerte, pulsador) salen bultos de 1–2 mm que son forma
   real: hay que mirarlos antes de tocarlos (la IA lo tiene en las instrucciones).
+
+## Claude en vivo, retoques que sobreviven a reprocesar y fidelidad a las fotos (petición del usuario)
+
+- **Retoques que se reajustan**: `perfect_shape` guarda la intención («esta cara es plana», «este agujero es Ø8») con
+  `MeshEdit.refit` (y `fixedRadius` si el diámetro es una cota); al aplicarse vuelve a medir el plano (mediana de la
+  distancia de los vértices cercanos que miran igual) o el eje del cilindro (círculo por mínimos cuadrados) en la malla
+  de ese momento. Volver a procesar (malla medio milímetro distinta) ya no impone la posición antigua. Cada retoque
+  guarda la reconstrucción sobre la que se hizo y la preparación avisa si es otra. Test con la pieza movida 0,6 mm.
+- **En vivo en ReconStudio**: la app mira cada 1,5 s la sesión en pantalla (y cada 6 s las demás) — manifiesto, lista
+  de cambios del asistente y STL — y, si otro programa la cambió, pone al día el visor, la comprobación para imprimir y
+  la lista, con un aviso «Claude aplicó E2 «…» · tamaño». Lo que hace la propia app no cuenta (se apunta al hacerlo).
+  `scanit mcp` rehace el STL como el proceso automático (deja al día `auto.json`) y rehace su diagnóstico si la
+  reconstrucción cambió. Probado con la copia de pruebas: el aviso y el visor cambian solos.
+- **Fidelidad a la pieza real** (`PartFidelity`): la pieza que se imprime proyectada en cada foto con su pose, contra la
+  máscara de la pieza: solape (IoU), banda que sobra y que falta (media a lo largo del contorno y percentil 95, en mm a
+  la distancia de la pieza), zonas F* de la malla que se salen de la silueta real en muchas fotos, y fotos atípicas
+  marcadas como «¿máscara mala?». En paralelo por foto (~5 s con 58 fotos). Primer intento: la silueta salía llena de
+  agujeros (caras de delante y de detrás se anulaban al rellenar): todos los triángulos en el mismo sentido, con test.
+  Aerosol de las 11:42: IoU 0,965, sobra 0,28 mm y falta 0,44 mm en la foto típica (1 px ≈ 0,38 mm); la foto 15 sale
+  como máscara mala (se comió un cable). En las 11:31, lo que falta se concentra en el hombro (z 145–167 mm): la
+  abolladura que vio el usuario.
+- **Herramientas nuevas** (asistente y MCP): `get_part_photos` (cutout: la pieza recortada a más resolución; outline;
+  compare: contorno real y silueta de la malla), `compare_with_photos`, `view_part` (pieza que se imprime o
+  reconstrucción, cualquier ángulo, modos thickness y fidelity nuevos, marcas de huecos, paredes finas, defectos y
+  zonas F*), `inspect_topology` (aristas de borde y no-manifold, huecos, componentes, agujeros pasantes, volumen,
+  paredes finas T* con mapa de espesor por vértice) y `add_known_dimension` (rechaza un rasgo que mida >15 % distinto:
+  con «ajustar a mis cotas» reescalaría la pieza entera; se deshace con `undo_edit`).
+- **Volver a procesar desde Claude Code**: `request_processing` deja `exports/processing_request.json`; ReconStudio la
+  atiende (excluye las fotos, pone el detalle y la mete en su cola) si está activado «Permitir que repare la pieza», y si
+  no avisa con un botón «Procesar». `processing_status` dice si se aceptó, si sigue y si ya hay reconstrucción nueva.
+  Probado de punta a punta con la copia de pruebas.
+- **Pendiente**: la base de las piezas de revolución sigue con una aleta fina (T1–T5 de 0,13–0,57 mm en el aerosol):
+  reconstruir el pie en vez de dejarlo así.

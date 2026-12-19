@@ -62,6 +62,20 @@ public enum ViewRenderer {
         case features
         /// Desviación de la superficie (`Scene.vertexDeviation`): rojo = bulto, azul = hoyo, gris = bien.
         case deviation
+        /// Espesor de pared (`Scene.vertexThickness`): rojo por debajo del mínimo imprimible, naranja hasta el doble.
+        case thickness
+        /// Fidelidad a las fotos (`Scene.vertexOutside`): magenta donde la malla se sale de la silueta real de la pieza.
+        case fidelity
+    }
+
+    /// Marca con texto en un punto de la escena (huecos, paredes finas, defectos…).
+    public struct Marker: Sendable {
+        public var label: String
+        public var position: SIMD3<Double>
+        public init(label: String, position: SIMD3<Double>) {
+            self.label = label
+            self.position = position
+        }
     }
 
     public struct Scene: @unchecked Sendable {
@@ -75,6 +89,12 @@ public enum ViewRenderer {
         public var features: MeshFeatures?
         /// Desviación de cada vértice (mm, + hacia fuera), para el modo `deviation`.
         public var vertexDeviation: [Double]?
+        /// Espesor de pared en cada vértice (mm; `nil` o ∞ si no se pudo medir) y el mínimo imprimible, para `thickness`.
+        public var vertexThickness: [Double]?
+        public var thicknessLimit: Double = 0.8
+        /// Fracción de las fotos (0–1) en que cada vértice cae fuera de la silueta real de la pieza, para `fidelity`.
+        public var vertexOutside: [Double]?
+        public var markers: [Marker] = []
 
         public init(mesh: TriangleMesh, textured: OBJModel? = nil, frame: PartFrame? = nil, triangleViews: [UInt8]? = nil,
                     featureLabels: [Int32]? = nil, features: MeshFeatures? = nil) {
@@ -151,6 +171,9 @@ public enum ViewRenderer {
         if mode == .features, let features = scene.features {
             cg = label(cg, features: features, view: view, renderer: renderer, size: size) ?? cg
         }
+        if !scene.markers.isEmpty {
+            cg = mark(cg, markers: scene.markers, renderer: renderer, size: size) ?? cg
+        }
         return cg
     }
 
@@ -189,6 +212,21 @@ public enum ViewRenderer {
                 } ?? 0
                 let k = Float(min(1, max(0, (abs(d) - 0.1) / 0.9)))
                 color = d > 0 ? [0.78 + 0.2 * k, 0.78 - 0.6 * k, 0.78 - 0.65 * k, 1] : [0.78 - 0.65 * k, 0.78 - 0.4 * k, 0.78 + 0.2 * k, 1]
+            case .thickness:
+                // La pared más fina de sus vértices.
+                let d = scene.vertexThickness.map { th -> Double in
+                    (3 * t..<3 * t + 3).map { Int(m.indices[$0]) }.filter { $0 < th.count }.map { th[$0] }.min() ?? .infinity
+                } ?? .infinity
+                let limit = scene.thicknessLimit
+                color = d < limit ? [0.88, 0.15, 0.12, 1] : d < 2 * limit ? [0.98, 0.6, 0.12, 1]
+                    : d < 4 * limit ? [0.95, 0.88, 0.45, 1] : [0.75, 0.75, 0.75, 1]
+            case .fidelity:
+                let f = scene.vertexOutside.map { out -> Double in
+                    let i = (3 * t..<3 * t + 3).map { Int(m.indices[$0]) }.filter { $0 < out.count }
+                    return i.isEmpty ? 0 : i.map { out[$0] }.reduce(0, +) / Double(i.count)
+                } ?? 0
+                let k = Float(min(1, max(0, (f - 0.12) / 0.45)))
+                color = [0.76 + 0.2 * k, 0.76 - 0.6 * k, 0.76 + 0.1 * k, 1]
             case .features:
                 let l = scene.featureLabels.map { Int($0[t]) } ?? -1
                 if l < 0 {
@@ -262,6 +300,35 @@ public enum ViewRenderer {
     // MARK: - Rótulos
 
     /// Escribe los IDs de los rasgos visibles sobre la imagen.
+    /// Un punto rojo y su etiqueta en cada marca (se dibujan encima: también las que tapa la pieza).
+    private static func mark(_ image: CGImage, markers: [Marker], renderer: SCNRenderer, size: CGSize) -> CGImage? {
+        let w = image.width, h = image.height
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let sx = CGFloat(w) / size.width, sy = CGFloat(h) / size.height
+        let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 20 * sx, nil)
+        for marker in markers {
+            let p = renderer.projectPoint(SCNVector3(marker.position.x, marker.position.y, marker.position.z))
+            let x = CGFloat(p.x) * sx, y = CGFloat(p.y) * sy
+            guard x > 0, y > 0, x < CGFloat(w), y < CGFloat(h) else { continue }
+            ctx.setFillColor(CGColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1))
+            ctx.fillEllipse(in: CGRect(x: x - 6 * sx, y: y - 6 * sy, width: 12 * sx, height: 12 * sy))
+            let attributed = NSAttributedString(string: marker.label, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(red: 0.6, green: 0, blue: 0, alpha: 1),
+            ])
+            let line = CTLineCreateWithAttributedString(attributed)
+            let tw = CTLineGetTypographicBounds(line, nil, nil, nil)
+            ctx.setFillColor(CGColor(gray: 1, alpha: 0.85))
+            ctx.fill(CGRect(x: x + 8 * sx, y: y - 4 * sy, width: tw + 8, height: 26 * sy))
+            ctx.textPosition = CGPoint(x: x + 12 * sx, y: y + 2 * sy)
+            CTLineDraw(line, ctx)
+        }
+        return ctx.makeImage()
+    }
+
     private static func label(_ image: CGImage, features: MeshFeatures, view: View, renderer: SCNRenderer, size: CGSize) -> CGImage? {
         let w = image.width, h = image.height
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,

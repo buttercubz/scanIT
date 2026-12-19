@@ -180,6 +180,15 @@ extension PrintPart {
                 }
                 report.meshEdits = prep.meshEdits.count
                 report.meshEditsChanged = changed
+                // Hechos sobre otra reconstrucción (se volvió a procesar): las formas exactas se reajustan solas; los
+                // retoques de zona se aplican donde estaban.
+                let current = AssistantEditLog.reconstructionStamp(folder)
+                let stale = prep.meshEdits.filter { $0.reconstruction != nil && $0.reconstruction != current }
+                if !stale.isEmpty {
+                    let zones = stale.filter { $0.refit != true && $0.operation != .fillHoles }.count
+                    report.notes.append("\(stale.count) retoque(s) se hicieron sobre la reconstrucción anterior: las caras y cilindros exactos se reajustaron a la nueva"
+                        + (zones > 0 ? "; \(zones) de zona (aplanar, suavizar, redondear) se aplicaron donde estaban: pide a la IA que revise la pieza." : "."))
+                }
                 rest()
             } else {
                 report.notes.append("Los retoques locales solo se aplican con la pieza apoyada en la cama (sistema del STL).")

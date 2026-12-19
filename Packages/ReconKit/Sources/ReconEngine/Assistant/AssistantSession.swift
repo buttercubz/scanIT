@@ -53,6 +53,12 @@ public actor AssistantSession {
       las secciones de una pieza de revolución respecto a su forma ideal) y deja exactas las que la pieza tiene de verdad
       con perfect_shape (un plano, un cilindro con su diámetro si una cota o una medida estándar lo dicen con seguridad).
       Mira la mejora en mm que devuelve y vuelve a pedir find_defects (los IDs cambian tras cada cambio).
+    - Fiel a la pieza real: las fotos son la referencia. get_part_photos cutout enseña la pieza recortada (aristas,
+      agujeros, detalles reales) y compare_with_photos MIDE en cada foto cuánto sobra o falta la malla frente a la
+      silueta real (mm) y qué zonas F* se salen; mira las peores con get_part_photos compare antes de retocar (una
+      máscara mala no es un defecto). view_part la enseña desde cualquier ángulo (espesor, fidelidad, marcas) e
+      inspect_topology cuenta huecos, piezas sueltas, agujeros pasantes y paredes finas: compáralos con la pieza de las
+      fotos (si la real tiene 2 agujeros pasantes y la malla 1, uno se cerró).
     - Pieza de revolución (lata, botella, casquillo, polea, eje): las zonas lisas y brillantes salen abolladas; con
       revolution auto/on cada sección circular vuelve a su radio. No la uses en piezas que no lo sean.
     - Lo que necesita volver a procesar o decide el usuario (otra fuente de escala, excluir fotos, otro detalle de
@@ -101,7 +107,8 @@ public actor AssistantSession {
     static let improveInstruction = """
     Procesamiento con IA: el usuario eligió que dejes esta pieza lo mejor posible para imprimir, sin intervenir. Mira cómo \
     se imprimiría (inspect_print_mesh), aplica uno a uno los arreglos que justifiquen los datos (clean_remnants, \
-    apply_print_fix, set_crop) y luego los defectos locales (find_defects, render_region, edit_mesh), comprueba cada uno y \
+    apply_print_fix, set_crop), luego los defectos locales (find_defects, render_region, edit_mesh) y la fidelidad a las \
+    fotos (compare_with_photos, get_part_photos), comprueba cada uno y \
     deshaz (undo_edit) lo que empeore. La meta: sin huecos, bultos, hoyos ni deformaciones que no sean de la pieza. No cambies lo que ya está bien. \
     Lo que solo se arregla volviendo a procesar o a fotografiar, propónlo (propose_action) o ponlo en el plan. Termina con \
     report_findings: en el resumen, qué cambiaste, por qué y cómo quedó la pieza.

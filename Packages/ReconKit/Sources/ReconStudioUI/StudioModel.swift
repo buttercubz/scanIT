@@ -75,6 +75,8 @@ public final class StudioModel {
         /// Devolver de la Papelera un escaneo recién movido allí (en la Papelera, a su sitio).
         case restoreFromTrash(trashed: URL, original: URL)
         case cancelProcessing(URL)
+        /// Atender la petición de volver a procesar que dejó Claude Code.
+        case acceptProcessingRequest(URL)
     }
 
     /// Lo que se ve en el centro de la ventana para la sesión elegida.
@@ -278,6 +280,8 @@ public final class StudioModel {
         // El asistente reparó algo (o se deshizo): STL, visor y estado de impresión al día.
         assistant.onModelEdited = { [weak self] folder in
             guard let self else { return }
+            // Lo cambió esta app: que la vigilancia de cambios de fuera no lo anuncie como de Claude Code.
+            self.externalStamps[folder.root] = Self.externalStamps(folder)
             self.refresh(folder.root)
             self.cropRevision += 1
             if let item = self.sessions.first(where: { $0.id == folder.root }) { self.rebuildSTL(item, because: "los cambios del asistente") }
@@ -285,6 +289,108 @@ public final class StudioModel {
         // Carpetas de trabajo que RealityKit dejó de ejecuciones anteriores cerradas a medias.
         Task.detached(priority: .utility) { ReconRunner.sweepStaleWorkFolders() }
         reload()
+        watchExternalChanges()
+    }
+
+    // MARK: - Cambios desde fuera (Claude Code con `scanit mcp`, u otra copia de la app)
+
+    /// Fechas de lo que cambia otro programa al retocar una sesión: el manifiesto (preparación, recorte, cotas), la lista
+    /// de cambios del asistente y el STL.
+    @ObservationIgnored private var externalStamps: [URL: [Date?]] = [:]
+    @ObservationIgnored private var externalWatch: Task<Void, Never>?
+    @ObservationIgnored private var externalTick = 0
+
+    nonisolated private static func externalStamps(_ folder: SessionFolder) -> [Date?] {
+        [folder.manifestURL, AssistantEditLog.url(folder), folder.scaledSTLURL].map {
+            try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        }
+    }
+
+    /// Cada 1,5 s mira la sesión en pantalla (y cada 6 s las demás) y, si otro programa la cambió, pone al día el visor,
+    /// la comprobación para imprimir y la lista de cambios, y avisa de qué cambió. Lo que hace la propia app no cuenta.
+    private func watchExternalChanges() {
+        externalWatch?.cancel()
+        externalWatch = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.5))
+                self?.checkExternalChanges()
+            }
+        }
+    }
+
+    func checkExternalChanges() {
+        externalTick += 1
+        let all = externalTick % 4 == 0
+        for item in sessions where all || item.id == selectedID {
+            if let request = ProcessingRequest.load(item.folder), request.status == .pending { handle(request, for: item) }
+            let now = Self.externalStamps(item.folder)
+            let before = externalStamps[item.id]
+            externalStamps[item.id] = now
+            // Primera vez, sin cambios, o lo está cambiando esta app (proceso, STL, asistente): nada que hacer.
+            guard let before, before != now, !refreshingSTL.contains(item.id), !isQueuedOrProcessing(item.id),
+                  runningSessionID != item.id, !assistant.isRunning(item.folder) else { continue }
+            let editsChanged = before[1] != now[1]
+            refresh(item.id)
+            guard editsChanged else { continue }
+            let log = AssistantEditLog.load(item.folder)
+            if item.id == selectedID {
+                cropRevision += 1
+                assistant.loadEdits(folder: item.folder)
+            }
+            guard let last = log.last else { continue }
+            let what = last.undone ? "deshizo \(last.id) «\(last.title)»" : "aplicó \(last.id) «\(last.title)»"
+            let size = last.after.map(\.sizeMillimeters).flatMap { $0.count == 3 ? String(format: " · %.1f × %.1f × %.1f mm", $0[0], $0[1], $0[2]) : nil } ?? ""
+            if item.id == selectedID {
+                say("Claude \(what)\(size)")
+            } else {
+                say("Claude \(what) en «\(item.manifest.name)»", actionTitle: "Abrir", action: .openSession(item.id))
+            }
+        }
+    }
+
+    /// Claude Code pidió volver a procesar: se hace solo si el usuario permite que el asistente cambie la pieza; si no,
+    /// se le pregunta con un aviso.
+    private func handle(_ request: ProcessingRequest, for item: SessionItem) {
+        guard assistant.editsAllowed else {
+            var request = request
+            request.status = .rejected
+            request.message = "en ReconStudio está apagado «Permitir que repare la pieza»: el usuario decide desde el aviso de la app"
+            try? request.save(item.folder)
+            say("Claude pide volver a procesar «\(item.manifest.name)»" + (request.reason.isEmpty ? "" : ": \(request.reason)"),
+                actionTitle: "Procesar", action: .acceptProcessingRequest(item.id))
+            return
+        }
+        acceptProcessingRequest(item.id, byUser: false)
+    }
+
+    func acceptProcessingRequest(_ id: URL, byUser: Bool) {
+        guard let item = sessions.first(where: { $0.id == id }), var request = ProcessingRequest.load(item.folder) else { return }
+        guard !isQueuedOrProcessing(id), runningSessionID != id else {
+            request.status = .rejected
+            request.message = "ya se estaba procesando: espera a que termine y vuelve a pedirlo si hace falta"
+            try? request.save(item.folder)
+            return
+        }
+        if !request.excludePhotos.isEmpty {
+            let wanted = Set(request.excludePhotos)
+            try? item.folder.updateManifest { m in
+                for i in m.shots.indices where wanted.contains(m.shots[i].index) {
+                    m.shots[i].excluded = true
+                    m.shots[i].exclusionReason = Curation.manualExclusionReason
+                }
+            }
+            refresh(id)
+            assistant.invalidate(folder: item.folder)
+        }
+        if let detail = request.detail.flatMap(ReconSettings.Detail.init(rawValue:)) { detailOverride[id] = detail }
+        request.status = .accepted
+        request.message = byUser ? "el usuario la aceptó; en cola en ReconStudio" : "en cola en ReconStudio"
+        try? request.save(item.folder)
+        let what = "volver a procesar «\(item.manifest.name)»" + (request.detail.map { " (detalle \($0))" } ?? "")
+            + (request.excludePhotos.isEmpty ? "" : " sin \(request.excludePhotos.count) foto(s)")
+        log.append(LogLine(kind: .info, text: "Claude → \(what)" + (request.reason.isEmpty ? "" : ": \(request.reason)")))
+        process(id)
+        say("Claude pidió \(what)", actionTitle: id == selectedID ? nil : "Abrir", action: id == selectedID ? nil : .openSession(id))
     }
 
     // MARK: - Biblioteca
@@ -467,6 +573,7 @@ public final class StudioModel {
         case .reveal(let url): reveal(url)
         case .restoreFromTrash(let trashed, let original): restoreFromTrash(trashed, to: original)
         case .cancelProcessing(let id): cancelProcessing(id)
+        case .acceptProcessingRequest(let id): acceptProcessingRequest(id, byUser: true)
         }
         banner = nil
     }

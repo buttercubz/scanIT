@@ -71,6 +71,26 @@ struct SurfaceDefectsTests {
         #expect(tube.maxOut > 0.2 && tube.maxIn < -0.2)
     }
 
+    @Test func exactShapesFollowANewReconstruction() {
+        // Volver a procesar deja la pieza 0,6 mm más arriba y 0,5 mm a un lado: la cara y el cilindro exactos se reajustan
+        // a la malla nueva en vez de imponer la posición antigua.
+        let moved = Self.sheet { x, y in 0.6 + Self.gaussian(x, y, 0, 0, 3, -0.8) }
+        var face = MeshEdit(operation: .flatten, center: [0, 0, 10], size: 40, plane: [0, 0, 1, 10])
+        face.refit = true
+        let flat = face.apply(to: moved).mesh
+        #expect(flat.positions.filter { abs($0.x) < 2 && abs($0.y) < 2 }.allSatisfy { abs($0.z - 10.6) < 0.02 }, "en el plano nuevo")
+        let shifted = RevolutionFitTests.tube { a, z in 20 + 0.3 * sin(5 * a) }
+            .positions.map { SIMD3<Float>($0.x + 0.5, $0.y, $0.z) }
+        var tube = RevolutionFitTests.tube { _, _ in 20 }
+        tube.positions = shifted
+        var cyl = MeshEdit(operation: .cylinder, center: [0, 0, 30], size: 60, axis: [0, 0, 0, 0, 0, 1], radius: 19.8)
+        cyl.refit = true
+        cyl.fixedRadius = true
+        let fixed = cyl.apply(to: tube).mesh
+        let radii = fixed.positions.filter { $0.z > 5 && $0.z < 55 }.map { Double(simd_length(SIMD2($0.x - 0.5, $0.y))) }
+        #expect(radii.allSatisfy { abs($0 - 19.8) < 0.05 }, "radio de la cota alrededor del eje nuevo")
+    }
+
     @Test func roundRefillsADentOfARoundPart() {
         // Tubo de Ø40 con una abolladura de 4 mm (un cuarto de la vuelta).
         let tube = RevolutionFitTests.tube { a, z in 20 - (a < .pi / 2 && z > 20 && z < 40 ? 4 * sin(2 * a) * sin((z - 20) / 20 * .pi) : 0) }

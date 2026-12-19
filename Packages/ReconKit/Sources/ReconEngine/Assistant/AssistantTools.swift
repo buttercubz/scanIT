@@ -128,7 +128,7 @@ public final class AssistantToolbox: @unchecked Sendable {
 
     public static var specs: [ToolSpec] {
         let views = JSONValue.array(ViewRenderer.View.allCases.map { .string($0.rawValue) })
-        let modes = JSONValue.array(ViewRenderer.Mode.allCases.filter { $0 != .deviation }.map { .string($0.rawValue) })
+        let modes = JSONValue.array([ViewRenderer.Mode.texture, .shaded, .coverage, .features].map { .string($0.rawValue) })
         return [
             ToolSpec(name: "get_diagnostics",
                      description: "Devuelve el informe de diagnóstico completo en JSON (mm, sistema de impresión con Z arriba): captura, reconstrucción, escala, malla (huecos H*, componentes K*), rasgos (planos P*, cilindros C*), cobertura (zonas Z*), cotas conocidas (D*) y problemas detectados por reglas (I*).",
@@ -189,7 +189,7 @@ public final class AssistantToolbox: @unchecked Sendable {
                             ]],
                         ],
                      ]),
-        ] + editSpecs
+        ] + editSpecs + fidelitySpecs
     }
 
     // MARK: - Ejecución
@@ -205,6 +205,7 @@ public final class AssistantToolbox: @unchecked Sendable {
 
     func run(_ name: String, _ args: JSONValue) async throws -> [ContentPart] {
         if let parts = try await runEdit(name, args) { return parts }
+        if let parts = try await runFidelity(name, args) { return parts }
         let report = context.report
         switch name {
         case "get_diagnostics":

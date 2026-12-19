@@ -19,6 +19,8 @@ public struct AssistantEdit: Codable, Sendable, Equatable, Identifiable {
     public var before: PrintSnapshot?
     public var after: PrintSnapshot?
     public var undone: Bool
+    /// Cotas antes de añadir una (`add_known_dimension`).
+    public var previousDimensions: [KnownDimension]? = nil
 }
 
 /// Lo que se imprimiría (la malla preparada, en mm) resumido para comparar antes y después.
@@ -73,6 +75,7 @@ public enum AssistantEditLog {
             let edit = edits[k]
             if let prep = edit.previousPrep { try folder.updateManifest { $0.printPrep = prep } }
             if let enabled = edit.previousCropEnabled { try PartGeometry.setCropEnabled(enabled, folder: folder) }
+            if let dims = edit.previousDimensions { try folder.updateManifest { $0.knownDimensions = dims } }
             if edit.touchedSilhouette {
                 if let previous = edit.previousSilhouette {
                     try ScanJSON.encoder().encode(previous).write(to: SilhouetteCarve.url(folder), options: .atomic)
@@ -84,6 +87,13 @@ public enum AssistantEditLog {
         }
         try save(edits, folder: folder)
         return edits[i]
+    }
+
+    /// Identifica la reconstrucción actual (fecha del OBJ): los retoques guardan sobre cuál se hicieron.
+    public static func reconstructionStamp(_ folder: SessionFolder) -> String? {
+        guard let url = ReconOutputs.objURL(for: folder),
+              let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return nil }
+        return String(Int(date.timeIntervalSince1970))
     }
 
     /// La pieza tal como se imprimiría ahora, resumida.
@@ -324,8 +334,9 @@ extension AssistantToolbox {
             }
             let c = args["center"]?.array?.compactMap(\.double) ?? []
             guard op == .fillHoles || c.count == 3 else { throw ToolError.badArguments("center [x, y, z] en mm") }
-            let retouch = MeshEdit(operation: op, center: c.count == 3 ? c : [0, 0, 0], size: size,
+            var retouch = MeshEdit(operation: op, center: c.count == 3 ? c : [0, 0, 0], size: size,
                                    strength: min(1, max(0.05, args["strength"]?.double ?? 1)))
+            retouch.reconstruction = AssistantEditLog.reconstructionStamp(folder)
             if op != .fillHoles { localZone = (c, size, try Self.localDeviation(folder: folder, center: c, radius: size)) }
             let old = manifest.printPrep ?? PrintPrep()
             var prep = old
@@ -345,11 +356,12 @@ extension AssistantToolbox {
                 }
                 return far
             }
-            let retouch: MeshEdit
+            var retouch: MeshEdit
             if let k = features.planes.firstIndex(where: { $0.id == fid }) {
                 let p = features.planes[k], n = p.normal.simd, c = p.centroid.simd
                 retouch = MeshEdit(operation: .flatten, center: [c.x, c.y, c.z], size: extent(k, from: c) + 0.5,
                                    plane: [n.x, n.y, n.z, p.offset])
+                retouch.refit = true
             } else if let k = features.cylinders.firstIndex(where: { $0.id == fid }) {
                 let cyl = features.cylinders[k], c = cyl.center.simd, a = simd_normalize(cyl.axis.simd)
                 let wanted = args["diameter"]?.double ?? 0
@@ -358,9 +370,12 @@ extension AssistantToolbox {
                 }
                 retouch = MeshEdit(operation: .cylinder, center: [c.x, c.y, c.z], size: extent(features.planes.count + k, from: c) + 0.5,
                                    axis: [c.x, c.y, c.z, a.x, a.y, a.z], radius: wanted > 0 ? wanted / 2 : cyl.radius)
+                retouch.refit = true
+                retouch.fixedRadius = wanted > 0
             } else {
                 throw ToolError.badArguments("no hay ninguna forma \(fid) ahora (pide find_defects otra vez: los IDs cambian tras cada retoque)")
             }
+            retouch.reconstruction = AssistantEditLog.reconstructionStamp(folder)
             shapeBefore = retouch.conformance(in: mesh)
             shapeEdit = retouch
             let old = manifest.printPrep ?? PrintPrep()

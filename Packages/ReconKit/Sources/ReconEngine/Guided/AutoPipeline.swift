@@ -116,6 +116,11 @@ public enum AutoPipeline {
     /// Rehace el STL con la escala vigente (no reconstruye: es lo que tarda un segundo) y lo anota en `auto.json`.
     @discardableResult
     public static func refreshSTL(folder: SessionFolder) throws -> AutoReport {
+        try refreshSTLReturningMesh(folder: folder).report
+    }
+
+    /// Igual, devolviendo también la malla exportada (para comprobarla sin volver a prepararla).
+    public static func refreshSTLReturningMesh(folder: SessionFolder) throws -> (report: AutoReport, mesh: TriangleMesh) {
         let export = try STLExport.export(folder: folder)
         let manifest = try folder.readManifest()
         guard var report = loadReport(folder) else { throw ReconError.missingModel }
@@ -125,7 +130,7 @@ public enum AutoPipeline {
                            triangles: export.summary.triangleCount, cropped: export.crop != nil,
                            orientation: export.alignedToSheet ? "hoja" : export.alignedToTable ? "mesa" : "modelo")
         try ScanJSON.encoder().encode(report).write(to: reportURL(folder), options: .atomic)
-        return report
+        return (report, export.mesh)
     }
 
     public static func loadReport(_ folder: SessionFolder) -> AutoReport? {

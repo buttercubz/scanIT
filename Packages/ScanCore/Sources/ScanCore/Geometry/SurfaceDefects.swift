@@ -152,6 +152,13 @@ public struct MeshEdit: Codable, Sendable, Hashable {
     /// `cylinder`: punto y dirección del eje (6 valores) y radio (mm).
     public var axis: [Double]?
     public var radius: Double?
+    /// Forma exacta que se reajusta a la malla al aplicarse (cara plana o cilindro): si la reconstrucción cambia (volver
+    /// a procesar la deja medio milímetro distinta), el plano o el cilindro se vuelven a medir en la malla nueva en vez
+    /// de imponer la posición antigua. `fixedRadius`: el radio es una cota (no se reajusta).
+    public var refit: Bool?
+    public var fixedRadius: Bool?
+    /// Reconstrucción sobre la que se hizo (para avisar si ya es otra).
+    public var reconstruction: String?
 
     /// Distancia máxima al plano exacto de una cara para contar como parte de ella (mm).
     public static let facePlaneTolerance = 1.5
@@ -216,11 +223,12 @@ public struct MeshEdit: Codable, Sendable, Hashable {
                 }
                 target = current.positions
             } else {
-                let exact = plane.flatMap { q -> (point: SIMD3<Double>, normal: SIMD3<Double>)? in
+                var exact = plane.flatMap { q -> (point: SIMD3<Double>, normal: SIMD3<Double>)? in
                     guard q.count == 4 else { return nil }
                     let n = simd_normalize(SIMD3(q[0], q[1], q[2]))
                     return (n * q[3], n)
                 }
+                if refit == true, let e = exact { exact = Self.refitPlane(topo, near: c, size: size, guess: e) ?? e }
                 guard let plane = exact ?? topo.surroundingPlane(center: c, inner: size, outer: size * 1.8 + 1) else { return (mesh, 0) }
                 // Solo lo que está EN esa cara: mira hacia el mismo lado y está cerca de su plano. Otra cara paralela (la
                 // tapa de un resalte 14 mm más arriba) no se toca: aplanarla contra esta deformaba la pieza.
@@ -276,12 +284,47 @@ extension MeshEdit {
         return ((d.map { $0 * $0 }.reduce(0, +) / Double(d.count)).squareRoot(), d.map(abs).max() ?? 0, d.count)
     }
 
+    /// El plano de la cara en esta malla, partiendo del guardado: los vértices cercanos que miran hacia el mismo lado
+    /// (a menos de 3 mm, por si la reconstrucción se movió), y la mediana de su distancia como nuevo desplazamiento.
+    static func refitPlane(_ topo: Topology, near c: SIMD3<Double>, size: Double,
+                           guess: (point: SIMD3<Double>, normal: SIMD3<Double>)) -> (point: SIMD3<Double>, normal: SIMD3<Double>)? {
+        var d: [Double] = []
+        for i in 0..<topo.count where simd_distance(topo.positions[i], c) <= size && simd_dot(topo.normal(at: i), guess.normal) > 0.8 {
+            let e = simd_dot(topo.positions[i] - guess.point, guess.normal)
+            if abs(e) < 3 { d.append(e) }
+        }
+        guard d.count >= 12 else { return nil }
+        d.sort()
+        return (guess.point + d[d.count / 2] * guess.normal, guess.normal)
+    }
+
     /// `cylinder`: los vértices de la zona cuya normal es radial (no las tapas ni las caras vecinas) van al radio exacto.
     func exactCylinder(_ mesh: TriangleMesh) -> (mesh: TriangleMesh, changed: Int) {
-        guard let a = axis, a.count == 6, let radius, radius > 0, center.count == 3, size > 0 else { return (mesh, 0) }
-        let point = SIMD3(a[0], a[1], a[2]), dir = simd_normalize(SIMD3(a[3], a[4], a[5]))
+        guard let a = axis, a.count == 6, var radius, radius > 0, center.count == 3, size > 0 else { return (mesh, 0) }
+        var point = SIMD3(a[0], a[1], a[2])
+        let dir = simd_normalize(SIMD3(a[3], a[4], a[5]))
         let c = SIMD3(center[0], center[1], center[2])
         let topo = Topology(mesh)
+        // Reajuste a esta malla: centro del eje (círculo por mínimos cuadrados en el plano perpendicular) y, si el radio no
+        // es una cota, también el radio (mediana).
+        if refit == true {
+            let helper: SIMD3<Double> = abs(dir.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
+            let u = simd_normalize(simd_cross(helper, dir)), v = simd_cross(dir, u)
+            var pts: [SIMD2<Double>] = []
+            for i in 0..<topo.count where simd_distance(topo.positions[i], c) <= size {
+                let q = topo.positions[i] - point
+                let r = simd_length(q - simd_dot(q, dir) * dir)
+                guard abs(simd_dot(topo.normal(at: i), dir)) < 0.75, abs(r - radius) < max(2, radius * 0.3) else { continue }
+                pts.append(SIMD2(simd_dot(q, u), simd_dot(q, v)))
+            }
+            if pts.count >= 12, let center2 = RevolutionFit.circleCenter(pts) {
+                point += center2.x * u + center2.y * v
+                if fixedRadius != true {
+                    let rs = pts.map { simd_length($0 - center2) }.sorted()
+                    radius = rs[rs.count / 2]
+                }
+            }
+        }
         var out = mesh
         var changed = 0
         for (k, rep) in topo.original.enumerated() {

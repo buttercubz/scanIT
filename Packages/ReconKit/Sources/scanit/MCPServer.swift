@@ -14,9 +14,10 @@ actor MCPServer {
 
     /// Las del asistente que no tienen sentido sin la app (propuestas con botón, informe para su panel).
     static let excluded: Set<String> = ["propose_dimension_match", "propose_action", "report_findings"]
-    static let edits: Set<String> = ["apply_print_fix", "clean_remnants", "set_crop", "undo_edit", "edit_mesh", "perfect_shape"]
-    /// Cambian la malla recortada de la que sale el diagnóstico: se vuelve a calcular.
-    static let reshaping: Set<String> = ["clean_remnants", "set_crop", "undo_edit"]
+    static let edits: Set<String> = ["apply_print_fix", "clean_remnants", "set_crop", "undo_edit", "edit_mesh", "perfect_shape",
+                                     "add_known_dimension"]
+    /// Cambian la malla recortada (o las cotas) de la que sale el diagnóstico: se vuelve a calcular.
+    static let reshaping: Set<String> = ["clean_remnants", "set_crop", "undo_edit", "add_known_dimension"]
 
     static let instructions = """
     Herramientas de scanIT (escáner de piezas para imprimir en 3D: iPhone → RealityKit en el Mac). Empieza con \
@@ -30,9 +31,15 @@ actor MCPServer {
     posición y tamaño, y un mapa de color), render_region para ver cada uno de cerca, y edit_mesh (flatten en caras \
     planas, smooth en curvas, round para abolladuras grandes de piezas redondas, fill_holes para huecos grandes), \
     comprobando cada retoque. Piezas de revolución (latas, botellas, casquillos): revolution auto/on quita \
-    las abolladuras de las zonas lisas. No inventes medidas. Los cambios solo tocan la preparación para imprimir (la \
-    reconstrucción no) y se pueden deshacer; el STL se rehace solo. Lo que necesita volver a procesar o fotografiar, \
-    díselo al usuario.
+    las abolladuras de las zonas lisas. Para que sea FIEL a la pieza real: get_part_photos (la pieza recortada de cada \
+    foto) para entender su forma de verdad, compare_with_photos (mide en mm dónde la malla sobra o falta frente a la \
+    silueta real en cada foto) y get_part_photos compare en las peores; view_part la muestra desde cualquier ángulo \
+    (espesor, fidelidad, marcas de huecos, paredes finas y defectos) e inspect_topology da huecos, piezas sueltas, \
+    agujeros pasantes y paredes finas. Si el usuario te da una medida, add_known_dimension. No inventes medidas. Los \
+    cambios solo tocan la preparación para imprimir (la reconstrucción no) y se pueden deshacer; el STL se rehace solo y \
+    ReconStudio, si está abierto, lo muestra en unos segundos. Si hace falta volver a reconstruir (otro detalle, quitar \
+    fotos malas), request_processing lo pide a ReconStudio y processing_status dice cuándo termina; tras eso, vuelve a \
+    diagnosticar (la malla es otra). Lo que necesita fotografiarse otra vez, díselo al usuario.
     """
 
     init(root: URL) { self.root = root }
@@ -80,6 +87,18 @@ actor MCPServer {
             "name": "list_sessions",
             "description": "Escaneos de la biblioteca de ReconStudio, del más reciente al más antiguo: id, nombre, fecha, fotos, si tiene reconstrucción y STL (con su tamaño) y cómo se prepara para imprimir.",
             "inputSchema": ["type": "object", "properties": .object([:])],
+        ], [
+            "name": "request_processing",
+            "description": "Pide a ReconStudio que vuelva a reconstruir la pieza (tarda minutos; la app tiene que estar abierta y con «Permitir que repare la pieza» activado). detail: keep (el de siempre), reduced, medium, full o raw (más detalle = más tiempo y más fiel a aristas finas). exclude_photos: índices de fotos que no deben contar (borrosas, con reflejos, con la pieza movida); [] para ninguna. Los retoques de forma exacta se reajustan solos a la reconstrucción nueva; los de zona conviene revisarlos.",
+            "inputSchema": ["type": "object", "required": ["session", "detail", "exclude_photos", "reason"],
+                            "properties": ["session": ["type": "string"],
+                                           "detail": ["type": "string", "enum": ["keep", "reduced", "medium", "full", "raw"]],
+                                           "exclude_photos": ["type": "array", "items": ["type": "integer"]],
+                                           "reason": ["type": "string"]]],
+        ], [
+            "name": "processing_status",
+            "description": "Estado de la última petición de volver a procesar y del proceso de la pieza: si ReconStudio la aceptó, si sigue procesando y si ya hay una reconstrucción nueva (entonces vuelve a diagnosticar).",
+            "inputSchema": ["type": "object", "required": ["session"], "properties": ["session": ["type": "string"]]],
         ]]
         for spec in AssistantToolbox.specs where !Self.excluded.contains(spec.name) {
             var schema = spec.inputSchema.object ?? [:]
@@ -96,6 +115,8 @@ actor MCPServer {
     func call(_ name: String, _ args: JSONValue) async -> (content: [JSONValue], isError: Bool) {
         do {
             if name == "list_sessions" { return ([Self.text(try listSessions())], false) }
+            if name == "request_processing" { return ([Self.text(try requestProcessing(args))], false) }
+            if name == "processing_status" { return ([Self.text(try processingStatus(args))], false) }
             guard !Self.excluded.contains(name), AssistantToolbox.specs.contains(where: { $0.name == name }) else {
                 return ([Self.text("Herramienta desconocida: \(name)")], true)
             }
@@ -168,28 +189,112 @@ actor MCPServer {
     }
 
     func toolbox(for root: URL) throws -> AssistantToolbox {
-        if let t = open[root] { return t }
         let folder = SessionFolder(root: root)
+        // Si se volvió a procesar en ReconStudio (otra malla), el diagnóstico guardado ya no vale: se rehace.
+        let stamp = AssistantEditLog.reconstructionStamp(folder)
+        if let t = open[root], openStamps[root] == stamp { return t }
         guard ReconOutputs.objURL(for: folder) != nil else {
             throw CLIError.invalid("ese escaneo no está reconstruido: procésalo en ReconStudio primero")
         }
         let context = try Diagnostics.run(folder: folder, renderImages: false)
         let t = AssistantToolbox(context: context, photosAllowed: true, editsAllowed: true)
         open[root] = t
+        openStamps[root] = stamp
         return t
+    }
+    var openStamps: [URL: String?] = [:]
+
+    // MARK: - Volver a procesar (lo hace ReconStudio)
+
+    func requestProcessing(_ args: JSONValue) throws -> String {
+        let root = try resolve(args["session"]?.string ?? "latest")
+        let folder = SessionFolder(root: root)
+        let detail = args["detail"]?.string.flatMap { $0 == "keep" ? nil : $0 }
+        if let detail, ReconSettings.Detail(rawValue: detail) == nil { throw CLIError.invalid("detail: keep | reduced | medium | full | raw") }
+        let manifest = try folder.readManifest()
+        let wanted = (args["exclude_photos"]?.array ?? []).compactMap(\.int)
+        let unknown = wanted.filter { manifest.shot(index: $0) == nil }
+        guard unknown.isEmpty else { throw CLIError.invalid("no existen las fotos \(unknown)") }
+        guard manifest.activeShots.count - wanted.count >= 20 else {
+            throw CLIError.invalid("quedarían menos de 20 fotos: no se puede reconstruir así")
+        }
+        let request = ProcessingRequest(detail: detail, excludePhotos: wanted, reason: args["reason"]?.string ?? "",
+                                        reconstructionBefore: AssistantEditLog.reconstructionStamp(folder))
+        try request.save(folder)
+        return "Pedido a ReconStudio: volver a procesar «\(manifest.name)»" + (detail.map { " con detalle \($0)" } ?? "")
+            + (wanted.isEmpty ? "" : " sin las fotos \(wanted.map(String.init).joined(separator: ", "))") + ". "
+            + (Self.reconStudioRunning ? "ReconStudio está abierto: lo verá en unos segundos. Mira processing_status en unos minutos."
+                : "ReconStudio NO está abierto: pídele al usuario que lo abra (la petición queda guardada y la atenderá al abrirse).")
+    }
+
+    func processingStatus(_ args: JSONValue) throws -> String {
+        let root = try resolve(args["session"]?.string ?? "latest")
+        let folder = SessionFolder(root: root)
+        var lines: [String] = []
+        let report = AutoPipeline.loadReport(folder)
+        if let request = ProcessingRequest.load(folder) {
+            let date = Self.time.string(from: request.date)
+            let newer = AssistantEditLog.reconstructionStamp(folder) != request.reconstructionBefore
+            switch request.status {
+            case .pending:
+                lines.append("Petición de \(date) sin atender: " + (Self.reconStudioRunning ? "ReconStudio la verá en unos segundos." : "ReconStudio no está abierto."))
+            case .rejected:
+                lines.append("ReconStudio rechazó la petición de \(date): \(request.message ?? "")")
+            case .accepted:
+                if let finished = report?.finishedAt, finished > request.date {
+                    lines.append(report?.succeeded == true
+                        ? "Terminado: la petición de \(date) se procesó" + (newer ? " y hay una reconstrucción NUEVA: vuelve a diagnosticar (get_diagnostics, find_defects, compare_with_photos)." : ".")
+                        : "La petición de \(date) se procesó pero falló: \(report?.error ?? "mira ReconStudio").")
+                } else {
+                    lines.append("En cola o procesando la petición de \(date) (\(request.message ?? "")). Vuelve a mirar en unos minutos.")
+                }
+            }
+        } else {
+            lines.append("No hay peticiones de volver a procesar.")
+        }
+        if let report {
+            lines.append("Último proceso: " + (report.finishedAt.map { Self.dayTime.string(from: $0) } ?? "sin terminar")
+                         + (report.succeeded ? ", correcto" : ", con error")
+                         + (report.stl.map { String(format: ", STL %.1f × %.1f × %.1f mm", $0.sizeMillimeters[0], $0.sizeMillimeters[1], $0.sizeMillimeters[2]) } ?? ""))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    static let time: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+    static let dayTime: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "es_ES")
+        f.dateFormat = "d MMM HH:mm"
+        return f
+    }()
+
+    static var reconStudioRunning: Bool {
+        let out = Pipe(), task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        task.arguments = ["-f", "ReconStudio.*\\.app/Contents/MacOS/"]
+        task.standardOutput = out
+        task.standardError = FileHandle.nullDevice
+        guard (try? task.run()) != nil else { return false }
+        task.waitUntilExit()
+        return task.terminationStatus == 0
     }
 
     /// El STL al día con el cambio, y la comprobación para imprimir (como al final del proceso automático).
     func exportSTL(_ root: URL) -> String {
         let folder = SessionFolder(root: root)
         do {
-            let r = try STLExport.export(folder: folder)
-            let (_, check) = MeshRepair.printCheck(r.mesh)
+            // Como al final del proceso automático (también deja al día el informe que lee ReconStudio).
+            let (report, mesh) = try AutoPipeline.refreshSTLReturningMesh(folder: folder)
+            let (_, check) = MeshRepair.printCheck(mesh)
             try? ScanJSON.encoder().encode(check).write(to: folder.exportsDirectory.appending(path: "print_check.json"), options: .atomic)
-            let s = r.summary.size
-            return String(format: "STL actualizado: %.2f × %.2f × %.2f mm · ", s.x, s.y, s.z)
+            let s = report.stl?.sizeMillimeters ?? []
+            return (s.count == 3 ? String(format: "STL actualizado: %.2f × %.2f × %.2f mm · ", s[0], s[1], s[2]) : "STL actualizado · ")
                 + (check.isPrintReady ? "lista para imprimir" : "NO lista para imprimir: " + (check.issues.first?.message ?? ""))
-                + ". ReconStudio lo muestra al volver a abrir el escaneo."
+                + ". ReconStudio, si está abierto, lo muestra en unos segundos."
         } catch {
             return "No se pudo rehacer el STL: \(error.localizedDescription)"
         }

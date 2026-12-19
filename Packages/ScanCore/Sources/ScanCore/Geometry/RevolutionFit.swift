@@ -238,7 +238,7 @@ public enum RevolutionFit {
     }
 
     /// Círculo por mínimos cuadrados (Kåsa): centro de los puntos de una sección.
-    static func circleCenter(_ pts: [SIMD2<Double>]) -> SIMD2<Double>? {
+    public static func circleCenter(_ pts: [SIMD2<Double>]) -> SIMD2<Double>? {
         var sxx = 0.0, sxy = 0.0, syy = 0.0, sx = 0.0, sy = 0.0, sxz = 0.0, syz = 0.0, sz = 0.0
         let n = Double(pts.count)
         for q in pts {
