@@ -35,7 +35,7 @@ public enum CameraAxisConvention: String, Codable, Sendable, CaseIterable {
     /// Rayo en coordenadas de cámara hacia el centro del píxel (u, v), con componente frontal de módulo 1:
     /// así el parámetro de intersección es directamente la profundidad z.
     @inline(__always)
-    func ray(u: Float, v: Float, fx: Float, fy: Float, cx: Float, cy: Float) -> SIMD3<Float> {
+    public func ray(u: Float, v: Float, fx: Float, fy: Float, cx: Float, cy: Float) -> SIMD3<Float> {
         let x = (u + 0.5 - cx) / fx
         let y = (v + 0.5 - cy) / fy
         switch self {

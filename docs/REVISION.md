@@ -899,3 +899,14 @@ Cambios:
   0,10 g y 0,8 s entre fotos. Toque suave al entrar en una vista sin foto (momento de pararse) y vibración en cuanto la
   foto está hecha, antes de guardarla. `-forceFreeCapture YES` fuerza el modo libre en el simulador (sin TrueDepth):
   dispara al ritmo de su órbita. Sin medir aún en el iPhone.
+
+## Visor del Mac: teclas y puntos de profundidad (petición del usuario)
+
+- **Cualquier tecla cerraba ReconStudio** viendo el modelo: una tecla que el visor no usa subía de `OrbitARView` a
+  RealityKit, que la pasaba al contenedor, y el contenedor se la devolvía al visor; bucle sin fin hasta agotar la pila
+  (dos informes de cierre del usuario). Ahora siguen por la cadena normal de AppKit; probado en la app de pruebas con
+  el visor activo y en reposo (letras, espacio, retorno y flechas).
+- **Capa «Puntos de profundidad»** (`DepthPoints`, `scanit depthpoints`): cada píxel de profundidad (1 de cada 6 por eje)
+  de las fotos TrueDepth/LiDAR, puesto sobre el modelo con la pose de la foto y a la escala de la propia profundidad,
+  coloreado por distancia a la malla (verde ≤ 1 mm, amarillo 1–3, naranja 3–8, gris lo que no es la pieza). En el
+  escaneo TrueDepth real: 11 089 puntos de 8 fotos, 67 % a ≤ 3 mm, mediana 1,08 mm sobre la pieza.

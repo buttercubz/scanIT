@@ -508,6 +508,8 @@ public struct SessionManifest: Codable, Sendable, Equatable {
 
     /// Hay profundidad métrica (LiDAR o TrueDepth) en alguna toma.
     public var hasDepth: Bool { shots.contains { hasMetricDepth($0) } }
+    /// Alguna foto activa trae un mapa de profundidad, de la fuente que sea (para mostrarlo).
+    public var hasAnyDepthFile: Bool { shots.contains { !$0.excluded && $0.depthFile != nil } }
     /// Profundidad estéreo de la cámara doble (solo para comprobar la escala).
     public var hasStereoDepth: Bool { shots.contains { depthSource(of: $0) == .stereo } }
     /// Fuentes de profundidad de las tomas (para decirlo en la interfaz).

@@ -41,6 +41,11 @@ struct ModelStage: View {
     @AppStorage("layerBed") private var showBed = true
     @AppStorage("layerBox") private var showBox = false
     @AppStorage("layerThin") private var showThin = false
+    @AppStorage("layerDepth") private var showDepth = false
+    /// Puntos de la profundidad de las fotos (TrueDepth, LiDAR) sobre el modelo; se calculan al encender la capa.
+    @ViewState private var depthCloud: DepthPointCloud?
+    @ViewState private var depthCloudKey: LayersKey?
+    @ViewState private var depthBusy = false
     /// Rejilla de la cama y caja de la pieza, en el mismo sistema que el STL.
     @ViewState private var guides: BedGuides?
     @ViewState private var preset: OrbitARView.Preset?
@@ -85,6 +90,8 @@ struct ModelStage: View {
         var layers: LayersKey
         var cameras, arkit, crop, dome, bed, box, thin: Bool
         var thinCount: Int
+        var depth: Bool
+        var depthLoaded: Bool
         var loaded: Bool
         var guides: Bool
         /// La capa necesita también la malla: sin esto, si las capas llegaban antes que la malla, no se dibujaban.
@@ -169,9 +176,11 @@ struct ModelStage: View {
         }
         .task(id: OverlayKey(layers: layersKey, cameras: showCameras, arkit: showARKit, crop: showCrop, dome: showDome, bed: showBed,
                              box: showBox, thin: showThin, thinCount: model.printStatus[item.id]?.thinPointsInModel.count ?? -1,
+                             depth: showDepth, depthLoaded: depthCloud != nil && depthCloudKey == layersKey,
                              loaded: layers != nil, guides: guides != nil, mesh: loaded != nil)) {
             buildOverlay()
         }
+        .task(id: showDepth ? layersKey : nil) { await loadDepthCloud() }
         .task(id: surface == .coverage ? meshKey : nil) { await loadCoverage() }
         .task(id: surface == .coverage && isolated ? layersKey : nil) { await loadIsolatedCoverage() }
         .task(id: surface == .shaded ? meshKey : nil) { await loadShaded() }
@@ -206,6 +215,9 @@ struct ModelStage: View {
                                 help: "El volumen de la pieza que midió el iPhone: lo de fuera se recorta")
                     layerToggle("Cúpula", "circle.hexagongrid", $showDome, enabled: layers.map { !$0.dome.isEmpty } == true,
                                 help: "Los puntos de la captura guiada: verdes hechos, rojos pendientes")
+                    layerToggle("Puntos de profundidad", "circle.dotted", $showDepth, enabled: item.hasModel && item.manifest.hasAnyDepthFile,
+                                help: depthHelp)
+                    if showDepth { depthLegend }
                     layerToggle("Cama (10 mm)", "squareshape.split.3x3", $showBed, enabled: guides != nil,
                                 help: "La rejilla de la impresora bajo la pieza, cada 10 mm: así se apoyará en el STL")
                     layerToggle("Paredes finas", "exclamationmark.triangle", $showThin, enabled: item.hasModel,
@@ -224,6 +236,54 @@ struct ModelStage: View {
                     .help("Volver a encuadrar la pieza")
             }
         }
+    }
+
+    private var depthHelp: String {
+        guard item.manifest.hasAnyDepthFile else { return "Este escaneo no tiene fotos con profundidad (LiDAR o TrueDepth)" }
+        return "Lo que midió el sensor de profundidad de cada foto (TrueDepth, LiDAR), puesto sobre el modelo con la posición "
+            + "de la foto y a la escala de la propia profundidad. Verde: sobre la superficie (≤ 1 mm); amarillo 1–3 mm; "
+            + "naranja 3–8 mm; gris: lo que no es la pieza (mesa, hoja) o ruido"
+    }
+
+    /// Leyenda con el reparto de los puntos por distancia a la malla.
+    @ViewBuilder private var depthLegend: some View {
+        if depthBusy {
+            HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Calculando puntos…") }.font(.caption2)
+        } else if let c = depthCloud, depthCloudKey == layersKey {
+            let n = Double(max(1, c.points.count))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(c.points.count.formatted()) puntos · \(c.shots) fotos · \(c.sources.map(\.displayName).joined(separator: ", "))")
+                HStack(spacing: 8) {
+                    ForEach(DepthPointCloud.Band.allCases, id: \.self) { band in
+                        HStack(spacing: 3) {
+                            Circle().fill(Color(nsColor: LayerEntities.depthColor(band))).frame(width: 7, height: 7)
+                            Text(String(format: "%.0f %%", Double(c.count(band)) / n * 100))
+                        }
+                    }
+                }
+                if let mm = c.medianDistanceMillimeters { Text(String(format: "Mediana sobre la pieza: %.2f mm", mm)) }
+                if let d = c.differenceFromCurrentScale, abs(d) > 0.005 {
+                    Text(String(format: "Su escala difiere %+.1f %% de la vigente", d * 100)).foregroundStyle(.orange)
+                }
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .padding(.leading, 22)
+        } else if depthCloudKey == layersKey {
+            Text("Sin puntos: faltan las poses de esas fotos").font(.caption2).foregroundStyle(.secondary).padding(.leading, 22)
+        }
+    }
+
+    private func loadDepthCloud() async {
+        let key = layersKey
+        guard depthCloudKey != key, item.hasModel else { return }
+        depthBusy = true
+        defer { depthBusy = false }
+        let folder = item.folder
+        let cloud = await Task.detached(priority: .userInitiated) { DepthPoints.load(folder: folder) }.value
+        if Task.isCancelled { return }
+        depthCloud = cloud
+        depthCloudKey = key
     }
 
     private func layerToggle(_ title: String, _ symbol: String, _ value: Binding<Bool>, enabled: Bool, help: String) -> some View {
@@ -371,6 +431,9 @@ struct ModelStage: View {
         if showDome {
             LayerEntities.points(layers.dome.filter(\.captured).map(\.position), radius: size * 0.03, color: .systemGreen).forEach { root.addChild($0) }
             LayerEntities.points(layers.dome.filter { !$0.captured }.map(\.position), radius: size * 0.03, color: .systemRed).forEach { root.addChild($0) }
+        }
+        if showDepth, let cloud = depthCloud, depthCloudKey == layersKey {
+            LayerEntities.depthCloud(cloud, size: size * 0.006).forEach { root.addChild($0) }
         }
         if showThin, let thin = model.printStatus[item.id]?.thinPointsInModel, !thin.isEmpty {
             LayerEntities.points(thin, radius: size * 0.035, color: .systemRed).forEach { root.addChild($0) }
@@ -582,6 +645,44 @@ enum LayerEntities {
             guard let mesh = try? MeshResource.generate(from: [d]) else { continue }
             var material = UnlitMaterial(color: color)
             material.blending = .transparent(opacity: .init(floatLiteral: excluded ? 0.25 : 0.55))
+            out.append(ModelEntity(mesh: mesh, materials: [material]))
+        }
+        return out
+    }
+
+    static func depthColor(_ band: DepthPointCloud.Band) -> NSColor {
+        switch band {
+        case .onSurface: .systemGreen
+        case .near: .systemYellow
+        case .off: .systemOrange
+        case .background: .systemGray
+        }
+    }
+
+    /// Nube de puntos de profundidad: un tetraedro diminuto por punto, una malla por color (miles de esferas sueltas
+    /// serían demasiadas entidades).
+    static func depthCloud(_ cloud: DepthPointCloud, size: Float) -> [Entity] {
+        var out: [Entity] = []
+        let corners: [SIMD3<Float>] = [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]].map { $0 * size }
+        let faces: [UInt32] = [0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]
+        for band in DepthPointCloud.Band.allCases {
+            let points = zip(cloud.points, cloud.bands).filter { $0.1 == band }.map(\.0)
+            guard !points.isEmpty else { continue }
+            var positions: [SIMD3<Float>] = []
+            var indices: [UInt32] = []
+            positions.reserveCapacity(points.count * 4)
+            indices.reserveCapacity(points.count * 12)
+            for p in points {
+                let base = UInt32(positions.count)
+                positions += corners.map { p + $0 }
+                indices += faces.map { base + $0 }
+            }
+            var d = MeshDescriptor(name: "depth")
+            d.positions = MeshBuffers.Positions(positions)
+            d.primitives = .triangles(indices)
+            guard let mesh = try? MeshResource.generate(from: [d]) else { continue }
+            var material = UnlitMaterial(color: depthColor(band))
+            if band == .background { material.blending = .transparent(opacity: .init(floatLiteral: 0.35)) }
             out.append(ModelEntity(mesh: mesh, materials: [material]))
         }
         return out

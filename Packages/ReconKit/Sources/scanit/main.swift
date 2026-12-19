@@ -45,6 +45,7 @@ USO
               iPhone virtual: reenvía una sesión foto a foto por el enlace en vivo (para probar sin iPhone)
   scanit auto <sesión> [--detail full|raw|…] [--sheet-h 140.0 --sheet-v 140.0] [--no-images]
               de las fotos al STL sin intervención: poda, reconstrucción, escala, recorte, diagnóstico y STL
+  scanit depthpoints <sesión>   (los puntos de la profundidad sobre la malla: cuánto coinciden)
   scanit synth <carpeta> [--views 72] [--no-depth] [--sheet [--print-scale 0.985,0.992]] [--arkit [--arkit-scale-error 0.015]]
                                               sesión sintética con verdad de terreno (pruebas)
 
@@ -723,6 +724,18 @@ func main() async throws {
                 FileHandle.standardOutput.write(Data((response + "\n").utf8))
             }
         }
+
+    case "depthpoints":
+        let (folder, _) = try openSession(try rest.url(0))
+        guard let cloud = DepthPoints.load(folder: folder) else { throw CLIError.invalid("Sin profundidad con pose en esta sesión") }
+        say("\(cloud.points.count) puntos de \(cloud.shots) fotos (\(cloud.sources.map(\.displayName).joined(separator: ", "))) · "
+            + String(format: "colocados a ×%.5f", cloud.metersPerUnit)
+            + (cloud.differenceFromCurrentScale.map { String(format: " (%+.1f %% frente a la escala vigente)", $0 * 100) } ?? ""))
+        let n = Double(max(1, cloud.points.count))
+        say(String(format: "≤1 mm %.0f %% · 1–3 mm %.0f %% · 3–8 mm %.0f %% · fuera de la pieza %.0f %%",
+                   Double(cloud.count(.onSurface)) / n * 100, Double(cloud.count(.near)) / n * 100,
+                   Double(cloud.count(.off)) / n * 100, Double(cloud.count(.background)) / n * 100)
+            + (cloud.medianDistanceMillimeters.map { String(format: " · mediana sobre la pieza %.2f mm", $0) } ?? ""))
 
     case "aidepth":
         // Profundidad por IA frente a la malla: ¿ve las abolladuras? En una pieza de revolución se compara con lo que
