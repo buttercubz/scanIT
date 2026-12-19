@@ -366,6 +366,14 @@ final class OrbitARView: ARView {
     override func rightMouseDragged(with event: NSEvent) { pan(dx: event.deltaX, dy: event.deltaY) }
     override func otherMouseDragged(with event: NSEvent) { pan(dx: event.deltaX, dy: event.deltaY) }
 
+    /// Teclas que usa el visor: flechas (girar; con ⌥, desplazar) y + / − (acercar).
+    static func handles(_ event: NSEvent) -> Bool {
+        switch event.specialKey {
+        case .leftArrow?, .rightArrow?, .upArrow?, .downArrow?: return true
+        default: return ["+", "=", "-"].contains(event.charactersIgnoringModifiers ?? "")
+        }
+    }
+
     override func keyDown(with event: NSEvent) {
         let step: Float = .pi / 18 // 10°
         let panning = event.modifierFlags.contains(.option)
@@ -487,7 +495,17 @@ final class ViewerContainer: NSView {
     override func otherMouseDragged(with event: NSEvent) { activate(); arView.otherMouseDragged(with: event) }
     override func scrollWheel(with event: NSEvent) { activate(); arView.scrollWheel(with: event) }
     override func magnify(with event: NSEvent) { activate(); arView.magnify(with: event) }
-    override func keyDown(with event: NSEvent) { activate(); arView.keyDown(with: event) }
+    /// Una tecla que el visor no usa sube desde `arView` (RealityKit la pasa a quien está encima, este contenedor):
+    /// devolvérsela a `arView` era un bucle sin fin que agotaba la pila y cerraba la app con cualquier tecla. Esas
+    /// siguen hacia arriba por la cadena normal; aquí solo se reenvían las del visor cuando la vista está quitada.
+    override func keyDown(with event: NSEvent) {
+        guard OrbitARView.handles(event), window?.firstResponder !== arView else {
+            super.keyDown(with: event)
+            return
+        }
+        activate()
+        arView.keyDown(with: event)
+    }
 }
 
 /// La foto fija no se queda con los clics: los recibe el contenedor.
