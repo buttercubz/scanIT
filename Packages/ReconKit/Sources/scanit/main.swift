@@ -88,7 +88,7 @@ struct Args {
                                       "max-side", "sensitivity", "ordering", "a", "b", "mm", "factor", "presets", "masks", "views",
                                       "paper", "sheet-h", "sheet-v", "print-scale",
                                       "kind", "nominal", "tol", "at", "axis", "provider", "model", "ask",
-                                      "max-shots", "code", "port", "host", "mac", "interval", "arkit-scale-error"]
+                                      "max-shots", "code", "port", "host", "mac", "interval", "arkit-scale-error", "photos"]
 
     func url(_ n: Int) throws -> URL {
         guard positional.count > n else { throw CLIError.usage }
@@ -705,6 +705,62 @@ func main() async throws {
             if let response = await server.handle(line: line) {
                 FileHandle.standardOutput.write(Data((response + "\n").utf8))
             }
+        }
+
+    case "aidepth":
+        // Profundidad por IA frente a la malla: ¿ve las abolladuras? En una pieza de revolución se compara con lo que
+        // corrige la revolución (que en las latas es la abolladura de verdad).
+        let folder = SessionFolder(root: try rest.url(0))
+        let modelURL = rest.options["model"].map { URL(fileURLWithPath: $0) } ?? AIDepth.defaultModelURL
+        let model = try AIDepth.Model(url: modelURL)
+        var prep = (try folder.readManifest()).printPrep ?? PrintPrep()
+        prep.silhouette = false
+        prep.revolution = .off
+        let raw = try PrintPart.prepare(folder: folder, prep: prep)
+        prep.revolution = .on
+        let rev = try PrintPart.prepare(folder: folder, prep: prep)
+        let shift = SIMD3<Float>(0, 0, Float(raw.bedShift))
+        var mesh = raw.part.mesh
+        mesh.positions = mesh.positions.map { $0 + shift }
+        let manifest = try folder.readManifest()
+        let poses = try ScanJSON.decoder().decode(PoseFile.self, from: Data(contentsOf: folder.posesURL))
+        let (cameras, _) = Diagnostics.cameras(folder: folder, manifest: manifest, poses: poses, frame: raw.part.frame)
+        let result = try AIDepth.analyze(mesh: mesh, cameras: cameras, folder: folder, model: model,
+                                         maxPhotos: Int(rest.options["photos"] ?? "") ?? 20)
+        let r = result.photoFits.map { $0.correlation }.sorted()
+        say(String(format: "%d fotos en %.1f s · correlación IA–malla: mediana %.3f (mín %.3f, máx %.3f)", r.count, result.seconds,
+                   r.isEmpty ? 0 : r[r.count / 2], r.first ?? 0, r.last ?? 0))
+        let valid = result.residual.filter { $0.isFinite }
+        say(String(format: "Vértices con dato: %d de %d", valid.count, result.residual.count))
+        guard rev.part.mesh.positions.count == mesh.positions.count else { say("La revolución cambió la malla: sin comparación"); break }
+        // Lo que movió la revolución hacia fuera (por la normal) en cada vértice: la abolladura «de verdad».
+        let revShift = SIMD3<Float>(0, 0, Float(rev.bedShift))
+        var normals = [SIMD3<Double>](repeating: .zero, count: mesh.positions.count)
+        for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
+            let a = Int(mesh.indices[t]), b = Int(mesh.indices[t + 1]), c = Int(mesh.indices[t + 2])
+            let pa = SIMD3<Double>(mesh.positions[a]), pb = SIMD3<Double>(mesh.positions[b]), pc = SIMD3<Double>(mesh.positions[c])
+            let f = simd_cross(pb - pa, pc - pa)
+            normals[a] += f; normals[b] += f; normals[c] += f
+        }
+        var pairs: [(dent: Double, ai: Double)] = []
+        for i in 0..<mesh.positions.count where result.residual[i].isFinite && simd_length(normals[i]) > 0 {
+            let moved = SIMD3<Double>(rev.part.mesh.positions[i] + revShift) - SIMD3<Double>(mesh.positions[i])
+            pairs.append((simd_dot(moved, simd_normalize(normals[i])), result.residual[i]))
+        }
+        func stats(_ v: [Double]) -> String {
+            guard !v.isEmpty else { return "—" }
+            let s = v.sorted()
+            return String(format: "mediana %.2f mm (p10 %.2f, p90 %.2f, %d vért.)", s[s.count / 2], s[s.count / 10], s[s.count * 9 / 10], s.count)
+        }
+        say("Abollado (la revolución lo sacó > 1 mm): IA dice " + stats(pairs.filter { $0.dent > 1 }.map { $0.ai }))
+        say("  y la revolución, " + stats(pairs.filter { $0.dent > 1 }.map { $0.dent }))
+        say("Sano (la revolución lo movió < 0,2 mm): IA dice " + stats(pairs.filter { abs($0.dent) < 0.2 }.map { $0.ai }))
+        let xs: [Double] = pairs.map { $0.dent }, ys: [Double] = pairs.map { $0.ai }
+        if pairs.count > 10 {
+            let mx: Double = xs.reduce(0, +) / Double(xs.count), my: Double = ys.reduce(0, +) / Double(ys.count)
+            var cov = 0.0, vx = 0.0, vy = 0.0
+            for (x, y) in zip(xs, ys) { cov += (x - mx) * (y - my); vx += (x - mx) * (x - mx); vy += (y - my) * (y - my) }
+            say(String(format: "Correlación por vértice IA ↔ revolución: %.3f", cov / max(1e-12, (vx * vy).squareRoot())))
         }
 
     case "hull":

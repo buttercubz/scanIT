@@ -196,7 +196,7 @@ public enum Diagnostics {
 
     // MARK: - Cámaras
 
-    static func cameras(folder: SessionFolder, manifest: SessionManifest, poses: PoseFile, frame: PartFrame) -> ([PartCamera], String) {
+    public static func cameras(folder: SessionFolder, manifest: SessionManifest, poses: PoseFile, frame: PartFrame) -> ([PartCamera], String) {
         let shots = Dictionary(manifest.shots.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
         let frameRotation = simd_double3x3(frame.rotation)
         let convention = manifest.markerScale?.convention ?? .openGL

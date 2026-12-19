@@ -796,3 +796,16 @@ Cambios:
   del asistente). Si la cámara da profundidad relativa, se dice que no sirve para la escala.
 - **Sin probar en un iPhone real**: si la cámara doble da profundidad a 1× en tu iPhone 15 Plus, si la da como
   absoluta y cuánto acierta a 20–40 cm. Prueba propuesta: una captura manual con «Estéreo» y la hoja debajo.
+
+### Profundidad por IA desde una foto («LiDAR virtual»): probada y NO integrada
+- Modelo: Depth Anything V2 Small F16 de Apple (Core ML, Apache 2.0, 49,8 MB, descargado de ml-assets.apple.com con
+  permiso del usuario; entrada 518 × 392, salida de profundidad relativa). Depth Pro 2 (métrico) se descartó por su
+  licencia de solo investigación y su error publicado (AbsRel ≈ 0,13 en objetos de mesa).
+- `AIDepth` + `scanit aidepth <sesión> --model <mlmodelc>`: en cada foto con máscara, la pieza recortada pasa por la IA;
+  su salida se ajusta como profundidad inversa a la malla (a·(1/d) + b, mínimos cuadrados con descarte) y por vértice se
+  saca cuánto más lejos está la malla que lo que ve la IA (mediana de las fotos que lo ven de frente). Se compara con lo
+  que corrige la revolución, que en una lata es la abolladura real.
+- Resultado: la IA sigue la forma (correlación por foto 0,93 en las 11:31 y 0,98 en las 11:42) y señala las abolladuras
+  con el signo bueno, pero las exagera (3,3 y 3,0 mm donde la revolución corrige 1,7 y 1,3) y en zonas sanas tiene un
+  ruido de ±2 mm (p10–p90); por vértice, correlación 0,32 y 0,22 con la revolución. Corregir la malla con ella metería
+  más ruido que el que quita: no entra en la preparación. El comando queda para repetir la prueba con otros modelos.
