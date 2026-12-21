@@ -59,6 +59,9 @@ public actor AssistantSession {
       máscara mala no es un defecto). view_part la enseña desde cualquier ángulo (espesor, fidelidad, marcas) e
       inspect_topology cuenta huecos, piezas sueltas, agujeros pasantes y paredes finas: compáralos con la pieza de las
       fotos (si la real tiene 2 agujeros pasantes y la malla 1, uno se cerró).
+    - Si el escaneo trae profundidad (TrueDepth, LiDAR), compare_with_depth es una segunda opinión sobre la forma: si dudas
+      de un bulto, hoyo o hueco de varios mm, dice si el sensor también lo ve. Falla 0,5–0,7 mm y redondea los rincones:
+      con diferencias menores mandan las fotos, y nunca muevas la superficie para seguir esos puntos.
     - Pieza de revolución (lata, botella, casquillo, polea, eje): las zonas lisas y brillantes salen abolladas; con
       revolution auto/on cada sección circular vuelve a su radio. No la uses en piezas que no lo sean.
     - Lo que necesita volver a procesar o decide el usuario (otra fuente de escala, excluir fotos, otro detalle de

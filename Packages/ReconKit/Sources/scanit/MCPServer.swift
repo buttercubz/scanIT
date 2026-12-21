@@ -35,7 +35,9 @@ actor MCPServer {
     foto) para entender su forma de verdad, compare_with_photos (mide en mm dónde la malla sobra o falta frente a la \
     silueta real en cada foto) y get_part_photos compare en las peores; view_part la muestra desde cualquier ángulo \
     (espesor, fidelidad, marcas de huecos, paredes finas y defectos) e inspect_topology da huecos, piezas sueltas, \
-    agujeros pasantes y paredes finas. Si el usuario te da una medida, add_known_dimension. No inventes medidas. Los \
+    agujeros pasantes y paredes finas. Si el escaneo trae profundidad (TrueDepth, LiDAR), compare_with_depth da una \
+    segunda opinión sobre la forma (confirma o descarta bultos y huecos de varios mm; falla 0,5–0,7 mm: no la uses para \
+    afinar). Si el usuario te da una medida, add_known_dimension. No inventes medidas. Los \
     cambios solo tocan la preparación para imprimir (la reconstrucción no) y se pueden deshacer; el STL se rehace solo y \
     ReconStudio, si está abierto, lo muestra en unos segundos. Si hace falta volver a reconstruir (otro detalle, quitar \
     fotos malas), request_processing lo pide a ReconStudio y processing_status dice cuándo termina; tras eso, vuelve a \

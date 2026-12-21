@@ -999,3 +999,14 @@ Cambios:
 - De paso: las fotos de la cúpula ya no pueden quedar marcadas como TrueDepth por tener ese modo elegido en el manual.
 - Simulador: `-simSheetScale 0.94`, `-simPlainPart YES`; la cámara simulada hace también de frontal.
 
+
+## La IA consulta la profundidad: `compare_with_depth` (petición del usuario)
+
+- Herramienta de solo lectura en `AssistantToolbox`, así que la tienen a la vez el asistente de ReconStudio y Claude por MCP.
+  `DepthFidelity` proyecta la pieza que se imprime en cada foto con profundidad en metros (TrueDepth, LiDAR), la compara con
+  el mapa (igualando la escala y el sesgo de cada foto), promedia por celdas de 6 mm y señala zonas R* de 2 mm o más solo si
+  dos mitades independientes de las fotos coinciden. Con imagen: rojo sobresale, azul falta, gris ≤ 1 mm.
+- Los rincones y los 8 mm junto a la hoja salen aparte, como dudosos. El informe y las instrucciones dicen a la IA que el
+  sensor falla 0,5–0,7 mm: sirve para confirmar o descartar errores de varios mm, no para mover la superficie.
+- En escaneos reales (1–4 s): bote, 92 % a ≤ 1 mm y 100 % a ≤ 2 mm; soplador, 76 % y 94 %, una zona fiable (R1, 2,4 mm bajo la
+  cabeza) y el reborde de hoja del pie entre las dudosas. Sin profundidad, lo dice y remite a `compare_with_photos`.

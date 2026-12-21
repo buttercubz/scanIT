@@ -22,6 +22,10 @@ extension AssistantToolbox {
                      description: "MIDE cuánto se parece la pieza que se imprime a la pieza real: proyecta su malla en cada foto con la pose de la cámara y la compara con la silueta de la pieza en esa foto. Devuelve, por foto, el solape (IoU) y cuántos mm sobra o falta (percentil 95), las fotos peores, y zonas F* de la malla que se salen de la silueta real en muchas fotos (material que la pieza no tiene: restos, bultos, superficie inflada) con su centro en mm (sistema del STL, el de edit_mesh). Lo que falta (agujeros tapados de más, aristas comidas) sale por foto con el punto de la malla más cercano. Con view distinto de none, mapa de la pieza: magenta = se sale de la silueta real. Las máscaras pueden fallar en alguna foto: confírmalo con get_part_photos compare antes de retocar.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["view"],
                                    "properties": ["view": ["type": "string", "enum": views]]]),
+            ToolSpec(name: "compare_with_depth",
+                     description: "SEGUNDA OPINIÓN sobre la forma, independiente de las fotos: compara la pieza que se imprime con los puntos que midió el sensor de profundidad (TrueDepth de la cámara frontal o LiDAR) en todas las fotos que lo traen. Devuelve cuánta superficie coincide y las zonas R* donde discrepan 2 mm o más de forma repetida (centro en mm, sistema del STL; cuántas fotos; si la malla sobresale o le falta), separando las poco fiables (rincones, contacto con la hoja). El sensor se equivoca 0,5–0,7 mm: úsalo para confirmar o descartar un bulto, hoyo o hueco de varios mm que ya viste en las fotos, NO para afinar ni para mover la superficie hasta los puntos. Con view distinto de none, mapa: rojo = la malla sobresale, azul = el sensor ve superficie por fuera, gris = coinciden o sin medida. Solo lectura.",
+                     inputSchema: ["type": "object", "additionalProperties": false, "required": ["view"],
+                                   "properties": ["view": ["type": "string", "enum": views]]]),
             ToolSpec(name: "view_part",
                      description: "Mira la pieza desde cualquier ángulo. mesh: print (la pieza tal como se imprimiría, sistema del STL) o scan (la reconstrucción). mode: shaded (forma), texture (color real; solo scan), features (planos y cilindros con IDs), coverage (cámaras que vieron cada zona; solo scan), deviation (bultos rojos, hoyos azules; solo print), thickness (espesor de pared: rojo por debajo de la pared mínima imprimible de 0,8 mm, naranja hasta 1,6, amarillo hasta 3,2; solo print), fidelity (magenta donde se sale de la silueta real de las fotos; solo print). direction: una vista fija o custom con azimuth_deg (0 = frente −Y, 90 = derecha +X, 180 = detrás, 270 = izquierda) y elevation_deg (−90 abajo … 90 arriba). markers: none, holes (huecos H*), thin (paredes finas T*), defects (bultos/hoyos S*), fidelity (zonas F*) o all; solo con print.",
                      inputSchema: ["type": "object", "additionalProperties": false,
@@ -106,6 +110,28 @@ extension AssistantToolbox {
                 if check.vertexOutside.count == mesh.positions.count { scene.vertexOutside = check.vertexOutside }
                 scene.markers = check.zones.map { .init(label: $0.id, position: $0.center) }
                 parts.append(.image(try Self.png(try ViewRenderer.render(scene, view: view, mode: .fidelity)), mediaType: "image/png"))
+                bumpImages()
+            }
+            return parts
+
+        case "compare_with_depth":
+            let manifest = try folder.readManifest()
+            guard manifest.hasDepth else {
+                return [.text("Este escaneo no tiene fotos con profundidad (TrueDepth o LiDAR): usa compare_with_photos.")]
+            }
+            guard let check = try DepthFidelity.check(folder: folder, context: context) else {
+                return [.text("Hay profundidad, pero muy pocas medidas caen sobre la pieza (fotos sin alinear o demasiado lejos): usa compare_with_photos.")]
+            }
+            var parts: [ContentPart] = [.text(DepthFidelity.report(check, manifest: manifest))]
+            if let view = args["view"]?.string.flatMap(ViewRenderer.View.init) {
+                let (_, mesh) = try AssistantEditLog.snapshot(folder: folder)
+                var scene = ViewRenderer.Scene(mesh: mesh)
+                // El mapa satura en ±1: aquí gris hasta 1 mm (ruido del sensor) y color pleno a 3 mm.
+                if check.vertexDeviation.count == mesh.positions.count {
+                    scene.vertexDeviation = check.vertexDeviation.map { abs($0) < 1 ? 0 : $0 / 3 }
+                }
+                scene.markers = check.zones.filter { $0.caution == nil }.map { .init(label: $0.id, position: $0.center) }
+                parts.append(.image(try Self.png(try ViewRenderer.render(scene, view: view, mode: .deviation)), mediaType: "image/png"))
                 bumpImages()
             }
             return parts
