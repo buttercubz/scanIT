@@ -14,9 +14,12 @@ public struct CapturePace: Sendable, Equatable {
     public var outline: Double?
     /// Seconds between two images of the live view for the Mac.
     public var preview: Double
+    /// The points of the part, after each photo.
+    public var points: Bool
 
     /// - Parameter aiming: the outline decides what is going to be scanned: it is never left out.
     public init(thermal: ProcessInfo.ThermalState, aiming: Bool) {
+        points = thermal != .critical
         switch thermal {
         case .nominal, .fair: (dome, map, outline, preview) = (1.0 / 30, 0.12, aiming ? 0.3 : 0.5, 0.14)
         case .critical: (dome, map, outline, preview) = (1.0 / 12, 0.5, aiming ? 1.5 : nil, 1)

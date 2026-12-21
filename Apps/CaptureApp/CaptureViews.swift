@@ -27,7 +27,7 @@ struct CaptureApp: App {
 // MARK: - Root
 
 enum AppSheet: String, Identifiable {
-    case settings, sessions, mac, guide, macPreview, sheetWizard, photoRequest
+    case settings, sessions, mac, guide, macPreview, sheetWizard, photoRequest, points
     var id: String { rawValue }
 }
 
@@ -61,6 +61,7 @@ struct RootView: View {
             case .macPreview: MacPreviewView().environment(model)
             case .sheetWizard: SheetWizardView().environment(model)
             case .photoRequest: PhotoRequestSheet().environment(model)
+            case .points: PartPointsSheet(controller: model.guided)
             }
         }
         .alert("Camera", isPresented: Binding(get: { model.cameraError != nil }, set: { if !$0 { model.cameraError = nil } })) {
@@ -287,10 +288,15 @@ struct GuidedScreen: View {
                 Spacer()
                 if g.phase == .aiming, let note = model.processingNote { ProcessingBanner(text: note, done: model.processingDone) }
                 if g.canChooseReach { ReachPicker(controller: g) }
+                let map = g.layers.radar && g.shutter != nil && [.scanning, .paused, .passComplete].contains(g.phase)
+                let points = g.layers.points && g.cloud != nil && [.scanning, .paused, .passComplete].contains(g.phase)
+                // With the two drawings side by side there is no room left for the Mac's card: it goes above.
+                if map, points { HStack { Spacer(); MacFeedbackCard { sheet = .macPreview } } }
                 HStack(alignment: .bottom) {
-                    if g.layers.radar, g.shutter != nil, [.scanning, .paused, .passComplete].contains(g.phase) { DomeRadar(controller: g) }
+                    if map { DomeRadar(controller: g) }
+                    if points { PartPoints(controller: g) { sheet = .points } }
                     Spacer()
-                    MacFeedbackCard { sheet = .macPreview }
+                    if !(map && points) { MacFeedbackCard { sheet = .macPreview } }
                 }
                 if g.shutter != nil, g.phase == .scanning || g.phase == .paused {
                     HStack(spacing: 8) {
@@ -709,6 +715,7 @@ struct LayersMenu: View {
             Toggle(isOn: $c.layers.outline) { Label("Part outline", systemImage: "lasso") }
             Toggle(isOn: $c.layers.dome) { Label("Dome of points", systemImage: "circle.dotted") }
             Toggle(isOn: $c.layers.radar) { Label("Dome map", systemImage: "scope") }
+            Toggle(isOn: $c.layers.points) { Label("Part in points", systemImage: "cube.transparent") }
         } label: {
             Image(systemName: "square.3.layers.3d")
         }
@@ -934,6 +941,84 @@ struct DomeRadar: View {
         .padding(6)
         .glassEffect(in: .circle)
         .accessibilityLabel("Dome map: \(controller.captured.count) of \(controller.dome.targets.count)")
+    }
+}
+
+/// The part appearing in colored points with each photo, seen from where the iPhone is. Tapping it shows it large.
+struct PartPoints: View {
+    let controller: GuidedController
+    var action: () -> Void
+    @Environment(\.displayScale) private var scale
+
+    var body: some View {
+        Button(action: action) {
+            Group {
+                if let image = controller.cloud?.image(from: controller.cloudDirection, pixels: Int(118 * scale)) {
+                    Image(decorative: image, scale: scale)
+                } else {
+                    Color.clear
+                }
+            }
+            .frame(width: 118, height: 118)
+            .padding(6)
+            // Dark behind: a white part would not be seen against a white table.
+            .background(.black.opacity(0.62), in: RoundedRectangle(cornerRadius: 28))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 28))
+        .accessibilityLabel("The part so far, in points")
+        .accessibilityHint("Shows it large, to look at it from any side")
+    }
+}
+
+/// The points large: dragging turns them.
+struct PartPointsSheet: View {
+    let controller: GuidedController
+    @Environment(\.displayScale) private var scale
+    @State private var heading = 0.6
+    @State private var height = 0.45
+    @State private var start: (heading: Double, height: Double)?
+
+    private var direction: SIMD3<Float> {
+        SIMD3(Float(sin(heading) * cos(height)), Float(sin(height)), Float(cos(heading) * cos(height)))
+    }
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { space in
+                let side = min(space.size.width, space.size.height)
+                VStack {
+                    if let image = controller.cloud?.image(from: direction, pixels: Int(side * min(scale, 2))) {
+                        Image(decorative: image, scale: min(scale, 2))
+                    } else {
+                        ContentUnavailableView("No points yet", systemImage: "cube.transparent", description: Text("They appear with the first photos."))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 1).onChanged { g in
+                    let from = start ?? (heading, height)
+                    start = from
+                    heading = from.heading - g.translation.width * 0.01
+                    height = min(1.4, max(-0.2, from.height + g.translation.height * 0.01))
+                }.onEnded { _ in start = nil })
+            }
+            .safeAreaInset(edge: .bottom) {
+                Text("This is what the photos have seen so far: where there are no points, none has seen it yet. The Mac makes the real model, much finer.")
+                    .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).padding()
+            }
+            .background(.black)
+            .navigationTitle("The part so far")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { CloseButton() }
+        }
+        .preferredColorScheme(.dark)
+        .onAppear {
+            // Starts as the iPhone sees it.
+            let d = simd_normalize(controller.cloudDirection)
+            (heading, height) = (Double(atan2(d.x, d.z)), min(1.4, max(-0.2, Double(asin(d.y)))))
+        }
     }
 }
 
@@ -1328,6 +1413,7 @@ struct SettingsView: View {
                         Toggle(isOn: $guided.layers.outline) { Label("Part outline", systemImage: "lasso") }
                         Toggle(isOn: $guided.layers.dome) { Label("Dome of points", systemImage: "circle.dotted") }
                         Toggle(isOn: $guided.layers.radar) { Label("Dome map", systemImage: "scope") }
+                        Toggle(isOn: $guided.layers.points) { Label("Part in points", systemImage: "cube.transparent") }
                     }
                     #if targetEnvironment(simulator)
                     if let sim = guided.source as? SimulatedGuidedSource {

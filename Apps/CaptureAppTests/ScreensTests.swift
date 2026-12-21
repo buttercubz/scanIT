@@ -48,6 +48,10 @@ struct ScreensTests {
         while guided.mask == nil, Date() < end { try await Task.sleep(for: .milliseconds(10)) }
         await guided.begin()
         #expect(guided.phase == .scanning)
+        #expect(try await colors(PartPointsSheet(controller: guided), largeText: largeText) > 2, "without points it says so")
+        while guided.cloud == nil, Date() < end.addingTimeInterval(20) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(guided.cloud != nil)
+        #expect(try await colors(PartPointsSheet(controller: guided), largeText: largeText) > 8)
         #expect(try await colors(GuidedScreen(sheet: .constant(nil)), largeText: largeText) > 8)
         guided.cancel()
     }

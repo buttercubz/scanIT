@@ -61,7 +61,8 @@ final class MaskWorker: Sendable {
 
     private let continuation: AsyncStream<Job>.Continuation
 
-    init(onLens: @escaping @Sendable (Job, Float) async -> Void, onDone: @escaping @Sendable (Job, Result<String?, any Error>) async -> Void) {
+    init(onLens: @escaping @Sendable (Job, Float) async -> Void, onMask: @escaping @Sendable (Job, CGImage, LiveObjectMask) async -> Void,
+         onDone: @escaping @Sendable (Job, Result<String?, any Error>) async -> Void) {
         let (stream, continuation) = AsyncStream<Job>.makeStream()
         self.continuation = continuation
         Task.detached(priority: .utility) {
@@ -76,6 +77,7 @@ final class MaskWorker: Sendable {
                     let url = try job.folder.resolve(job.maskPath)
                     try AuxiliaryImageIO.writeMaskTIFF(values: mask.values, width: mask.width, height: mask.height, to: url)
                     await onDone(job, .success(try FileHasher.sha256Hex(of: url)))
+                    await onMask(job, image, mask)
                 } catch {
                     await onDone(job, .failure(error))
                 }
@@ -1182,6 +1184,8 @@ final class CaptureModel {
         if maskWorker == nil {
             maskWorker = MaskWorker(onLens: { [weak self] job, dirt in
                 await self?.lensRead(dirt, front: job.front, sessionID: job.sessionID)
+            }, onMask: { [weak self] job, image, mask in
+                await self?.showInPoints(job, image: image, mask: mask)
             }, onDone: { [weak self] job, result in
                 await self?.maskFinished(job, result)
             })
@@ -1219,6 +1223,13 @@ final class CaptureModel {
         // With the screen facing the part it cannot be read: it is spoken.
         if frontPassActive { guided.speak(text) }
         if UIAccessibility.isVoiceOverRunning { AccessibilityNotification.Announcement(text).post() }
+    }
+
+    /// The silhouette of a dome photo also goes to the points of the part.
+    private func showInPoints(_ job: MaskWorker.Job, image: CGImage, mask: LiveObjectMask) {
+        guard job.sessionID == manifest?.sessionID, let shot = manifest?.shots.first(where: { $0.index == job.index && $0.sha256 == job.frameSHA }),
+              let pass = shot.arkit?.pass, let target = shot.domeTarget, let camera = ShotCamera(shot: shot) else { return }
+        guided.addToCloud(target: target, pass: pass, camera: camera, image: image, mask: mask)
     }
 
     private func maskFinished(_ job: MaskWorker.Job, _ result: Result<String?, any Error>) {

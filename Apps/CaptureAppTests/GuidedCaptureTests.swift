@@ -33,6 +33,13 @@ struct GuidedCaptureTests {
         #expect(guided.phase == .scanning)
     }
 
+    /// How many of the five sides that can be seen of the ball have points.
+    func sides(_ cloud: PartCloud.Points?) -> Int {
+        let p = cloud?.positions ?? []
+        return [p.contains { $0.x > 0.03 }, p.contains { $0.x < -0.03 }, p.contains { $0.z > 0.03 }, p.contains { $0.z < -0.03 }, p.contains { $0.y > 0.03 }]
+            .filter { $0 }.count
+    }
+
     /// What is on disk is a whole scan: each photo with its checksum, and none twice.
     func saved() throws -> SessionManifest {
         let folder = try #require(model.folder), m = try folder.readManifest()
@@ -51,6 +58,10 @@ struct GuidedCaptureTests {
         try await start()
         try await wait("the dome") { guided.phase == .passComplete }
         #expect(guided.captured.count == 60 && guided.flipIsNext)
+        // The part in points: the 8 cm ball, whole except for its base.
+        try await wait("the points") { sides(guided.cloud) == 5 }
+        let cloud = try #require(guided.cloud)
+        #expect(cloud.positions.count > 500 && abs(cloud.radius - Float(FakeSource.ball)) < 0.01, "\(cloud.positions.count) points, \(cloud.radius) m")
         guided.finish()
         let m = try saved()
         #expect(m.shots.count == 60 && Set(m.shots.compactMap(\.domeTarget)).count == 60 && m.shots.allSatisfy { $0.arkit?.pass == 1 })
@@ -66,6 +77,7 @@ struct GuidedCaptureTests {
         guided.flipPart()
         #expect(guided.phase == .aiming && source.worlds == 2)
         try await start()
+        #expect(guided.cloud == nil, "the bottom starts its own points")
         try await wait("the bottom") { guided.phase == .passComplete }
         guided.finish()
         let m = try saved(), bottom = m.shots.filter { $0.ring == .flipped }
@@ -82,6 +94,7 @@ struct GuidedCaptureTests {
             if turn < guided.turnsTotal { #expect(guided.canTurnPart); guided.turnPart() }
         }
         #expect(!guided.canTurnPart && guided.remainingInPart == 0)
+        try await wait("the points of the three turns together") { sides(guided.cloud) == 5 }
         guided.finish()
         let m = try saved()
         #expect(m.shots.count == 60 && Set(m.shots.compactMap(\.domeTarget)).count == 60)

@@ -42,6 +42,7 @@ final class GuidedController {
         var outline = true
         var dome = true
         var radar = true
+        var points = true
     }
 
     weak var model: CaptureModel?
@@ -56,6 +57,16 @@ final class GuidedController {
     private(set) var maskImage: CGImage?
     /// Image point where the part to scan is (center of the screen or wherever you tap).
     var focus = CGPoint(x: 0.5, y: 0.5)
+    /// The part in colored points, as the photos so far show it; `nil` before the first one.
+    private(set) var cloud: PartCloud.Points?
+    @ObservationIgnored private var cloudBuilder = PartCloudBuilder()
+    /// Photos waiting while the previous points are computed: they all go in together, so it never falls behind.
+    @ObservationIgnored private var cloudPhotos: [PartCloudBuilder.Photo] = []
+    @ObservationIgnored private var cloudBusy = false
+    /// Axes of the part in each pass that shares the points.
+    @ObservationIgnored private var cloudFrames: [Int: PartCloud.Frame] = [:]
+    /// The part and the sheet in the first of those passes.
+    @ObservationIgnored private var cloudStart: (part: SIMD3<Double>, sheet: SIMD3<Double>?)?
     /// Hint being shown: it changes at most every ~0.35 s so the text does not flicker between "still" and "move around".
     private(set) var hint: GuidedShutter.Hint?
     private var hintChangedAt: TimeInterval = 0
@@ -590,6 +601,7 @@ final class GuidedController {
         info.rotationMeasured = rotationMeasured
         info.sheetTurned = sheetTurned
         model.beginGuidedPass(info)
+        beginCloud(center: estimate.center, turned: rotationDegrees ?? 0, sheet: sheetNow?.center, sheetTurned: sheetTurned)
         impact.prepare()
         phase = .scanning
         let distance = "photograph it from about \(Int((preferred * 100).rounded())) cm"
@@ -789,6 +801,7 @@ final class GuidedController {
         frontError = nil
         needsReanchor = false
         repeatTurn = false
+        resetCloud()
         sessionDistance = nil
         hint = nil
         lastCapturedTarget = nil
@@ -921,6 +934,10 @@ final class GuidedController {
             let view = CaptureDome.direction(camera: shot.position, center: shutter?.center ?? shot.position + shot.forward * 0.3)
             try await model.storeGuidedShot(shot, target: target.id, view: view, ring: band.ring(flipped: flipped), pass: pass,
                                             photoSize: source.photoSize)
+            if let mask = shot.mask, let image = shot.photo.previewImage, let k = shot.photo.intrinsics {
+                let camera = ShotCamera(cameraToWorld: shot.transform.double, intrinsics: k, size: shot.photo.uprightSize)
+                addToCloud(target: target.id, pass: pass, camera: camera, image: image, mask: mask)
+            }
             shutter?.markCaptured(target.id, distance: distance)
             if sessionDistance == nil { sessionDistance = shutter?.referenceDistance }
             if isTurning { doneInPart.insert(target.id) }
@@ -941,6 +958,59 @@ final class GuidedController {
             shutter?.shotRejected()
             model.say(error.localizedDescription, warning: true)
         }
+    }
+
+    // MARK: The part in points
+
+    /// Each world of ARKit starts its own points; turning the part goes on with the same ones.
+    private func beginCloud(center: SIMD3<Double>, turned: Double, sheet: SIMD3<Double>?, sheetTurned: Bool?) {
+        guard turned != 0, let start = cloudStart else {
+            resetCloud()
+            cloudStart = (center, sheet)
+            cloudFrames[pass] = PartCloud.Frame(anchor: center)
+            return
+        }
+        // The sheet is placed much better than the part, if it was turned with it.
+        if sheetTurned == true, let sheet, let before = start.sheet {
+            cloudFrames[pass] = PartCloud.Frame(anchor: sheet, place: before - start.part, turned: turned)
+        } else {
+            cloudFrames[pass] = PartCloud.Frame(anchor: center, turned: turned)
+        }
+    }
+
+    private func resetCloud() {
+        cloud = nil
+        cloudBuilder = PartCloudBuilder()
+        cloudPhotos = []
+        cloudBusy = false
+        cloudFrames = [:]
+        cloudStart = nil
+    }
+
+    /// A photo with its silhouette. It costs a few hundredths of a second per photo, off the main thread.
+    func addToCloud(target: Int, pass: Int, camera: ShotCamera, image: CGImage, mask: LiveObjectMask) {
+        guard layers.points, pace.points, let frame = cloudFrames[pass] else { return }
+        cloudPhotos.append(.init(id: target, camera: frame.camera(camera), image: image, mask: mask))
+        guard !cloudBusy else { return }
+        cloudBusy = true
+        let builder = cloudBuilder, center = SIMD3<Float>(frame.point(shutter?.center ?? frame.anchor)), radius = Float(objectRadius)
+        Task(priority: .utility) { [weak self] in
+            while let self, self.cloudBuilder === builder, !self.cloudPhotos.isEmpty {
+                let photos = self.cloudPhotos
+                self.cloudPhotos = []
+                let points = await builder.add(photos, guess: (center, radius))
+                // Another part, or another world, in the meantime.
+                guard self.cloudBuilder === builder else { return }
+                if !points.isEmpty { self.cloud = points }
+            }
+            if let self, self.cloudBuilder === builder { self.cloudBusy = false }
+        }
+    }
+
+    /// Where the camera is seen from, in the axes of the part, to draw the points as the part looks right now.
+    var cloudDirection: SIMD3<Float> {
+        guard let position = overlay.mapPosition, let center = shutter?.center else { return SIMD3(0, 0.4, 1) }
+        return SIMD3<Float>((cloudFrames[pass] ?? .init(anchor: center)).direction(position - center))
     }
 
     /// VoiceOver: the photo is taken automatically, so it is announced.

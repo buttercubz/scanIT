@@ -108,6 +108,12 @@ final class SimulatedGuidedSource: GuidedSource {
         return SIMD3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c)
     }
 
+    /// Camera → world as ARKit gives it: in the axes of the sensor, which lies on its side when the phone is upright (its x points
+    /// down in the photo and its y to the right).
+    private static func transform(right: SIMD3<Double>, up: SIMD3<Double>, forward: SIMD3<Double>, position: SIMD3<Double>) -> simd_float4x4 {
+        simd_float4x4(columns: (SIMD4(SIMD3<Float>(-up), 0), SIMD4(SIMD3<Float>(right), 0), SIMD4(SIMD3<Float>(-forward), 0), SIMD4(SIMD3<Float>(position), 1)))
+    }
+
     private func currentPose(_ scene: SyntheticScene) -> CameraPose {
         scene.pose(azimuth: Float(azimuth * .pi / 180), elevationDegrees: Float(elevation),
                    distance: scene.orbitDistance * Float(distanceScale))
@@ -123,10 +129,7 @@ final class SimulatedGuidedSource: GuidedSource {
         let position = toWorld(SIMD3<Double>(pose.translation))
         let forward = simd_normalize(rotate(SIMD3<Double>(q.act(SIMD3<Float>(0, 0, -1)))))
         let rx = rotate(SIMD3<Double>(q.act(SIMD3<Float>(1, 0, 0)))), ry = rotate(SIMD3<Double>(q.act(SIMD3<Float>(0, 1, 0))))
-        let transform = simd_float4x4(columns: (
-            SIMD4(Float(rx.x), Float(rx.y), Float(rx.z), 0), SIMD4(Float(ry.x), Float(ry.y), Float(ry.z), 0),
-            SIMD4(Float(-forward.x), Float(-forward.y), Float(-forward.z), 0),
-            SIMD4(Float(position.x), Float(position.y), Float(position.z), 1)))
+        let transform = Self.transform(right: rx, up: ry, forward: forward, position: position)
         let k = scene.intrinsics(width: Self.preview.width, height: Self.preview.height)
         let size = Self.preview
         let toScene = self.toScene
@@ -264,11 +267,11 @@ final class SimulatedGuidedSource: GuidedSource {
         }
         photoSize = size
         let rx = rotate(SIMD3<Double>(q.act(SIMD3<Float>(1, 0, 0)))), ry = rotate(SIMD3<Double>(q.act(SIMD3<Float>(0, 1, 0))))
-        let transform = simd_float4x4(columns: (
-            SIMD4(Float(rx.x), Float(rx.y), Float(rx.z), 0), SIMD4(Float(ry.x), Float(ry.y), Float(ry.z), 0),
-            SIMD4(Float(-forward.x), Float(-forward.y), Float(-forward.z), 0),
-            SIMD4(Float(position.x), Float(position.y), Float(position.z), 1)))
-        return GuidedShot(photo: photo, position: position, forward: forward, transform: transform, tracking: "normal")
+        let transform = Self.transform(right: rx, up: ry, forward: forward, position: position)
+        let (w, h) = (225, 300)
+        let depth = await withCheckedContinuation { cont in queue.async { cont.resume(returning: scene.depth(pose: pose, width: w, height: h)) } }
+        return GuidedShot(photo: photo, position: position, forward: forward, transform: transform, tracking: "normal",
+                          mask: LiveObjectMask(width: w, height: h, values: depth.map { $0 > 0 ? 255 : 0 }))
     }
 }
 #endif

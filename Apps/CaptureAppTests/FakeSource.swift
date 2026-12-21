@@ -65,6 +65,22 @@ final class FakeSource: GuidedSource {
                              trackingNormal: true, trackingProblem: nil, project: { _, _ in nil }))
     }
 
+    /// The part is a ball of 4 cm of radius.
+    static let ball = 0.04
+    private var transform: simd_float4x4 {
+        let forward = simd_normalize(center - position), right = simd_normalize(simd_cross(forward, SIMD3(0, 1, 0))), up = simd_cross(right, forward)
+        // As ARKit: the sensor lies on its side.
+        return simd_float4x4(columns: (SIMD4(SIMD3<Float>(-up), 0), SIMD4(SIMD3<Float>(right), 0), SIMD4(SIMD3<Float>(-forward), 0),
+                                       SIMD4(SIMD3<Float>(position), 1)))
+    }
+    private var silhouette: LiveObjectMask {
+        let d = simd_distance(position, center), r = photoFocalPixels! * tan(asin(Self.ball / d))
+        return LiveObjectMask(width: 120, height: 160, values: (0..<120 * 160).map { i in
+            let x = Double(i % 120) + 0.5 - 60, y = Double(i / 120) + 0.5 - 80
+            return x * x + y * y < r * r ? 255 : 0
+        })
+    }
+
     func detectObject(focus: CGPoint, expected: ObjectLocator.Estimate?, previous: CGRect?) async -> LiveObjectMask? {
         seesPart ? LiveObjectMask(width: 4, height: 4, values: (0..<16).map { [5, 6, 9, 10].contains($0) ? 255 : 0 }) : nil
     }
@@ -89,8 +105,10 @@ final class FakeSource: GuidedSource {
         let file = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)!
         CGImageDestinationAddImage(file, image, nil)
         CGImageDestinationFinalize(file)
-        return GuidedShot(photo: CapturedPhoto(fileData: data as Data, fileExtension: "jpg", preview: nil, previewImage: image, depth: nil, uprightSize: photoSize!),
-                          position: position, forward: simd_normalize(center - position), transform: matrix_identity_float4x4, tracking: "normal")
+        let lens = CameraIntrinsics(fx: photoFocalPixels!, fy: photoFocalPixels!, cx: 60, cy: 80, referenceSize: photoSize!)
+        return GuidedShot(photo: CapturedPhoto(fileData: data as Data, fileExtension: "jpg", preview: nil, previewImage: image, depth: nil,
+                                               uprightSize: photoSize!, intrinsics: lens),
+                          position: position, forward: simd_normalize(center - position), transform: transform, tracking: "normal", mask: silhouette)
     }
 
     /// Black and white squares, or a plain gray that has no detail.

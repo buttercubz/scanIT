@@ -245,12 +245,20 @@ MCP tool use it, so a coordinate read in one place is valid in the others.
 3. **Move around it.** A dome of 60 points appears around the part: 24 at 18° above the table, 24 at 38° and 12 at 62°. A photo is taken
    when the camera is over a pending point, the part is centered, the distance is right and the *image* is still. The limit on movement
    is computed from the exposure and the focal length (at most about 4 pixels of blur), not from a fixed speed. The phone vibrates and
-   the point turns green.
+   the point turns green. Next to the map of the dome, the part appears in colored points, on any iPhone.
 4. **No room to walk around?** Choose *Half turn* or *Front only*: you photograph what is in front of you, turn the part in place and carry on.
    The sheet turning with the part tells the app how much it moved.
 5. **Flip**: a second, smaller dome with the part upside down. Without it no photo shows the base and the Mac leaves it flat, so the app says
    so before finishing.
 6. **Finish.** The app reviews the scan and tells you what is worth repeating before you put the object away.
+
+<p align="center">
+  <img src="docs/images/lever-points-while-scanning.jpg" width="840" alt="A brake lever in points, five times: a rough strip with one photo, clearer and clearer until it is whole">
+  <br><em>The real brake lever as it takes shape with 1, 3, 6, 12 and 60 photos.</em>
+</p>
+
+The points come from what the scan already has of each photo, its position (ARKit) and the silhouette of the part (Vision): whatever falls outside a
+silhouette is not part, and the rest takes its color from the photos that see it. They need no LiDAR, but show no hollows, and are only for looking at.
 
 Photos are ARKit's high-resolution frames with their pose and intrinsics. The pose gives a scale on any iPhone and the volume of the
 part, which the Mac uses later to remove the table.

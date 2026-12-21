@@ -31,6 +31,8 @@ struct GuidedShot {
     var forward: SIMD3<Double>
     var transform: simd_float4x4
     var tracking: String
+    /// Silhouette of the part in the photo, if it is already known (simulator). On the iPhone it comes later, from `MaskWorker`.
+    var mask: LiveObjectMask?
 }
 
 /// Source of guided capture: ARKit on the iPhone or the synthetic scene in the simulator.
@@ -101,6 +103,9 @@ extension simd_float4x4 {
     var position: SIMD3<Double> { SIMD3(Double(columns.3.x), Double(columns.3.y), Double(columns.3.z)) }
     /// Optical axis: the camera's −Z (ARKit and OpenGL).
     var forward: SIMD3<Double> { simd_normalize(-SIMD3(Double(columns.2.x), Double(columns.2.y), Double(columns.2.z))) }
+    var double: simd_double4x4 {
+        simd_double4x4(columns: (SIMD4<Double>(columns.0), SIMD4<Double>(columns.1), SIMD4<Double>(columns.2), SIMD4<Double>(columns.3)))
+    }
     var array: [Double] { (0..<4).flatMap { c in (0..<4).map { r in Double(self[c][r]) } } }
 }
 

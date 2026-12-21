@@ -1458,3 +1458,21 @@ Both apps had always said "0.2 (1)", so there was no way to know whether the lat
   without. It stays unordered, which also suits flipped passes and retaken photos.
 - What is worth bringing here is in [PENDING.md](PENDING.md), under Ideas.
 
+## The part appears while it is being scanned
+
+`PartCloud` (ScanCore) draws the part in colored points next to the map of the dome, on any iPhone. Tapping it shows it large, to turn it with a finger.
+
+- **How.** Each photo already has its position and its silhouette. A volume is carved with all the silhouettes, first coarse to find where the part is and then
+  only its box (about 180,000 cells), and the skin takes its color from the photos that see it from the front. What nobody has seen is not drawn.
+- **Neither the table nor the first location are trusted.** In the real scan of the lever, ARKit had placed the table 6 cm *above* the middle of the part. The place
+  and the size come from where the axes of the silhouettes cross.
+- **Accuracy**, with a 60 × 40 × 100 mm box known exactly: median error 1.5 mm. Up to 6 mm are left on top, because no photo from 15° up shows that it is
+  flat. It is for looking at: nothing goes to the Mac.
+- **Photos that do not match are left out.** What has been carved covers a good silhouette whole: in the lever, 95–100%, against 10–27% for the ones that had taken the
+  sheet for the part. The first version looked at the opposite (how much of the carved part falls in the silhouette) and discarded 42 of 60 good photos. If three
+  photos in a row place the part elsewhere, it starts over.
+- **Turning the part** on the table goes on with the same points; flipping it, or an interruption of ARKit, starts new ones.
+- **Cost** on the Mac (M4 Pro): 5 ms with the first photo and 55–90 ms with 60, once per photo and off the main thread; 0.5 ms for each drawing. In the simulator the
+  whole scan uses the same as before (0.25 cores). It stops if the iPhone gets critically hot. Not measured on a real iPhone yet.
+- The simulated camera gave its position upright; ARKit gives it in the axes of the sensor, lying on its side. It now imitates ARKit.
+
