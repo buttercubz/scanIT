@@ -13,6 +13,10 @@ scanIT is two native Swift apps and a command line tool:
 No 3D scanner, no turntable, no cloud service and no API keys inside the app. The aim is not metrology: it is a model as close to the
 real object as a phone allows, that a person can finish with a few quick corrections.
 
+<p align="center">
+  <img src="docs/images/blower-turn.gif" width="720" alt="A handheld blower turning, twice: on the left the dented reconstruction from the photos, on the right the same part rebuilt with flat faces and sharp edges">
+</p>
+
 | Photo | Segmentation | Point cloud | Reconstruction | Polished over MCP |
 |:---:|:---:|:---:|:---:|:---:|
 | <img src="docs/images/blower-1-photo.jpg" width="160" alt="Photo of a black handheld blower on the calibration sheet"> | <img src="docs/images/blower-2-segmentation.jpg" width="160" alt="The blower outlined in blue, with the rest dimmed"> | <img src="docs/images/blower-3-cloud.jpg" width="160" alt="Sparse point cloud, mostly on the printed codes"> | <img src="docs/images/blower-4-reconstructed-clay.jpg" width="160" alt="Reconstructed blower with soft edges and dents"> | <img src="docs/images/blower-5-polished-clay.jpg" width="160" alt="Rebuilt blower with flat faces, sharp edges and engraved lines"> |
@@ -84,6 +88,20 @@ raw surface comes out dented.
 
 **5. Polished over MCP.** The AI looks at the photos and the mesh, measures, rebuilds the part and checks it against the real outline in
 the photos.
+
+### Before and after, turning
+
+The same turn on both sides, recorded with ReconStudio's demo video. Only the shape is shown: color hides the dents.
+
+<p align="center">
+  <img src="docs/images/can-turn.gif" width="640" alt="An aerosol can turning, twice: the reconstruction, with ridges and a lumpy cap, and the rebuilt can, smooth and with a clean cap"><br>
+  <img src="docs/images/lever-turn.gif" width="840" alt="A brake lever turning, twice: the reconstruction, dented and with a strip of paper stuck to it, and the rebuilt lever with smooth curves and a round tip">
+</p>
+
+Full videos (20 s, also from above; the blower and the can, in color too): [blower](docs/videos/blower.mp4) ·
+[aerosol can](docs/videos/can.mp4) · [brake lever](docs/videos/lever.mp4). The blower is at the top of this page.
+
+### Side by side
 
 | | Reconstruction, with texture | Same mesh, shape only | Polished, with color |
 |---|:---:|:---:|:---:|
