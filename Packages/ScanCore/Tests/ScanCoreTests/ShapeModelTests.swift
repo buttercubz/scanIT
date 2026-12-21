@@ -5,6 +5,13 @@ import Testing
 
 @Suite("Modelo de formas exactas")
 struct ShapeModelTests {
+    static func signedVolume(_ m: TriangleMesh) -> Double {
+        (0..<m.triangleCount).reduce(0) { s, t in
+            let (a, b, c) = m.triangle(t)
+            return s + simd_dot(SIMD3<Double>(a), simd_cross(SIMD3<Double>(b), SIMD3<Double>(c))) / 6
+        }
+    }
+
     func model(_ json: String) throws -> ShapeModel { try ShapeModel.parse(Data(json.utf8)) }
 
     @Test("Expresiones con parámetros, precedencia y errores que se entienden")
@@ -48,6 +55,8 @@ struct ShapeModelTests {
         #expect(a.isWatertight && a.components.count == 1 && a.nonManifoldEdges == 0)
         let exact = 40.0 * 30 * 20 - .pi * 36 * 20
         #expect(abs(a.volume! - exact) < exact * 0.002)
+        // Con signo: las caras miran hacia fuera (del revés, el visor enseña el interior y el laminador se confunde).
+        #expect(abs(Self.signedVolume(mesh) - exact) < exact * 0.002)
         let size = a.boundsMax.simd - a.boundsMin.simd
         #expect(simd_distance(size, [40, 30, 20]) < 0.02)
         // Un agujero pasante y pocas caras: lo plano no necesita miles de triángulos.
@@ -80,6 +89,7 @@ struct ShapeModelTests {
         #expect(solid.value(solid.world([-19, 1.2, 20])) < 0)
         let mesh = try ShapeMesher.mesh(solid, options: .init(cell: 0.45))
         let a = MeshAnalyzer.analyze(mesh)
+        #expect(Self.signedVolume(mesh) > 0)
         #expect(a.isWatertight && a.nonManifoldEdges == 0 && a.components.count == 1, "bordes \(a.boundaryEdges), no-manifold \(a.nonManifoldEdges), trozos \(a.components.map(\.triangleCount))")
     }
 

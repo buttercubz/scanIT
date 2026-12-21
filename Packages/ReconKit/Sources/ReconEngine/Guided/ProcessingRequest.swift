@@ -1,16 +1,16 @@
 import Foundation
 import ScanCore
 
-/// Petición de volver a procesar una sesión que deja otro programa (Claude Code por `scanit mcp`) para que la haga
+/// Petición de volver a procesar una sesión que deja otro programa (una IA conectada por MCP) para que la haga
 /// ReconStudio: el proceso usa RealityKit y tarda minutos, así que lo lleva la app, con su cola y su progreso.
-/// `exports/processing_request.json`. La app solo la atiende si el usuario permite que el asistente cambie la pieza.
+/// `exports/processing_request.json`. La app solo la atiende si el usuario permite que la IA cambie la pieza.
 public struct ProcessingRequest: Codable, Sendable, Equatable {
     public enum Status: String, Codable, Sendable {
         /// Escrita, la app aún no la ha visto (o no está abierta).
         case pending
         /// La app la puso en cola (y excluyó las fotos pedidas).
         case accepted
-        /// La app no la hizo (el usuario no permite cambios del asistente, o ya se estaba procesando otra cosa).
+        /// La app no la hizo (el usuario no permite cambios de la IA, o ya se estaba procesando otra cosa).
         case rejected
     }
 

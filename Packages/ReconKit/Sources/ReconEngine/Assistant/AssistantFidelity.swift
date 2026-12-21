@@ -69,7 +69,6 @@ extension AssistantToolbox {
                     let image = try PartFidelity.photo(folder: folder, context: context, index: i, view: view, printed: printed)
                     parts.append(.text("Foto #\(i), \(view.rawValue):"))
                     parts.append(.image(try Self.jpeg(image), mediaType: "image/jpeg"))
-                    bumpImages()
                 } catch {
                     parts.append(.text("Foto #\(i): \(error.localizedDescription)"))
                 }
@@ -110,7 +109,6 @@ extension AssistantToolbox {
                 if check.vertexOutside.count == mesh.positions.count { scene.vertexOutside = check.vertexOutside }
                 scene.markers = check.zones.map { .init(label: $0.id, position: $0.center) }
                 parts.append(.image(try Self.png(try ViewRenderer.render(scene, view: view, mode: .fidelity)), mediaType: "image/png"))
-                bumpImages()
             }
             return parts
 
@@ -132,7 +130,6 @@ extension AssistantToolbox {
                 }
                 scene.markers = check.zones.filter { $0.caution == nil }.map { .init(label: $0.id, position: $0.center) }
                 parts.append(.image(try Self.png(try ViewRenderer.render(scene, view: view, mode: .deviation)), mediaType: "image/png"))
-                bumpImages()
             }
             return parts
 
@@ -184,12 +181,11 @@ extension AssistantToolbox {
                 scene.markers = a.holes.prefix(12).map { .init(label: $0.id, position: $0.centroid.simd) }
                     + check.thinRegions.prefix(10).map { .init(label: $0.id, position: $0.thinnestPoint.simd) }
                 parts.append(.image(try Self.png(try ViewRenderer.render(scene, view: view, mode: .thickness)), mediaType: "image/png"))
-                bumpImages()
             }
             return parts
 
         case "add_known_dimension":
-            guard editsAllowed else { return [.text("El usuario no permite que el asistente cambie el modelo.")] }
+            guard editsAllowed else { return [.text(MCPServer.notAllowed)] }
             return try addKnownDimension(args, folder: folder)
 
         default:
@@ -261,7 +257,6 @@ extension AssistantToolbox {
             label = view.displayName
         }
         let image = try ViewRenderer.render(scene, view: view, mode: mode, focus: focus)
-        bumpImages()
         return [.text("\(print ? "Pieza que se imprime" : "Reconstrucción"), vista \(label), modo \(mode.rawValue)\(note)."
                       + (scene.markers.isEmpty ? "" : " Marcas: " + scene.markers.map(\.label).joined(separator: ", "))),
                 .image(try Self.png(image), mediaType: "image/png")]
@@ -293,7 +288,7 @@ extension AssistantToolbox {
         try folder.updateManifest { $0.knownDimensions.append(KnownDimension(id: id, name: name, kind: kind, nominalMillimeters: nominal,
                                                                               toleranceMillimeters: tolerance, axis: axis)) }
         if !ids.isEmpty {
-            try DimensionMatcher.apply(DimensionMatchProposal(dimensionID: id, featureIDs: ids, explanation: ""), context: context)
+            try DimensionMatcher.apply(dimension: id, features: ids, context: context)
         }
         let saved = try folder.readManifest().knownDimensions.filter { $0.id == id }
         let mesh = context.scene.mesh.bounds
@@ -311,8 +306,7 @@ extension AssistantToolbox {
                                  previousPrep: nil, previousCropEnabled: nil, previousSilhouette: nil, touchedSilhouette: false,
                                  before: before, after: after, undone: false)
         edit.previousDimensions = manifest.knownDimensions
-        try AssistantEditLog.append(edit, folder: folder)
-        markEdited()
+        try AssistantEditLog.append(signed(edit), folder: folder)
         let measured = result?.measuredMillimeters.map { String(format: "La reconstrucción mide %.3f mm (desvío %+.3f mm, %@).", $0, $0 - nominal,
                                                                result?.status.rawValue ?? "") } ?? "Aún no se puede medir: \(result?.note ?? "sin referencias")."
         let fitting = (manifest.printPrep ?? PrintPrep()).fitToDimensions

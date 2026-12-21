@@ -3,7 +3,7 @@ import simd
 import ScanCore
 
 /// Lo que se hizo a la malla para imprimir. Se guarda en `exports/print_prep.json` junto al STL; lo leen la interfaz y
-/// el asistente.
+/// la IA.
 public struct PrintPrepReport: Codable, Sendable, Equatable {
     public struct Repair: Codable, Sendable, Equatable {
         public var holesFilled: Int

@@ -75,21 +75,20 @@ public final class StudioModel {
         /// Devolver de la Papelera un escaneo recién movido allí (en la Papelera, a su sitio).
         case restoreFromTrash(trashed: URL, original: URL)
         case cancelProcessing(URL)
-        /// Atender la petición de volver a procesar que dejó Claude Code.
+        /// Atender la petición de volver a procesar que dejó la IA.
         case acceptProcessingRequest(URL)
         case process(URL)
     }
 
     /// Lo que se ve en el centro de la ventana para la sesión elegida.
     public enum DetailMode: String, CaseIterable, Identifiable {
-        case model, photos, diagnostics, assistant
+        case model, photos, diagnostics
         public var id: String { rawValue }
         public var title: String {
             switch self {
             case .model: "Modelo"
             case .photos: "Fotos"
             case .diagnostics: "Diagnóstico"
-            case .assistant: "Asistente"
             }
         }
         public var symbol: String {
@@ -97,7 +96,6 @@ public final class StudioModel {
             case .model: "cube.transparent"
             case .photos: "photo.on.rectangle.angled"
             case .diagnostics: "stethoscope"
-            case .assistant: "sparkles"
             }
         }
     }
@@ -229,8 +227,39 @@ public final class StudioModel {
 
     public let memoryTier = ReconSettings.memoryTier()
 
-    /// Diagnóstico y asistente con LLM de la sesión seleccionada.
-    public let assistant = AssistantModel()
+    /// Diagnóstico y actividad de la IA conectada en la sesión seleccionada.
+    public let ai = AIModel()
+    /// Lo que la IA conectada puede hacer (lo lee el servidor MCP en cada llamada).
+    public var aiPermissions: AIPermissions {
+        didSet { try? aiPermissions.save(sessionsRoot) }
+    }
+    /// Enseñar en el visor el borrador del modelo mientras la IA lo dibuja.
+    public var followAI: Bool = UserDefaults.standard.object(forKey: "followAI") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(followAI, forKey: "followAI") }
+    }
+    /// La ventana para conectar una IA está abierta.
+    public var showConnectAI = false
+
+    /// Otra cosa que enseñar en el visor en lugar de la pieza actual: el borrador de la IA o la pieza en otro momento.
+    public struct StagePreview: Equatable, Sendable {
+        public enum Source: Hashable, Sendable { case draft, history(String) }
+        public var session: URL
+        public var source: Source
+        public var title: String
+    }
+    /// Momento de la línea de tiempo que el usuario está mirando.
+    public var timelinePreview: StagePreview?
+    /// Punto señalado en el visor (mm, sistema del STL).
+    public var stageMark: SIMD3<Double>?
+
+    /// Lo que manda en el visor: lo que eligió el usuario o, si la IA está dibujando, su borrador.
+    public var stagePreview: StagePreview? {
+        if let t = timelinePreview, t.session == selectedID { return t }
+        guard followAI, let id = selectedID, ai.isLive, ai.draftStamp != nil,
+              let last = ai.activity?.steps.last(where: { ["build_model", "edit_model", "fit_model", "apply_model", "use_model", "import_model", "undo_edit", "edit_mesh", "clean_remnants", "apply_print_fix", "perfect_shape"].contains($0.tool) }),
+              ["build_model", "edit_model", "fit_model"].contains(last.tool) else { return nil }
+        return StagePreview(session: id, source: .draft, title: "Borrador de \(ai.activity?.clientName ?? "la IA")")
+    }
 
     // MARK: Hoja de calibración y escala
 
@@ -270,22 +299,21 @@ public final class StudioModel {
             ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appending(path: "ReconStudio/Sessions", directoryHint: .isDirectory)
         self.sessionsRoot = root
+        aiPermissions = AIPermissions.load(root)
         let code = defaults.string(forKey: "pairingCode") ?? TransferServer.makePairingCode()
         defaults.set(code, forKey: "pairingCode")
         pairingCode = code
         // `-serviceName` (argumento de arranque) da otro nombre en la red: una copia de pruebas no se confunde con la real.
         serviceName = defaults.string(forKey: "serviceName") ?? "ReconStudio · \(Host.current().localizedName ?? "Mac")"
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        assistant.onSessionChanged = { [weak self] folder in self?.refresh(folder.root) }
-        assistant.onApplyAction = { [weak self] action, folder in self?.applyAssistantAction(action, folder: folder) }
-        // El asistente reparó algo (o se deshizo): STL, visor y estado de impresión al día.
-        assistant.onModelEdited = { [weak self] folder in
+        // Se deshizo un cambio o se corrigió una medida desde la app: STL, visor y estado de impresión al día.
+        ai.onModelEdited = { [weak self] folder in
             guard let self else { return }
-            // Lo cambió esta app: que la vigilancia de cambios de fuera no lo anuncie como de Claude Code.
+            // Lo cambió esta app: que la vigilancia de cambios de fuera no lo anuncie como de la IA.
             self.externalStamps[folder.root] = Self.externalStamps(folder)
             self.refresh(folder.root)
             self.cropRevision += 1
-            if let item = self.sessions.first(where: { $0.id == folder.root }) { self.rebuildSTL(item, because: "los cambios del asistente") }
+            if let item = self.sessions.first(where: { $0.id == folder.root }) { self.rebuildSTL(item, because: "el cambio en la pieza") }
         }
         // Carpetas de trabajo que RealityKit dejó de ejecuciones anteriores cerradas a medias.
         Task.detached(priority: .utility) { ReconRunner.sweepStaleWorkFolders() }
@@ -293,10 +321,10 @@ public final class StudioModel {
         watchExternalChanges()
     }
 
-    // MARK: - Cambios desde fuera (Claude Code con `scanit mcp`, u otra copia de la app)
+    // MARK: - Cambios desde fuera (la IA conectada por MCP, u otra copia de la app)
 
     /// Fechas de lo que cambia otro programa al retocar una sesión: el manifiesto (preparación, recorte, cotas), la lista
-    /// de cambios del asistente y el STL.
+    /// de cambios de la IA y el STL.
     @ObservationIgnored private var externalStamps: [URL: [Date?]] = [:]
     @ObservationIgnored private var externalWatch: Task<Void, Never>?
     @ObservationIgnored private var externalTick = 0
@@ -307,13 +335,15 @@ public final class StudioModel {
         }
     }
 
-    /// Cada 1,5 s mira la sesión en pantalla (y cada 6 s las demás) y, si otro programa la cambió, pone al día el visor,
+    /// Cada medio segundo mira la sesión en pantalla (y cada pocos segundos las demás) y, si otro programa la cambió, pone al día el visor,
     /// la comprobación para imprimir y la lista de cambios, y avisa de qué cambió. Lo que hace la propia app no cuenta.
     private func watchExternalChanges() {
         externalWatch?.cancel()
         externalWatch = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.5))
+                try? await Task.sleep(for: .seconds(0.5))
+                if let folder = self?.selected?.folder { self?.ai.load(folder: folder) }
+                self?.ai.poll()
                 self?.checkExternalChanges()
             }
         }
@@ -321,43 +351,43 @@ public final class StudioModel {
 
     func checkExternalChanges() {
         externalTick += 1
-        let all = externalTick % 4 == 0
+        let all = externalTick % 12 == 0
         for item in sessions where all || item.id == selectedID {
             if let request = ProcessingRequest.load(item.folder), request.status == .pending { handle(request, for: item) }
             let now = Self.externalStamps(item.folder)
             let before = externalStamps[item.id]
             externalStamps[item.id] = now
-            // Primera vez, sin cambios, o lo está cambiando esta app (proceso, STL, asistente): nada que hacer.
+            // Primera vez, sin cambios, o lo está cambiando esta app (proceso, STL): nada que hacer.
             guard let before, before != now, !refreshingSTL.contains(item.id), !isQueuedOrProcessing(item.id),
-                  runningSessionID != item.id, !assistant.isRunning(item.folder) else { continue }
+                  runningSessionID != item.id else { continue }
             let editsChanged = before[1] != now[1]
             refresh(item.id)
             guard editsChanged else { continue }
             let log = AssistantEditLog.load(item.folder)
             if item.id == selectedID {
                 cropRevision += 1
-                assistant.loadEdits(folder: item.folder)
             }
             guard let last = log.last else { continue }
             let what = last.undone ? "deshizo \(last.id) «\(last.title)»" : "aplicó \(last.id) «\(last.title)»"
+            let who = last.author ?? "La IA"
             let size = last.after.map(\.sizeMillimeters).flatMap { $0.count == 3 ? String(format: " · %.1f × %.1f × %.1f mm", $0[0], $0[1], $0[2]) : nil } ?? ""
             if item.id == selectedID {
-                say("Claude \(what)\(size)")
+                say("\(who) \(what)\(size)")
             } else {
-                say("Claude \(what) en «\(item.manifest.name)»", actionTitle: "Abrir", action: .openSession(item.id))
+                say("\(who) \(what) en «\(item.manifest.name)»", actionTitle: "Abrir", action: .openSession(item.id))
             }
         }
     }
 
-    /// Claude Code pidió volver a procesar: se hace solo si el usuario permite que el asistente cambie la pieza; si no,
+    /// La IA pidió volver a procesar: se hace solo si el usuario le permite cambiar la pieza; si no,
     /// se le pregunta con un aviso.
     private func handle(_ request: ProcessingRequest, for item: SessionItem) {
-        guard assistant.editsAllowed else {
+        guard aiPermissions.edits else {
             var request = request
             request.status = .rejected
-            request.message = "en ReconStudio está apagado «Permitir que repare la pieza»: el usuario decide desde el aviso de la app"
+            request.message = "el usuario no permite que la IA cambie la pieza: decide él desde el aviso de la app"
             try? request.save(item.folder)
-            say("Claude pide volver a procesar «\(item.manifest.name)»" + (request.reason.isEmpty ? "" : ": \(request.reason)"),
+            say("La IA pide volver a procesar «\(item.manifest.name)»" + (request.reason.isEmpty ? "" : ": \(request.reason)"),
                 actionTitle: "Procesar", action: .acceptProcessingRequest(item.id))
             return
         }
@@ -381,7 +411,7 @@ public final class StudioModel {
                 }
             }
             refresh(id)
-            assistant.invalidate(folder: item.folder)
+            ai.invalidate(folder: item.folder)
         }
         if let detail = request.detail.flatMap(ReconSettings.Detail.init(rawValue:)) { detailOverride[id] = detail }
         request.status = .accepted
@@ -389,9 +419,9 @@ public final class StudioModel {
         try? request.save(item.folder)
         let what = "volver a procesar «\(item.manifest.name)»" + (request.detail.map { " (detalle \($0))" } ?? "")
             + (request.excludePhotos.isEmpty ? "" : " sin \(request.excludePhotos.count) foto(s)")
-        log.append(LogLine(kind: .info, text: "Claude → \(what)" + (request.reason.isEmpty ? "" : ": \(request.reason)")))
+        log.append(LogLine(kind: .info, text: "IA → \(what)" + (request.reason.isEmpty ? "" : ": \(request.reason)")))
         process(id)
-        say("Claude pidió \(what)", actionTitle: id == selectedID ? nil : "Abrir", action: id == selectedID ? nil : .openSession(id))
+        say("La IA pidió \(what)", actionTitle: id == selectedID ? nil : "Abrir", action: id == selectedID ? nil : .openSession(id))
     }
 
     /// Añade las fotos (con su máscara y su profundidad) de otro escaneo de la misma pieza a este, para reconstruirlo todo
@@ -407,7 +437,7 @@ public final class StudioModel {
             do {
                 let report = try await Task.detached(priority: .userInitiated) { try SessionMerge.merge(into: to, from: from) }.value
                 refresh(destination)
-                assistant.invalidate(folder: to)
+                ai.invalidate(folder: to)
                 log.append(LogLine(kind: .info, text: "«\(dest.manifest.name)» ← «\(src.manifest.name)»: \(report.text)"))
                 say("Añadidas a «\(dest.manifest.name)»: \(report.text). Procésalo para reconstruirlo todo junto",
                     actionTitle: "Procesar", action: .process(destination))
@@ -524,6 +554,9 @@ public final class StudioModel {
         guard id != selectedID else { return }
         selectedID = id
         pickedPoints = []
+        timelinePreview = nil
+        stageMark = nil
+        if let folder = selected?.folder { ai.load(folder: folder) }
         loadCachedQuality()
         if let s = selected, let saved = ReconSettings.load(from: s.folder.exportsDirectory.appending(path: "recon_settings.json")) {
             settings = saved
@@ -629,7 +662,7 @@ public final class StudioModel {
             say("No se pudo mover «\(name)» a la Papelera: \(error.localizedDescription)")
             return
         }
-        assistant.invalidate(folder: item.folder)
+        ai.invalidate(folder: item.folder)
         if wasSelected {
             // El siguiente de la lista (o el anterior si era el último), no el primero: como en el Finder o Fotos.
             let index = sessions.firstIndex { $0.id == id } ?? 0
@@ -991,7 +1024,7 @@ public final class StudioModel {
                 say(text + ". Las máscaras se usarán al volver a procesar")
                 refresh(id)
                 if let carve, carve.removedPartVertices > 0 {
-                    assistant.invalidate(folder: folder)
+                    ai.invalidate(folder: folder)
                     cropRevision += 1
                     if let item = sessions.first(where: { $0.id == id }) { rebuildSTL(item, because: "sin restos de hoja") }
                 }
@@ -1007,14 +1040,14 @@ public final class StudioModel {
     private func mutateSelected(invalidating: Bool = false, _ body: (inout SessionManifest) -> Void) -> Bool {
         guard let s = selected else { return false }
         // Volver a poner el mismo valor (un selector que se reafirma al redibujarse) no es un cambio: no se guarda ni
-        // se da por desfasada la revisión del asistente.
+        // se da por desfasado el diagnóstico.
         var probe = s.manifest
         body(&probe)
         if probe == s.manifest { return true }
         do {
             try s.folder.updateManifest(body)
             refresh(s.id)
-            if invalidating { assistant.invalidate(folder: s.folder) }
+            if invalidating { ai.invalidate(folder: s.folder) }
             return true
         } catch {
             say("No se pudo guardar el cambio: \(error.localizedDescription)")
@@ -1096,8 +1129,8 @@ public final class StudioModel {
                 if record?.cancelled == true {
                     phase = .cancelled
                 } else {
-                    // La malla es nueva: el diagnóstico y el informe del asistente en memoria ya no valen.
-                    assistant.invalidate(folder: item.folder)
+                    // La malla es nueva: el diagnóstico y lo calculado antes ya no vale.
+                    ai.invalidate(folder: item.folder)
                     refresh(id)
                     // Las escalas se recalculan una detrás de otra y ANTES de pasar a la siguiente de la cola: en paralelo
                     // competirían por memoria con la siguiente reconstrucción y se pisarían al guardar.
@@ -1202,50 +1235,8 @@ public final class StudioModel {
         enqueueAuto(id, announce: true)
     }
 
-    /// Detalle de reconstrucción pedido para el próximo proceso de una sesión (p. ej. por el asistente).
+    /// Detalle de reconstrucción pedido para el próximo proceso de una sesión (p. ej. por la IA).
     private var detailOverride: [URL: ReconSettings.Detail] = [:]
-
-    /// Aplica un cambio que propuso el asistente (el usuario pulsó «Aplicar»).
-    func applyAssistantAction(_ action: ProposedAction, folder: SessionFolder) {
-        if selectedID != folder.root { select(folder.root) }
-        guard selectedID == folder.root else { return }
-        log.append(LogLine(kind: .info, text: "Asistente → «\(action.title)»"))
-        switch action.kind {
-        case .recalculateScaleWithSheet:
-            Task { await estimateMarkerScale(for: folder) }
-        case .preferScaleSource:
-            if let source = ScaleSource(rawValue: action.value) { setPreferredScale(source) }
-        case .setCrop:
-            setCropEnabled(action.value == "true")
-        case .setAlignToSheet:
-            setAlignToSheet(action.value == "true")
-        case .excludePhotos:
-            let indices = Set(action.value.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) })
-            let changed = mutateSelected(invalidating: true) { m in
-                for i in m.shots.indices where indices.contains(m.shots[i].index) {
-                    m.shots[i].excluded = true
-                    m.shots[i].exclusionReason = Curation.manualExclusionReason
-                }
-            }
-            if changed {
-                say("\(indices.count) foto(s) excluidas: vuelve a procesar para que cuenten", actionTitle: nil, action: nil)
-            }
-        case .reprocess:
-            if let detail = ReconSettings.Detail(rawValue: action.value) { detailOverride[folder.root] = detail }
-            process(folder.root)
-        case .setSurfaceCompensation, .setStraighten, .setFitToDimensions:
-            guard let current = selected?.manifest else { return }
-            var prep = current.printPrep ?? PrintPrep()
-            switch action.kind {
-            case .setSurfaceCompensation:
-                prep.surface = action.value == "auto" ? .auto : action.value == "off" ? .off
-                    : Double(action.value.replacingOccurrences(of: ",", with: ".")).map { .manual($0) } ?? prep.surface
-            case .setStraighten: prep.straighten = action.value == "true"
-            default: prep.fitToDimensions = action.value == "true"
-            }
-            setPrintPrep(prep)
-        }
-    }
 
     private func enqueueAuto(_ id: URL, announce: Bool) {
         guard sessions.contains(where: { $0.id == id }) else { return }
@@ -1328,7 +1319,7 @@ public final class StudioModel {
         autoProgress = nil
         runningSessionID = nil
         reconBusy.value = false
-        assistant.invalidate(folder: item.folder)
+        ai.invalidate(folder: item.folder)
         refresh(id)
         if selectedID == id { pickedPoints = [] }
         let name = item.manifest.name
@@ -1347,15 +1338,6 @@ public final class StudioModel {
             }
             for w in report.warnings { log.append(LogLine(kind: .warning, text: w)) }
             say("«\(name)» lista para imprimir: \(size)", actionTitle: "Mostrar STL", action: .reveal(item.folder.scaledSTLURL))
-            // Procesamiento con IA: el asistente deja la pieza lo mejor posible y la app rehace el STL al terminar.
-            if assistant.improveAfterProcessing {
-                if assistant.canRun {
-                    log.append(LogLine(kind: .info, text: "Mejorando con IA (\(assistant.provider.displayName) · \(assistant.model))…"))
-                    assistant.review(folder: item.folder, goal: .improve)
-                } else {
-                    log.append(LogLine(kind: .warning, text: "«Mejorar con IA» está activado, pero falta elegir proveedor, modelo y clave en Asistente"))
-                }
-            }
             notify(title: "STL listo", body: "«\(name)» · \(size)\(tolerance.isEmpty ? "" : " " + tolerance) · escala \(scale)")
             server?.sendFeedback(LiveFeedback(sessionID: item.manifest.sessionID, receivedShots: item.manifest.shots.count,
                                               status: "STL listo en el Mac · \(size)\(tolerance.isEmpty ? "" : " · " + tolerance)", hints: report.warnings,
@@ -1411,7 +1393,7 @@ public final class StudioModel {
         guard let s = selected else { return }
         do {
             try PartGeometry.setCropEnabled(enabled, folder: s.folder)
-            assistant.invalidate(folder: s.folder)
+            ai.invalidate(folder: s.folder)
             refresh(s.id)
             cropRevision += 1
             if let item = sessions.first(where: { $0.id == s.id }) {
@@ -1442,7 +1424,7 @@ public final class StudioModel {
                               e.factor, e.residualRMSMillimeters, e.residualP90Millimeters, e.shotsUsed)
             log.append(LogLine(kind: .info, text: text))
             if !quiet { say(text) }
-            assistant.invalidate(folder: folder)
+            ai.invalidate(folder: folder)
             refresh(folder.root)
         } catch {
             log.append(LogLine(kind: .warning, text: "Escala LiDAR: \(error.localizedDescription)"))
@@ -1470,7 +1452,7 @@ public final class StudioModel {
                 + (e.checks.map { String(format: " · comprobada con marcadores apartados ±%.2f %%", $0.scaleRMS * 100) } ?? "")
             log.append(LogLine(kind: .info, text: text))
             if !quiet { say(text) }
-            assistant.invalidate(folder: folder)
+            ai.invalidate(folder: folder)
             refresh(folder.root)
         } catch {
             log.append(LogLine(kind: .warning, text: "Hoja de calibración: \(error.localizedDescription)"))
@@ -1544,7 +1526,7 @@ public final class StudioModel {
             do {
                 let report = try await Task.detached(priority: .userInitiated) { try ReferencePart.compare(folder: folder) }.value
                 referenceChecks[id] = report
-                assistant.invalidate(folder: folder)
+                ai.invalidate(folder: folder)
                 if let e = report.meanAbsoluteError {
                     log.append(LogLine(kind: .output, text: String(format: "Pieza de referencia: error medio %.2f mm", e)))
                 }
@@ -1599,7 +1581,7 @@ public final class StudioModel {
     }
 
     public func setPreferredScale(_ source: ScaleSource?) {
-        // Elegir la que ya manda no cambia nada (antes se guardaba igualmente y borraba la revisión del asistente).
+        // Elegir la que ya manda no cambia nada (antes se guardaba igualmente y borraba lo calculado).
         guard let current = selected?.manifest, source != current.effectiveScale.source else { return }
         mutateSelected(invalidating: true) { $0.preferredScaleSource = source }
     }
@@ -1638,7 +1620,7 @@ public final class StudioModel {
     }
 
     /// Preparación para imprimir de la sesión elegida (reparar, compensar la superficie, cotas, enderezar). Se guarda
-    /// en la sesión y rehace el STL: el STL, el 3MF, la estimación y el asistente usan siempre lo mismo.
+    /// en la sesión y rehace el STL: el STL, el 3MF, la estimación y la IA usan siempre lo mismo.
     public func setPrintPrep(_ prep: PrintPrep) {
         guard let s = selected, (s.manifest.printPrep ?? PrintPrep()) != prep,
               mutateSelected(invalidating: true, { $0.printPrep = prep }),
@@ -1662,7 +1644,7 @@ public final class StudioModel {
     @ObservationIgnored var printStatusKeys: [URL: AnyHashable] = [:]
 
     /// Calcula la comprobación (reparación + paredes finas) y la estimación con los ajustes de ahora, y deja la
-    /// comprobación en `exports/print_check.json` (el asistente la lee).
+    /// comprobación en `exports/print_check.json` (la IA la lee).
     nonisolated static func computePrintStatus(folder: SessionFolder, minWall: Double, material: PrintMaterial,
                                                adjust: PrintAdjust.Options) throws -> PrintStatus {
         let prepared = try PrintPart.prepare(folder: folder)

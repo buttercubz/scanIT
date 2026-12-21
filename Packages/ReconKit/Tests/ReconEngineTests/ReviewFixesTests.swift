@@ -179,38 +179,6 @@ struct EngineReviewFixesTests {
         let value = try JSONValue.parse(Data(#"{"indices":[99999999999999999999999, 3, 2.9]}"#.utf8))
         #expect(value["indices"]?.array?.compactMap(\.int) == [3, 2])
     }
-
-    @Test func claudeRequestsUseAutomaticCachingAndCountCachedTokens() async throws {
-        let transport = MockTransport([
-            (200, #"{"model":"claude-opus-5-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":120,"cache_read_input_tokens":24000,"cache_creation_input_tokens":900,"output_tokens":50}}"#),
-        ])
-        let provider = ClaudeProvider(apiKey: "k", transport: transport)
-        let result = try await provider.start(system: "s", tools: [], user: [.text("hola")])
-        #expect(try transport.body(0)["cache_control"]?["type"]?.string == "ephemeral")
-        // Entrada total = sin caché + leída + escrita; el coste cobra cada parte a su precio.
-        #expect(result.usage == TokenUsage(input: 25020, output: 50, cacheRead: 24000, cacheWrite: 900))
-        let cost = try #require(Pricing.estimateCostUSD(result.usage, model: "claude-opus-5-5"))
-        #expect(abs(cost - (120 * 4 + 24000 * 0.20 + 900 * 4 * 1.25 + 50 * 20) / 1_000_000) < 1e-12)
-    }
-
-    @Test func transientProviderErrorsAreRetried() async throws {
-        let transport = MockTransport([
-            (529, #"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#),
-            (200, #"{"model":"claude-opus-5-5","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#),
-        ])
-        transport.retryDelays = [0, 0]
-        let provider = ClaudeProvider(apiKey: "k", transport: transport)
-        let result = try await provider.start(system: "s", tools: [], user: [.text("hola")])
-        #expect(result.text == "ok")
-        // El historial no se duplicó con el reintento: un mensaje de usuario y la respuesta.
-        #expect(await provider.transcript.count == 2)
-        // Un error que no es pasajero no se reintenta.
-        let denied = MockTransport([(401, "{}"), (200, "{}")])
-        denied.retryDelays = [0, 0]
-        await #expect(throws: ProviderError.self) {
-            _ = try await ClaudeProvider(apiKey: "k", transport: denied).start(system: "s", tools: [], user: [.text("hola")])
-        }
-    }
 }
 
 /// Mallas de prueba (copia mínima de las de ScanCoreTests, que no se pueden importar desde aquí).

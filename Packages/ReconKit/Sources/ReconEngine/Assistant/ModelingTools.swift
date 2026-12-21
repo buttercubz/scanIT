@@ -130,7 +130,6 @@ extension AssistantToolbox {
                 if !best.isEmpty { z.text += " Fotos que mejor lo ven: " + best.map { "#\($0)" }.joined(separator: ", ") + "." }
                 picture = z
             }
-            bumpImages()
             look(photo: picture.photo, center: picture.center, radius: picture.radius)
             return [.text(picture.text + (name == "face_photo" ? " Coordenadas en el sistema \(local)." : "")), .image(try Self.jpeg(picture.image), mediaType: "image/jpeg")]
 
@@ -161,7 +160,6 @@ extension AssistantToolbox {
                 }
             }
             guard sets.contains(where: { !$0.isEmpty }) else { return [.text(text)] }
-            bumpImages()
             return [.text(text), .image(try Self.png(try PhotoTools.drawSections(sets, plane: plane)), mediaType: "image/png")]
 
         case "build_model":
@@ -195,6 +193,8 @@ extension AssistantToolbox {
             var saved = try ModelWorkshop.setDraft(ShapeModel.parse(JSONValue.object(json).data()), folder: folder)
             // Las medidas que no cambiaron siguen siendo las ajustadas.
             saved.exact.sigmas = exact.sigmas.filter { saved.exact.model?.params[$0.key]?.value == model.params[$0.key]?.value }
+            // Añadir detalles no deshace el ajuste.
+            saved.exact.fittedAt = saved.exact.sigmas.isEmpty ? nil : exact.fittedAt
             try saved.exact.save(folder, mesh: saved.mesh)
             return try await present(saved, args)
 
@@ -213,6 +213,7 @@ extension AssistantToolbox {
             let report = try ModelWorkshop.fit(names: wanted, folder: folder) { [onProgress] i, stats in
                 onProgress?(String(format: "Vuelta %d: error %.2f mm", i, stats.median))
             }
+            tell(String(format: "Encaja con las fotos a %.2f mm", report.result.after.median))
             var text = String(format: "Ajustado en %.1f s con %d fotos y las cámaras recolocadas.\n", report.seconds, report.result.after.photos)
             text += "Antes: " + Self.statsText(report.result.before) + "\nAhora: " + Self.statsText(report.result.after) + scanReference(folder) + "\n"
             for (i, n) in report.names.enumerated() {
@@ -227,11 +228,11 @@ extension AssistantToolbox {
             return [.text(text)] + (try draftImage(report.mesh, args))
 
         case "apply_model", "use_model", "import_model":
-            guard editsAllowed else { return [.text("El usuario no permite que la IA cambie la pieza.")] }
+            guard editsAllowed else { return [.text(MCPServer.notAllowed)] }
             return try applyModel(name, args, folder: folder)
 
         case "set_scale":
-            guard editsAllowed else { return [.text("El usuario no permite que la IA cambie la pieza.")] }
+            guard editsAllowed else { return [.text(MCPServer.notAllowed)] }
             return try await setScale(args, folder: folder)
 
         case "export_part":
@@ -327,7 +328,6 @@ extension AssistantToolbox {
 
     private func draftImage(_ mesh: TriangleMesh, _ args: JSONValue) throws -> [ContentPart] {
         guard let view = (args["view"]?.string ?? "iso") == "none" ? nil : ViewRenderer.View(rawValue: args["view"]?.string ?? "iso") else { return [] }
-        bumpImages()
         return [.image(try Self.png(try ViewRenderer.render(ViewRenderer.Scene(mesh: mesh), view: view, mode: .shaded)), mediaType: "image/png")]
     }
 
@@ -336,6 +336,10 @@ extension AssistantToolbox {
         var text = String(format: "Borrador guardado: %.2f × %.2f × %.2f mm, base en z = %.2f. Aún no se imprime (apply_model).\n", s.x, s.y, s.z, b.min.z)
         do {
             let c = try ModelWorkshop.compareDraft(saved.exact, folder: context.folder)
+            var measured = saved.exact
+            measured.medianError = c.stats.median
+            try measured.save(context.folder, mesh: saved.mesh)
+            tell(String(format: "A %.2f mm de las fotos, antes de ajustar", c.stats.median))
             text += "Frente a las fotos: " + Self.statsText(c.stats) + scanReference(context.folder) + "\n" + Self.zonesText(c.zones)
         } catch { text += "No se pudo comparar con las fotos: \(error.localizedDescription).\n" }
         if saved.exact.sigmas.isEmpty, !saved.exact.model!.fittable.isEmpty { text += "Siguiente: fit_model para que las medidas salgan de las fotos." }
@@ -390,10 +394,11 @@ extension AssistantToolbox {
             try folder.updateManifest { $0.printPrep = old }
             throw error
         }
-        let edit = AssistantEdit(id: "E\(AssistantEditLog.load(folder).count + 1)", date: Date(), tool: name, title: title, reason: args["reason"]?.string ?? "",
+        var edit = AssistantEdit(id: "E\(AssistantEditLog.load(folder).count + 1)", date: Date(), tool: name, title: title, reason: args["reason"]?.string ?? "",
                                  previousPrep: old, previousCropEnabled: nil, previousSilhouette: nil, touchedSilhouette: false, before: before, after: after, undone: false)
-        try AssistantEditLog.append(edit, folder: folder)
-        markEdited()
+        edit.photoError = prep.exactModel.flatMap { ExactModel.load(folder, id: $0)?.medianError }
+        try AssistantEditLog.append(signed(edit), folder: folder)
+        if after.sizeMillimeters.count == 3 { tell(String(format: "Ahora mide %.1f × %.1f × %.1f mm", after.sizeMillimeters[0], after.sizeMillimeters[1], after.sizeMillimeters[2])) }
         return [.text("Aplicado \(edit.id) «\(title)»\(prep.exactModel.map { " (versión \($0))" } ?? "").\nAntes: \(before.text)\nDespués: \(after.text)\n"
                       + notes.joined(separator: "\n") + "\nLa malla escaneada sigue intacta: undo_edit \(edit.id) vuelve a ella.")]
     }
@@ -435,8 +440,8 @@ extension AssistantToolbox {
         var edit = AssistantEdit(id: "E\(AssistantEditLog.load(folder).count + 1)", date: Date(), tool: "set_scale", title: title, reason: args["reason"]?.string ?? "",
                                  previousPrep: nil, previousCropEnabled: nil, previousSilhouette: nil, touchedSilhouette: false, before: before, after: after, undone: false)
         edit.previousScale = saved
-        try AssistantEditLog.append(edit, folder: folder)
-        markEdited()
+        try AssistantEditLog.append(signed(edit), folder: folder)
+        tell(String(format: "La pieza cambia de tamaño un %+.1f %%", (now.factor / old.factor - 1) * 100))
         return [.text("Aplicado \(edit.id) «\(title)»: " + String(format: "la pieza cambia de tamaño un %+.2f %%.", (now.factor / old.factor - 1) * 100)
                       + "\nAntes: \(before.text)\nDespués: \(after.text)\nSe deshace con undo_edit \(edit.id).")]
     }

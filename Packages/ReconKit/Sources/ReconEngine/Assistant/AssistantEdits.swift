@@ -2,7 +2,7 @@ import Foundation
 import ScanCore
 import simd
 
-/// Un cambio que hizo el asistente por su cuenta. Solo toca cómo se prepara la pieza para imprimir (reparar, compensar
+/// Un cambio en la pieza que hizo una IA conectada (o el usuario, al corregir una medida). Solo toca cómo se prepara la pieza para imprimir (reparar, compensar
 /// la superficie, ajustar a las cotas, enderezar, pieza de revolución), el recorte y la limpieza de restos: la malla
 /// reconstruida nunca se modifica, así que todo se puede deshacer. Se guarda en `exports/assistant_edits.json`.
 public struct AssistantEdit: Codable, Sendable, Equatable, Identifiable {
@@ -21,6 +21,10 @@ public struct AssistantEdit: Codable, Sendable, Equatable, Identifiable {
     public var undone: Bool
     /// Cotas antes de añadir una (`add_known_dimension`).
     public var previousDimensions: [KnownDimension]? = nil
+    /// Quién lo hizo: "Claude", "Codex", "Tú"…
+    public var author: String? = nil
+    /// Error típico de la pieza frente a su contorno en las fotos después del cambio (mm), si se midió.
+    public var photoError: Double? = nil
     /// Escala antes de cambiarla (`set_scale`).
     public var previousScale: ScaleState? = nil
 
@@ -79,29 +83,31 @@ public enum AssistantEditLog {
 
     /// Añade un cambio y guarda cómo quedó la pieza (y, con el primero, cómo estaba): la línea de tiempo de la app la enseña
     /// en cualquier punto sin rehacer nada. Hay que llamarlo con el cambio ya aplicado.
-    static func append(_ edit: AssistantEdit, folder: SessionFolder) throws {
+    public static func append(_ edit: AssistantEdit, folder: SessionFolder) throws {
         var edits = load(folder)
         edits.append(edit)
         try save(edits, folder: folder)
-        guard let (_, mesh) = try? snapshot(folder: folder) else { return }
-        try? FileManager.default.createDirectory(at: historyDirectory(folder), withIntermediateDirectories: true)
-        try? ExactModel.write(mesh, to: historyURL(folder, edit.id))
+        keep(edit.id, folder: folder)
         // Las más antiguas se van: son unos MB cada una.
-        for old in edits.dropLast(40) { try? FileManager.default.removeItem(at: historyURL(folder, old.id)) }
+        for old in edits.dropLast(40) { ExactModel.remove(folder, id: old.id, in: .history) }
     }
 
-    static func historyDirectory(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "ai_history", directoryHint: .isDirectory) }
-    static func historyURL(_ folder: SessionFolder, _ id: String) -> URL { historyDirectory(folder).appending(path: "\(id).mesh") }
-
-    /// La pieza (mm, sistema del STL de entonces) justo después de ese cambio; con `"E0"`, antes del primero.
-    public static func historyMesh(_ folder: SessionFolder, _ id: String) -> TriangleMesh? { ExactModel.read(historyURL(folder, id)) }
-
     /// Antes del primer cambio, la pieza tal como la dejó el escaneo.
-    static func keepOriginal(_ folder: SessionFolder) {
-        guard !FileManager.default.fileExists(atPath: historyURL(folder, "E0").path), load(folder).allSatisfy(\.undone),
-              let (_, mesh) = try? snapshot(folder: folder) else { return }
-        try? FileManager.default.createDirectory(at: historyDirectory(folder), withIntermediateDirectories: true)
-        try? ExactModel.write(mesh, to: historyURL(folder, "E0"))
+    public static func keepOriginal(_ folder: SessionFolder) {
+        guard load(folder).allSatisfy(\.undone), ExactModel.load(folder, id: "E0", in: .history) == nil else { return }
+        keep("E0", folder: folder)
+    }
+
+    /// La pieza que se imprime ahora, guardada con su sitio (sigue valiendo si se vuelve a procesar).
+    private static func keep(_ id: String, folder: SessionFolder) {
+        guard let prepared = try? PrintPart.prepare(folder: folder), let data = try? Data(contentsOf: folder.posesURL),
+              let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) else { return }
+        var frame = prepared.part.frame
+        frame.translation.z -= prepared.bedShift
+        let n = ExactModel.numbers(frame)
+        try? ExactModel(id: id, date: Date(), model: nil, importedFrom: nil, rotation: n.rotation, scale: frame.scale, translation: n.translation,
+                        anchors: ModelWorkshop.anchors(poses), sigmas: [:], medianError: nil, scanError: nil, fittedAt: nil)
+            .save(folder, mesh: prepared.part.mesh, in: .history)
     }
 
     /// Deshace un cambio (`"last"`: el último sin deshacer) y, si no era el último, antes los que vinieron después (cada
@@ -226,6 +232,13 @@ extension AssistantToolbox {
         ]
     }
 
+    /// El cambio, con quién lo hizo.
+    func signed(_ edit: AssistantEdit) -> AssistantEdit {
+        var e = edit
+        e.author = author
+        return e
+    }
+
     /// `nil` si la herramienta no es de edición.
     func runEdit(_ name: String, _ args: JSONValue) async throws -> [ContentPart]? {
         let folder = context.folder
@@ -235,7 +248,6 @@ extension AssistantToolbox {
             var parts: [ContentPart] = [.text("Pieza para imprimir: " + snapshot.text)]
             if let view = args["view"]?.string.flatMap(ViewRenderer.View.init) {
                 let image = try ViewRenderer.render(ViewRenderer.Scene(mesh: mesh), view: view, mode: .shaded)
-                bumpImages()
                 parts.append(.image(try Self.png(image), mediaType: "image/png"))
             }
             return parts
@@ -264,7 +276,6 @@ extension AssistantToolbox {
                 var scene = ViewRenderer.Scene(mesh: mesh)
                 scene.vertexDeviation = deviation
                 parts.append(.image(try Self.png(try ViewRenderer.render(scene, view: view, mode: .deviation)), mediaType: "image/png"))
-                bumpImages()
             }
             return parts
 
@@ -284,30 +295,28 @@ extension AssistantToolbox {
             if simd_length(SIMD2(dir.x, dir.y)) < 1e-3 { dir = SIMD3(0.3, -0.3, 1) }
             let image = try ViewRenderer.render(scene, view: .iso, mode: mode, size: CGSize(width: 960, height: 960),
                                                 focus: .init(center: center, radius: r * 1.4, direction: dir))
-            bumpImages()
             return [.text(String(format: "Zona de Ø %.1f mm en (%.1f, %.1f, %.1f), modo %@.", 2 * r, c[0], c[1], c[2], mode.rawValue)),
                     .image(try Self.png(image), mediaType: "image/png")]
 
         case "list_edits":
             let edits = AssistantEditLog.load(folder)
-            guard !edits.isEmpty else { return [.text("Aún no hay cambios del asistente en esta sesión.")] }
+            guard !edits.isEmpty else { return [.text("Aún no hay cambios en esta sesión.")] }
             return [.text(edits.map { e in
                 "\(e.id) · \(e.title)\(e.undone ? " (DESHECHO)" : "") — \(e.reason)\n  antes: \(e.before?.text ?? "?")\n  después: \(e.after?.text ?? "?")"
             }.joined(separator: "\n"))]
 
         case "apply_print_fix", "clean_remnants", "set_crop", "edit_mesh", "perfect_shape":
             guard editsAllowed else {
-                return [.text("El usuario no permite que el asistente cambie el modelo. Usa propose_action para proponerlo.")]
+                return [.text(MCPServer.notAllowed)]
             }
             return try await applyEdit(name, args, folder: folder)
 
         case "undo_edit":
-            guard editsAllowed else { return [.text("El usuario no permite que el asistente cambie el modelo.")] }
+            guard editsAllowed else { return [.text(MCPServer.notAllowed)] }
             let wanted = args["id"]?.string ?? "last"
             guard let edit = try AssistantEditLog.undo(wanted, folder: folder) else {
                 throw ToolError.badArguments("no hay ningún cambio \(wanted) sin deshacer")
             }
-            markEdited()
             let (now, _) = try AssistantEditLog.snapshot(folder: folder)
             return [.text("Deshecho «\(edit.title)». Ahora: " + now.text)]
 
@@ -445,8 +454,7 @@ extension AssistantToolbox {
         }
         let (after, _) = try AssistantEditLog.snapshot(folder: folder)
         edit.after = after
-        try AssistantEditLog.append(edit, folder: folder)
-        markEdited()
+        try AssistantEditLog.append(signed(edit), folder: folder)
         var local = ""
         if let zone = localZone, let now = try? Self.localDeviation(folder: folder, center: zone.center, radius: zone.radius) {
             local = String(format: "\nEn la zona: desviación máxima %.2f → %.2f mm.", zone.before, now)

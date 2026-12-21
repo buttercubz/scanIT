@@ -5,13 +5,18 @@ import ScanCore
 import simd
 import UniformTypeIdentifiers
 
-/// Hallazgo estructurado del asistente (herramienta `report_findings`).
-public struct AssistantFinding: Codable, Sendable, Equatable {
+/// Algo que la IA dejó dicho sobre la pieza (`report_findings`): lo que ve el usuario en «Qué revisar».
+public struct AIFinding: Codable, Sendable, Equatable {
+    /// critical, warning o info.
     public var severity: String
-    public var category: String
     public var title: String
-    public var evidence: [String]
     public var recommendation: String
+    /// Dónde está (mm, sistema del STL), para señalarlo en el visor.
+    public var at: [Double]?
+
+    public init(severity: String, title: String, recommendation: String, at: [Double]? = nil) {
+        self.severity = severity; self.title = title; self.recommendation = recommendation; self.at = at
+    }
 }
 
 public struct RecaptureStep: Codable, Sendable, Equatable {
@@ -19,63 +24,43 @@ public struct RecaptureStep: Codable, Sendable, Equatable {
     public var how: String
 }
 
-/// Propuesta de emparejar una cota conocida con rasgos detectados; el usuario la confirma.
-public struct DimensionMatchProposal: Codable, Sendable, Equatable, Identifiable {
-    public var id: String { dimensionID + ":" + featureIDs.joined(separator: ",") }
-    public var dimensionID: String
-    public var featureIDs: [String]
-    public var explanation: String
-}
+/// Lo último que la IA conectada le dijo al usuario sobre un escaneo (`exports/ai_report.json`).
+public struct AIReport: Codable, Sendable, Equatable {
+    public var author: String
+    public var date: Date
+    public var summary: String
+    public var findings: [AIFinding]
+    public var recapturePlan: [RecaptureStep]
 
-/// Algo que el asistente propone CAMBIAR en la sesión. No se aplica solo: la app lo enseña con un botón «Aplicar».
-public struct ProposedAction: Codable, Sendable, Equatable, Identifiable {
-    public enum Kind: String, Codable, Sendable, CaseIterable {
-        /// Recalcular la escala por la hoja con las medidas A–B/C–D guardadas.
-        case recalculateScaleWithSheet = "recalculate_scale_with_sheet"
-        /// Usar otra fuente de escala (`value`: markers, lidar, caliper, arkit).
-        case preferScaleSource = "prefer_scale_source"
-        /// Aislar la pieza del entorno (`value`: true/false).
-        case setCrop = "set_crop"
-        /// Apoyarla como estaba sobre la hoja (`value`: true/false).
-        case setAlignToSheet = "set_align_to_sheet"
-        /// Excluir fotos (`value`: índices separados por comas) y volver a procesar.
-        case excludePhotos = "exclude_photos"
-        /// Volver a procesar con otro detalle (`value`: reduced, medium, full, raw).
-        case reprocess
-        /// Compensar la superficie inflada al preparar para imprimir (`value`: auto, off o mm hacia dentro, p. ej. 0.3).
-        case setSurfaceCompensation = "set_surface_compensation"
-        /// Aplanar caras y redondear agujeros/resaltes (`value`: true/false).
-        case setStraighten = "set_straighten"
-        /// Ajustar escala y superficie a las cotas del calibre (`value`: true/false).
-        case setFitToDimensions = "set_fit_to_dimensions"
+    public init(author: String, date: Date, summary: String, findings: [AIFinding], recapturePlan: [RecaptureStep] = []) {
+        self.author = author; self.date = date; self.summary = summary; self.findings = findings; self.recapturePlan = recapturePlan
     }
 
-    public var id: String { kind.rawValue + ":" + value }
-    public var kind: Kind
-    public var title: String
-    public var reason: String
-    public var value: String
+    public static func url(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "ai_report.json") }
+    public static func load(_ folder: SessionFolder) -> AIReport? {
+        guard let data = try? Data(contentsOf: url(folder)) else { return nil }
+        return try? ScanJSON.decoder().decode(AIReport.self, from: data)
+    }
 }
 
-/// `exports/assistant_report.json`
-public struct AssistantReport: Codable, Sendable {
-    public var provider: ProviderID
-    public var model: String
-    public var createdAt: Date
-    public var summary: String
-    public var findings: [AssistantFinding]
-    public var recapturePlan: [RecaptureStep]
-    public var dimensionProposals: [DimensionMatchProposal]
-    public var usage: TokenUsage
-    public var costUSD: Double?
-    public var photosSent: [Int]
-    public var imagesSent: Int
-    /// Cambios propuestos (informes anteriores no los traen).
-    public var actions: [ProposedAction]?
+/// Qué puede hacer una IA conectada, según el usuario (`ai_settings.json`, junto a los escaneos: lo escribe la app y lo lee
+/// el servidor MCP en cada llamada).
+public struct AIPermissions: Codable, Sendable, Equatable {
+    /// Cambiar la pieza (la reconstrucción nunca se toca y todo se puede deshacer) y pedir que se vuelva a procesar.
+    public var edits = true
+    /// Ver las fotos de la captura.
+    public var photos = true
+    public init() {}
+
+    public static func url(_ sessionsRoot: URL) -> URL { sessionsRoot.appending(path: "ai_settings.json") }
+    public static func load(_ sessionsRoot: URL) -> AIPermissions {
+        (try? Data(contentsOf: url(sessionsRoot))).flatMap { try? JSONDecoder().decode(AIPermissions.self, from: $0) } ?? AIPermissions()
+    }
+    public func save(_ sessionsRoot: URL) throws { try JSONEncoder().encode(self).write(to: Self.url(sessionsRoot), options: .atomic) }
 }
 
-/// Herramientas que el asistente puede llamar: de diagnóstico (solo lectura) y, con permiso, de reparación
-/// (`AssistantEdits.swift`): cambian cómo se prepara la pieza para imprimir, nunca la reconstrucción, y se pueden deshacer.
+/// Herramientas para una IA (las sirve `MCPServer` a cualquier cliente MCP): diagnóstico, medir y mirar fotos, y, con permiso,
+/// reparar o rehacer la pieza. Cambian cómo se prepara para imprimir, nunca la reconstrucción, y se pueden deshacer.
 public final class AssistantToolbox: @unchecked Sendable {
     public let context: Diagnostics.Context
     /// Permiso para enviar fotos reales de la captura. Se puede cambiar a mitad de conversación (la interfaz lo refleja
@@ -85,16 +70,19 @@ public final class AssistantToolbox: @unchecked Sendable {
         set { lock.withLock { _photosAllowed = newValue } }
     }
     private var _photosAllowed: Bool
-    /// Permiso para que el asistente cambie el modelo por su cuenta (preparación para imprimir, recorte, limpieza de
+    /// Permiso para que la IA cambie el modelo por su cuenta (preparación para imprimir, recorte, limpieza de
     /// restos; nunca la reconstrucción, y todo se puede deshacer). Sin él solo propone.
     public var editsAllowed: Bool {
         get { lock.withLock { _editsAllowed } }
         set { lock.withLock { _editsAllowed = newValue } }
     }
     private var _editsAllowed = true
-    /// Cambios aplicados en esta conversación: la app rehace el STL y el visor al terminar.
-    public var editCount: Int { lock.withLock { _editCount } }
-    private var _editCount = 0
+    /// Quién usa las herramientas (Claude, Codex, Gemini…): firma los cambios.
+    public var author: String {
+        get { lock.withLock { _author } }
+        set { lock.withLock { _author = newValue } }
+    }
+    private var _author = "La IA"
     /// Lo que está mirando la IA (para enseñarlo en vivo en la app).
     public struct Look: Codable, Sendable, Equatable {
         public var photo: Int?
@@ -106,39 +94,24 @@ public final class AssistantToolbox: @unchecked Sendable {
     func look(photo: Int?, center: SIMD3<Double>?, radius: Double?) {
         lock.withLock { _lastLook = Look(photo: photo, center: center.map { [$0.x, $0.y, $0.z] }, radius: radius) }
     }
-    public func clearLook() { lock.withLock { _lastLook = nil } }
+    /// Resultado de la última herramienta en palabras para el usuario (nil si no hay nada que contar).
+    public var outcome: String? { lock.withLock { _outcome } }
+    private var _outcome: String?
+    func tell(_ text: String) { lock.withLock { _outcome = text } }
+    public func clearLook() { lock.withLock { _lastLook = nil; _outcome = nil } }
     /// Avance de una herramienta larga.
     public var onProgress: (@Sendable (String) -> Void)? {
         get { lock.withLock { _onProgress } }
         set { lock.withLock { _onProgress = newValue } }
     }
     private var _onProgress: (@Sendable (String) -> Void)?
-    func markEdited() { lock.withLock { _editCount += 1 } }
-    func bumpImages() { lock.withLock { imagesSent += 1 } }
-    /// El informe de diagnóstico ya viaja en el primer mensaje de la revisión.
-    public var reportAlreadySent: Bool {
-        get { lock.withLock { _reportAlreadySent } }
-        set { lock.withLock { _reportAlreadySent = newValue } }
-    }
-    private var _reportAlreadySent = false
     private let lock = NSLock()
-    private(set) var findings: (summary: String, items: [AssistantFinding], plan: [RecaptureStep])?
-    private(set) var proposals: [DimensionMatchProposal] = []
-    private(set) var actions: [ProposedAction] = []
-    private(set) var photosSent: [Int] = []
-    private(set) var imagesSent = 0
 
     public init(context: Diagnostics.Context, photosAllowed: Bool, editsAllowed: Bool = true) {
         self.context = context
         self._photosAllowed = photosAllowed
         self._editsAllowed = editsAllowed
     }
-
-    public var reportedFindings: (summary: String, items: [AssistantFinding], plan: [RecaptureStep])? { lock.withLock { findings } }
-    public var dimensionProposals: [DimensionMatchProposal] { lock.withLock { proposals } }
-    public var proposedActions: [ProposedAction] { lock.withLock { actions } }
-    public var sentPhotos: [Int] { lock.withLock { photosSent } }
-    public var sentImages: Int { lock.withLock { imagesSent } }
 
     // MARK: - Definiciones (esquemas estrictos)
 
@@ -172,34 +145,17 @@ public final class AssistantToolbox: @unchecked Sendable {
             ToolSpec(name: "check_known_dimensions",
                      description: "Comprueba las cotas conocidas del usuario contra la malla: medida, desvío y estado (ok, outOfTolerance, unresolved).",
                      inputSchema: empty),
-            ToolSpec(name: "propose_dimension_match",
-                     description: "Propone qué rasgo(s) corresponden a una cota conocida sin referencias (p. ej. D2 ↔ C1). No cambia nada: el usuario confirma la propuesta en la app.",
-                     inputSchema: ["type": "object", "additionalProperties": false, "required": ["dimension_id", "feature_ids", "explanation"],
-                                   "properties": ["dimension_id": ["type": "string"],
-                                                  "feature_ids": ["type": "array", "items": ["type": "string"]],
-                                                  "explanation": ["type": "string"]]]),
-            ToolSpec(name: "propose_action",
-                     description: "Propone un cambio que la app puede aplicar con un clic (el usuario decide). kind y value: recalculate_scale_with_sheet (value \"\"), prefer_scale_source (value markers | lidar | caliper | arkit), set_crop (value true | false), set_align_to_sheet (value true | false), exclude_photos (value índices separados por comas, p. ej. \"28,32,33\"), reprocess (value reduced | medium | full | raw), set_surface_compensation (value auto | off | mm hacia dentro, p. ej. \"0.3\"), set_straighten (value true | false: aplanar caras y redondear agujeros al preparar para imprimir), set_fit_to_dimensions (value true | false). title: frase corta de lo que hará; reason: por qué, citando IDs o datos.",
-                     inputSchema: ["type": "object", "additionalProperties": false, "required": ["kind", "title", "reason", "value"],
-                                   "properties": ["kind": ["type": "string", "enum": .array(ProposedAction.Kind.allCases.map { .string($0.rawValue) })],
-                                                  "title": ["type": "string"], "reason": ["type": "string"], "value": ["type": "string"]]]),
             ToolSpec(name: "report_findings",
-                     description: "Entrega el informe final: resumen, hallazgos priorizados (cada uno con evidencia citando IDs y una recomendación concreta) y plan de recaptura. Llámala una sola vez, al final.",
+                     description: "Deja en ReconStudio lo que el usuario tiene que saber al terminar: un resumen y la lista «Qué revisar» (lo que has supuesto, lo que las fotos no enseñan, lo que no quedó bien y conviene corregir a mano, con su sitio en mm si lo tiene) y, si merece la pena, qué volver a fotografiar. Sustituye a la anterior. Llámala al final.",
                      inputSchema: [
-                        "type": "object", "additionalProperties": false, "required": ["summary", "findings", "recapture_plan"],
+                        "type": "object", "additionalProperties": false, "required": ["summary", "findings"],
                         "properties": [
-                            "summary": ["type": "string"],
+                            "summary": ["type": "string", "description": "Una o dos frases, sin tecnicismos"],
                             "findings": ["type": "array", "items": [
-                                "type": "object", "additionalProperties": false,
-                                "required": ["severity", "category", "title", "evidence", "recommendation"],
-                                "properties": [
-                                    "severity": ["type": "string", "enum": ["critical", "warning", "info"]],
-                                    "category": ["type": "string", "enum": ["coverage", "holes", "floaters", "capture", "lighting", "surface",
-                                                                            "reconstruction", "scale", "dimensions"]],
-                                    "title": ["type": "string"],
-                                    "evidence": ["type": "array", "items": ["type": "string"]],
-                                    "recommendation": ["type": "string"],
-                                ],
+                                "type": "object", "additionalProperties": false, "required": ["severity", "title", "recommendation"],
+                                "properties": ["severity": ["type": "string", "enum": ["critical", "warning", "info"]], "title": ["type": "string"],
+                                               "recommendation": ["type": "string", "description": "Qué hacer, concreto"],
+                                               "at": ["type": "array", "items": ["type": "number"], "minItems": 3, "maxItems": 3, "description": "mm, sistema del STL"]],
                             ]],
                             "recapture_plan": ["type": "array", "items": [
                                 "type": "object", "additionalProperties": false, "required": ["zone", "how"],
@@ -228,8 +184,6 @@ public final class AssistantToolbox: @unchecked Sendable {
         let report = context.report
         switch name {
         case "get_diagnostics":
-            // Reenviarlo duplicaría ~25 000 tokens que el modelo ya tiene delante.
-            if reportAlreadySent { return [.text("El informe completo ya está en el primer mensaje de esta conversación y no ha cambiado.")] }
             return [.text(try Self.compactJSON(report))]
 
         case "render_view":
@@ -237,7 +191,6 @@ public final class AssistantToolbox: @unchecked Sendable {
                   let mode = args["mode"]?.string.flatMap(ViewRenderer.Mode.init) else { throw ToolError.badArguments("view/mode") }
             if mode == .coverage, context.scene.triangleViews == nil { throw ToolError.badArguments("no hay datos de cobertura (faltan poses)") }
             let image = try ViewRenderer.render(context.scene, view: view, mode: mode)
-            lock.withLock { imagesSent += 1 }
             return [.text("Vista \(view.displayName), modo \(mode.rawValue)."), .image(try Self.png(image), mediaType: "image/png")]
 
         case "list_photos":
@@ -263,7 +216,6 @@ public final class AssistantToolbox: @unchecked Sendable {
                 guard let shot = manifest.shot(index: i) else { parts.append(.text("#\(i): no existe")); continue }
                 parts.append(.text("Foto #\(i) (anillo \(shot.ring.rawValue)\(shot.excluded ? ", excluida" : "")):"))
                 parts.append(.image(try Self.photoJPEG(try context.folder.resolve(shot.frameFile)), mediaType: "image/jpeg"))
-                lock.withLock { photosSent.append(i); imagesSent += 1 }
             }
             return parts
 
@@ -274,61 +226,19 @@ public final class AssistantToolbox: @unchecked Sendable {
         case "check_known_dimensions":
             return [.text(try Self.compactJSON(report.knownDimensions))]
 
-        case "propose_dimension_match":
-            guard let dim = args["dimension_id"]?.string, let ids = args["feature_ids"]?.array?.compactMap(\.string), !ids.isEmpty else {
-                throw ToolError.badArguments("dimension_id/feature_ids")
-            }
-            let known = Set(report.features.planes.map(\.id) + report.features.cylinders.map(\.id))
-            guard ids.allSatisfy(known.contains) else { throw ToolError.badArguments("rasgos desconocidos: \(ids.filter { !known.contains($0) })") }
-            guard report.knownDimensions.contains(where: { $0.id == dim }) else { throw ToolError.badArguments("cota desconocida \(dim)") }
-            lock.withLock {
-                proposals.append(DimensionMatchProposal(dimensionID: dim, featureIDs: ids, explanation: args["explanation"]?.string ?? ""))
-            }
-            return [.text("Propuesta registrada; el usuario la confirmará en la app.")]
-
         case "get_session_context":
             return [.text(Self.sessionBrief(context))]
 
-        case "propose_action":
-            guard let kind = args["kind"]?.string.flatMap(ProposedAction.Kind.init(rawValue:)) else { throw ToolError.badArguments("kind") }
-            let value = (args["value"]?.string ?? "").trimmingCharacters(in: .whitespaces)
-            switch kind {
-            case .preferScaleSource:
-                guard ["markers", "lidar", "caliper", "arkit"].contains(value) else { throw ToolError.badArguments("value: markers | lidar | caliper | arkit") }
-                let manifest = try context.folder.readManifest()
-                guard manifest.availableScales.contains(where: { $0.source.rawValue == value }) else {
-                    throw ToolError.badArguments("esa fuente de escala no está disponible en esta sesión")
-                }
-            case .setCrop, .setAlignToSheet:
-                guard value == "true" || value == "false" else { throw ToolError.badArguments("value: true | false") }
-            case .excludePhotos:
-                let indices = value.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-                guard !indices.isEmpty else { throw ToolError.badArguments("value: índices separados por comas") }
-            case .reprocess:
-                guard ["reduced", "medium", "full", "raw"].contains(value) else { throw ToolError.badArguments("value: reduced | medium | full | raw") }
-            case .recalculateScaleWithSheet:
-                break
-            case .setSurfaceCompensation:
-                let mm = Double(value.replacingOccurrences(of: ",", with: "."))
-                guard ["auto", "off"].contains(value) || mm.map({ abs($0) <= 2 }) == true else {
-                    throw ToolError.badArguments("value: auto | off | mm entre −2 y 2")
-                }
-            case .setStraighten, .setFitToDimensions:
-                guard ["true", "false"].contains(value) else { throw ToolError.badArguments("value: true | false") }
-            }
-            let action = ProposedAction(kind: kind, title: args["title"]?.string ?? kind.rawValue, reason: args["reason"]?.string ?? "", value: value)
-            lock.withLock { if !actions.contains(action) { actions.append(action) } }
-            return [.text("Propuesta registrada: el usuario la verá con un botón «Aplicar». No digas que ya está hecha.")]
-
         case "report_findings":
-            let items: [AssistantFinding] = (args["findings"]?.array ?? []).map {
-                AssistantFinding(severity: $0["severity"]?.string ?? "info", category: $0["category"]?.string ?? "capture",
-                                 title: $0["title"]?.string ?? "", evidence: $0["evidence"]?.array?.compactMap(\.string) ?? [],
-                                 recommendation: $0["recommendation"]?.string ?? "")
+            let findings: [AIFinding] = (args["findings"]?.array ?? []).map {
+                let at = $0["at"]?.array?.compactMap(\.double)
+                return AIFinding(severity: $0["severity"]?.string ?? "info", title: $0["title"]?.string ?? "", recommendation: $0["recommendation"]?.string ?? "",
+                                 at: at?.count == 3 ? at : nil)
             }
             let plan = (args["recapture_plan"]?.array ?? []).map { RecaptureStep(zone: $0["zone"]?.string ?? "", how: $0["how"]?.string ?? "") }
-            lock.withLock { findings = (args["summary"]?.string ?? "", items, plan) }
-            return [.text("Informe recibido. Cierra con un resumen breve para el usuario.")]
+            let report = AIReport(author: author, date: Date(), summary: args["summary"]?.string ?? "", findings: findings, recapturePlan: plan)
+            try ScanJSON.encoder().encode(report).write(to: AIReport.url(context.folder), options: .atomic)
+            return [.text("Guardado: el usuario lo ve en ReconStudio, panel IA › Qué revisar.")]
 
         default:
             throw ToolError.badArguments("herramienta desconocida \(name)")

@@ -116,7 +116,7 @@ Cuando un iPhone se enlaza aparece en «En vivo»: ves su cámara, la cúpula de
 Inspector › **Proceso** muestra cada paso con su tiempo: revisar fotos, reconstruir, escala, aislar la pieza, diagnóstico y STL.
 
 - «Procesar solo al terminar la captura» lo activa o desactiva.
-- Con o sin IA: «Mejorar con IA al terminar» hace que, al acabar, el asistente deje la pieza lo mejor posible para imprimir (aplica los arreglos que justifiquen los datos, comprueba cada uno y deshace lo que empeore). Usa el proveedor y la clave de Asistente y cada pieza es una llamada de pago; «Mejorar ahora» lo hace con una pieza ya procesada. Sin IA, el proceso es el de siempre, sin coste ni conexión.
+- El proceso es automático y no usa ninguna IA ni conexión. Con la pieza ya procesada, puedes pedirle a tu IA que la mejore (ver «Conecta tu IA»).
 - Debajo están los ajustes de reconstrucción (detalle, máscaras…); «Volver a procesar» lo rehace con ellos.
 - Las máscaras de la pieza y su volumen dejan fuera la hoja, la mesa, el suelo y lo que haya alrededor.
 - En capturas sobre la hoja hechas con una versión anterior del iPhone, el proceso recalcula antes las máscaras de la pieza (las antiguas abrazaban la hoja entera).
@@ -147,7 +147,7 @@ Inspector › **Escala**. Se usan todas las fuentes que haya y se comparan entre
 - **ARKit**: sale sola con la captura guiada, en cualquier iPhone (aprox. ±1–2 %).
 - **Hoja de calibración**: escribe A–B y C–D medidos y pulsa «Detectar hoja y calcular escala» (±0,2 %). «Comprobada» es el error real: la escala se recalcula apartando dos marcadores opuestos y se mide con ellos; si sale peor que lo supuesto, la app enseña el comprobado, y un marcador lejos de su sitio delata una hoja que no estaba plana.
 - **LiDAR** (iPhone Pro) y **Calibre**: dos puntos del modelo y su distancia real.
-- Sin LiDAR, en el modo manual del iPhone el botón **Estéreo** guarda la profundidad de las dos cámaras traseras: el Mac la usa para comprobar la escala (sale en el registro del proceso y en el contexto del asistente), no para escalar, hasta saber cuánto acierta en tu iPhone; con la hoja debajo se ve la diferencia.
+- Sin LiDAR, en el modo manual del iPhone el botón **Estéreo** guarda la profundidad de las dos cámaras traseras: el Mac la usa para comprobar la escala (sale en el registro del proceso), no para escalar, hasta saber cuánto acierta en tu iPhone; con la hoja debajo se ve la diferencia.
 - En el modo manual, **subir o bajar volumen** también hace la foto (al soltar el botón y con el teléfono ya quieto): útil con TrueDepth, cuando la pantalla mira a la pieza.
 - **TrueDepth** (cámara frontal de Face ID, cualquier iPhone): profundidad infrarroja, como un LiDAR de cerca. Al completar la cúpula, toca **Seguir con TrueDepth** sin mover la pieza: gira la pantalla hacia ella, a un palmo (15–25 cm), y sigue la voz («acércate», «sube», «sigue rodeando»). Son unas 30 fotos en el mismo escaneo; no hay que juntar nada en el Mac. Merece la pena en piezas oscuras o lisas, o sin la hoja; en una pieza con dibujo y la cúpula completa apenas cambia.
 - Antes de **Empezar**, la app avisa si la hoja parece impresa a otro tamaño (mídela con regla: todo el escaneo depende de ella) y si la pieza es lisa u oscura. Al acabar, dice qué fotos conviene repetir **antes de mover la pieza**.
@@ -177,16 +177,17 @@ Archivo › **Guardar pieza de referencia para imprimir…**: una placa de 70 ×
 - Diagnóstico › Pieza de referencia › **Comparar con el diseño**: largo, ancho, grosor, alto, Ø del agujero, Ø del resalte y distancia entre ejes, con su diferencia.
 - El resultado incluye el error de tu impresora (≈ 0,1–0,2 mm). Para ver el agujero entero, haz también la pasada con la pieza volteada.
 
-### 11. Asistente con IA (opcional)
+### 11. Conecta tu IA (opcional)
 
-Segmento **Asistente**: elige proveedor (Claude, OpenAI o Gemini) y guarda tu clave.
+Inspector › **IA** › **Conectar una IA…**: copia una línea en el programa que ya uses (Claude, Codex, Gemini u otro que admita servidores MCP). ReconStudio es el servidor: no hay que instalar nada más ni dar claves.
 
-- La clave queda en el Llavero de macOS, nunca en la sesión ni en archivos.
-- «Revisar escaneo» interpreta el diagnóstico, prioriza los problemas y te dice qué repetir.
-- Para dejar la pieza perfecta, mide además de mirar: encuentra cada bulto, hoyo y hueco con su tamaño en mm, mide cuánto se aparta cada cara plana y cada agujero o resalte de su forma ideal, y los arregla (aplanar, suavizar, redondear, cara o cilindro exactos, tapar huecos) comprobando la mejora. Cada retoque se ve en el visor y se deshace en «Cambios del asistente».
-- Y para que sea fiel a la pieza real, compara con las fotos: proyecta la pieza en cada foto y mide en mm dónde sobra o falta material frente a la silueta real (y avisa si una máscara está mal), mira la pieza recortada de cada foto, la ve desde cualquier ángulo con mapas de espesor y de fidelidad, y cuenta huecos, piezas sueltas, agujeros pasantes y paredes finas.
-- También desde Claude Code, con tu suscripción y sin clave: `scanit mcp` ofrece estas mismas herramientas por MCP (añádelo con `claude mcp add scanit -- <ruta>/scanit mcp`) y pídele «mejora la última pieza para imprimir». Con ReconStudio abierto ves sus cambios en vivo (un aviso dice qué cambió) y, si hace falta reconstruir otra vez, se lo pide a la app, que lo hace si está activado «Permitir que repare la pieza» (si no, te pregunta).
-- Con «Permitir que repare la pieza» arregla él mismo lo que se puede arreglar sin volver a fotografiar (reparar, aislar la pieza, quitar restos de hoja, abolladuras de piezas de revolución…) y comprueba el resultado. Solo cambia cómo se prepara la pieza para imprimir, nunca la reconstrucción: cada cambio sale en «Cambios del asistente» con su antes y después, y se deshace con un clic.
+- Pídele, por ejemplo: «con scanit, mira mi último escaneo y rehaz la pieza con formas exactas; cuando termines dime qué tengo que revisar».
+- Lo mejor para piezas de caras planas, cilindros y conos: la IA **dibuja la pieza con formas exactas** y medidas con nombre, y la app ajusta esas medidas al contorno de la pieza en todas las fotos, a décimas de milímetro. Los detalles grabados los mide en las fotos, puestas de frente y con regla. En piezas orgánicas, retoca la malla (restos, bultos, huecos).
+- **En vivo**: con la app abierta ves qué hace, qué foto está mirando y el borrador de la pieza cambiando en el visor.
+- **Qué revisar**: lo que la IA dio por supuesto, lo que no se ve en las fotos y lo que conviene comprobar en la pieza real. «Ver» lo señala en el visor.
+- **Medidas de la pieza**: para corregirla, escribe el número bueno y pulsa «Aplicar». Las medidas que pongas tú, la IA no las vuelve a mover.
+- **Línea de tiempo**: cada cambio, quién lo hizo, por qué y cómo quedó. «Ver así» enseña la pieza en ese momento; «Volver aquí…» deshace lo posterior. La malla escaneada no se toca nunca.
+- El tamaño depende de la escala: si puedes, mide A–B y C–D de la hoja, o cualquier medida de la pieza, y díselo a la IA.
 
-> Se envían métricas, vistas renderizadas y fotos reducidas a 1280 px; la pestaña muestra lo enviado y el coste estimado.
+> En «Permisos» decides si puede cambiar la pieza y ver las fotos. Lo que mire se envía al servicio de la IA que uses, con tu cuenta.
 

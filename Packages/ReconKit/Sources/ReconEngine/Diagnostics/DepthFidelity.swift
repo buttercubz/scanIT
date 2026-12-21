@@ -259,7 +259,7 @@ public enum DepthFidelity {
         return compare(points: printed.inCameras, indices: printed.mesh.indices, stl: printed.mesh.positions.map { SIMD3<Double>($0) }, views: views)
     }
 
-    /// El informe para el asistente y para Claude.
+    /// El informe para la IA.
     public static func report(_ check: Check, manifest: SessionManifest) -> String {
         let sources = manifest.depthSourcesUsed.filter(\.isMetric).map(\.displayName).joined(separator: " y ")
         var lines = [String(format: "Comparado con la profundidad de %d fotos (%@), a %.0f mm de la pieza de mediana; medido el %.0f %% de los vértices.",

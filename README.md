@@ -134,18 +134,33 @@ pieza aislada (tal como sale en el STL), cámaras de la reconstrucción, trayect
 la escala es fiable), volumen de recorte y cúpula de la captura guiada (puntos hechos y pendientes). En *Fotos*, el
 interruptor *Máscaras* resalta lo que Vision considera la pieza en cada foto.
 
-## Diagnóstico y asistente con LLM
+## Diagnóstico
 
-- **Diagnóstico** (sin LLM, `scanit diagnose` o pestaña *Diagnóstico*): huecos y piezas sueltas de la malla, caras planas y
-  cilindros detectados (agujeros/resaltes con Ø), cobertura de cámaras (zonas poco vistas, p. ej. la base sin pasada volteada),
-  comprobación de **cotas conocidas** (diámetro, espesor, distancia, longitud total) y una lista de problemas por reglas con su
-  recomendación. Todo en mm y en el mismo sistema que el STL. Vistas renderizadas en `exports/diagnostics/`.
-- **Asistente** (pestaña *Asistente* o `scanit assist`): Claude, OpenAI o Gemini revisan el informe, renders y (si lo permites)
-  fotos reducidas; piden más vistas con herramientas de solo lectura, priorizan hallazgos citando IDs (`Z1`, `H1`, `C1`, `D2`…),
-  proponen qué repetir y qué rasgo corresponde a cada cota sin referencia (lo confirmas tú). No edita la malla.
-  Claves en el Llavero de macOS (o `ANTHROPIC_API_KEY` / `OPENAI_API_KEY` / `GEMINI_API_KEY` en la CLI); modelo por defecto
-  `claude-opus-5-5`, los de OpenAI/Gemini se eligen de la lista en vivo (`--list-models`). Coste estimado por revisión con
-  Claude Opus 5.5: unos 25 000 tokens de entrada (~0,10–0,15 $).
+`scanit diagnose` o pestaña *Diagnóstico*: huecos y piezas sueltas de la malla, caras planas y cilindros detectados
+(agujeros/resaltes con Ø), cobertura de cámaras (zonas poco vistas, p. ej. la base sin pasada volteada), comprobación de **cotas
+conocidas** (diámetro, espesor, distancia, longitud total) y una lista de problemas por reglas con su recomendación. Todo en mm y
+en el mismo sistema que el STL. Vistas renderizadas en `exports/diagnostics/`.
+
+## IA por MCP
+
+La app no lleva IA dentro ni guarda claves: es un **servidor MCP**, y cualquier programa que hable MCP (Claude, Codex, Gemini…) mira,
+mide, corrige y rehace las piezas con la cuenta del usuario. *Inspector › IA › Conectar una IA…* da la línea para cada programa:
+
+```bash
+claude mcp add --scope user scanit -- "/Applications/ReconStudio.app/Contents/MacOS/ReconStudio" mcp
+codex mcp add scanit -- "/Applications/ReconStudio.app/Contents/MacOS/ReconStudio" mcp
+gemini mcp add --scope user scanit "/Applications/ReconStudio.app/Contents/MacOS/ReconStudio" mcp
+```
+
+- **Formas exactas**: el LLM describe la pieza con prismas, cilindros, conos, revolución, grabados y texto, con medidas con nombre
+  (`modeling_guide`, `build_model`, `edit_model`), y `fit_model` ajusta esas medidas, las cámaras y la óptica al contorno real de la pieza
+  en todas las fotos. `apply_model` la pone en lugar de la malla escaneada, que no se toca.
+- **Medir en las fotos**: `face_photo` (una cara de frente, con regla en mm y mapa de relieve), `zoom_photo`, `locate_points`, `section_part`.
+- **Comprobar**: `compare_with_photos`, `compare_with_depth`, `inspect_topology`, `find_defects`, `view_part`.
+- **Retocar la malla**: `clean_remnants`, `edit_mesh`, `perfect_shape`, `apply_print_fix`. **Escala**: `set_scale`. **Traer una malla hecha
+  fuera** (OpenSCAD, Blender…): `import_model`. **Entregar**: `export_part`, `report_findings`.
+- En la app, panel *IA*: lo que hace en vivo (con el borrador en el visor), qué revisar, las medidas para corregirlas con un número y
+  una línea de tiempo con cada cambio, para ver la pieza en cualquier punto y volver a él.
 
 ## Sin Xcode (solo Command Line Tools)
 
@@ -163,7 +178,7 @@ cd Packages/ReconKit && swift build -c release
 .build/release/scanit stl ~/Sesiones/pieza
 .build/release/scanit dims ~/Sesiones/pieza add --name "Alto" --kind overall --nominal 42.0 --axis z
 .build/release/scanit diagnose ~/Sesiones/pieza
-.build/release/scanit assist ~/Sesiones/pieza --provider claude          # requiere clave
+.build/release/scanit mcp ~/Sesiones               # el servidor MCP, sin la app
 .build/release/scanit preview ~/Sesiones/pieza      # vista previa 3D rápida + cobertura (lo que hace el enlace en vivo)
 .build/release/scanit serve ~/Sesiones --code 123456                     # receptor sin interfaz, con vista previa en vivo
 swift run -c release reconstudio                    # la app de Mac, sin empaquetar
@@ -252,6 +267,5 @@ hoja reconstruida *sin* recorte de RealityKit (la hoja A4 entra en la malla): el
 - ReconStudio rediseñado (barra lateral con estados, inspector, capas del visor, Liquid Glass): revisado en pantalla con
   escaneos sintéticos; el flujo completo iPhone guiado → «Terminar» → proceso automático → aviso, solo con datos
   sintéticos (`scanit synth --arkit` + `scanit auto`), no con una captura guiada real.
-- El asistente con proveedores reales: los adaptadores de Claude, OpenAI y Gemini están probados con respuestas grabadas,
-  no con las APIs (no había claves). La primera revisión real conviene hacerla con `scanit assist` y mirar el informe.
+- El panel de IA y el visor en vivo: probados con copias de escaneos reales y un cliente MCP de prueba; falta verlos con Codex y Gemini.
 - Con fotos reales: los umbrales de memoria (`ReconSettings.defaults`) y la matriz de benchmarks (`scanit bench`).

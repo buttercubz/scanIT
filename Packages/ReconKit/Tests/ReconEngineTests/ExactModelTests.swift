@@ -131,7 +131,7 @@ struct ExactModelTests {
     // MARK: - En una sesión
 
     /// Sesión con la malla de una caja y poses, sin fotos.
-    static func session() throws -> SessionFolder { try AssistantLoopTests.makeSession() }
+    static func session() throws -> SessionFolder { try AssistantToolsTests.makeSession() }
 
     static func size(_ m: TriangleMesh) -> SIMD3<Float> { m.bounds.max - m.bounds.min }
 
@@ -155,8 +155,9 @@ struct ExactModelTests {
         #expect(printed.report.exactModel == "M1" && simd_distance(Self.size(printed.part.mesh), [12, 12, 24]) < 0.05)
         #expect(abs(printed.part.mesh.bounds.min.z) < 1e-3)
         // Antes y después quedan guardados para la línea de tiempo.
-        #expect(AssistantEditLog.historyMesh(folder, "E0").map { simd_distance(Self.size($0), scan) < 0.01 } == true)
-        #expect(AssistantEditLog.historyMesh(folder, "E1").map { simd_distance(Self.size($0), [12, 12, 24]) < 0.05 } == true)
+        func history(_ id: String) -> SIMD3<Float>? { ExactModel.load(folder, id: id, in: .history)?.mesh(folder, in: .history).map(Self.size) }
+        #expect(history("E0").map { simd_distance($0, scan) < 0.01 } == true)
+        #expect(history("E1").map { simd_distance($0, [12, 12, 24]) < 0.05 } == true)
 
         // El borrador sigue a la pieza, que se apoyó en la cama (0,5 mm más abajo), sin campos raros.
         let moved = try #require(try ModelWorkshop.current(folder: folder)?.model)
@@ -195,6 +196,23 @@ struct ExactModelTests {
 
     static func firstCenter(_ folder: SessionFolder) throws -> SIMD3<Double>? {
         try ScanJSON.decoder().decode(PoseFile.self, from: Data(contentsOf: folder.posesURL)).entries.first.map { SIMD3<Double>($0.pose.translation) }
+    }
+
+    @Test("Una persona corrige una medida: versión nueva, fija para el próximo ajuste, firmada y con vuelta atrás")
+    func correctAMeasureByHand() async throws {
+        let folder = try Self.session()
+        defer { try? FileManager.default.removeItem(at: folder.root) }
+        #expect(throws: ShapeError.self) { try ModelWorkshop.setMeasures(["d": 5], folder: folder) } // aún se imprime el escaneo
+        try ModelWorkshop.setDraft(try Self.model(Self.truth), folder: folder)
+        let box = AssistantToolbox(context: try Diagnostics.run(folder: folder, renderImages: false), photosAllowed: true)
+        _ = await box.execute(ToolCall(id: "1", name: "apply_model", argumentsJSON: Data(#"{"title":"Soporte","reason":"x"}"#.utf8)))
+        let fixed = try ModelWorkshop.setMeasures(["alto": 20.5, "no_existe": 3], folder: folder)
+        #expect(fixed.id == "M2" && fixed.model?.params["alto"]?.value == 20.5 && fixed.model?.params["alto"]?.fit == false)
+        #expect(try ModelWorkshop.current(folder: folder)?.model?.fittable == ["ancho", "largo", "torre"]) // el borrador también la respeta
+        let log = AssistantEditLog.load(folder)
+        #expect(log.map(\.author) == ["La IA", "Tú"] && log[1].title.contains("18.00 → 20.50"), "\(log.map(\.title))")
+        #expect(try AssistantEditLog.undo("last", folder: folder)?.id == "E2")
+        #expect(try PrintPart.prepare(folder: folder).report.exactModel == "M1")
     }
 
     @Test("Cambiar una medida o una parte del borrador sin reescribirlo")

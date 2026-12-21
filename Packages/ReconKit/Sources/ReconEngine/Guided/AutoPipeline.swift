@@ -535,7 +535,7 @@ public enum AutoPipeline {
                     report.stl = .init(path: r.url.path, sizeMillimeters: [Double(size.x), Double(size.y), Double(size.z)],
                                        triangles: r.summary.triangleCount, cropped: r.crop != nil,
                                        orientation: r.alignedToSheet ? "hoja" : r.alignedToTable ? "mesa" : "modelo")
-                    // Comprobación para imprimir (huecos, sueltas, paredes finas): la usan el panel Exportar y el asistente.
+                    // Comprobación para imprimir (huecos, sueltas, paredes finas): la usan el panel Exportar y la IA.
                     let (_, check) = MeshRepair.printCheck(r.mesh)
                     try? ScanJSON.encoder().encode(check).write(to: folder.exportsDirectory.appending(path: "print_check.json"), options: .atomic)
                     if !check.isPrintReady { report.warnings.append("No está lista para imprimir: " + (check.issues.first?.message ?? "")) }

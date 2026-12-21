@@ -72,6 +72,25 @@ struct ModelStage: View {
     @ViewState private var overlay: EntityBox?
     @ViewState private var loadError: String?
     @ViewState private var reframe = 0
+    /// Lo que se enseña en lugar de la pieza actual: el borrador de la IA o la pieza en otro momento.
+    @ViewState private var previewEntity: ModelEntityBox?
+    @ViewState private var previewRays: RayMesh?
+    @ViewState private var previewKey: PreviewKey?
+    @ViewState private var mark: EntityBox?
+
+    struct PreviewKey: Hashable {
+        var session: URL
+        var source: StudioModel.StagePreview.Source
+        var stamp: Date?
+    }
+    var wantedPreview: PreviewKey? {
+        model.stagePreview.map { PreviewKey(session: $0.session, source: $0.source, stamp: $0.source == .draft ? model.ai.draftStamp : nil) }
+    }
+    /// Se está viendo otra cosa que la pieza actual (mientras se prepara la siguiente versión del borrador sigue la anterior).
+    var showingPreview: Bool {
+        guard let wanted = wantedPreview, let shown = previewKey, previewEntity != nil else { return false }
+        return shown.session == wanted.session && shown.source == wanted.source
+    }
 
     var surface: SurfaceLayer { SurfaceLayer(rawValue: surfaceRaw) ?? .texture }
 
@@ -108,6 +127,7 @@ struct ModelStage: View {
     var showingIsolated: Bool { isolated && isolatedEntity != nil }
 
     var shownEntity: ModelEntity? {
+        if showingPreview { return previewEntity?.entity }
         // Pieza aislada: en las tres vistas la MISMA superficie, la que se imprime. Con textura, sus colores reales encima
         // (lo que no sale en ninguna foto, en gris); con cobertura, sus cámaras.
         if isolated, let isolatedEntity {
@@ -129,9 +149,9 @@ struct ModelStage: View {
             if model.selectedIsReconstructing {
                 ProcessingCard(item: item)
             } else if let loaded {
-                ModelViewer(model: loaded, entity: shownEntity, markers: model.pickedPoints, overlay: overlay?.entity,
+                ModelViewer(model: loaded, entity: shownEntity, markers: model.pickedPoints, overlay: mark?.entity ?? overlay?.entity,
                             reframeToken: reframe, orbit: orbitKey == meshKey ? orbit : nil,
-                            pickRays: showingIsolated ? isolatedRays : nil, preset: preset, presetToken: presetToken) { p in
+                            pickRays: showingPreview ? previewRays : showingIsolated ? isolatedRays : nil, preset: preset, presetToken: presetToken) { p in
                     guard let p else { return }
                     model.pickedPoints = model.pickedPoints.count >= 2 ? [p] : model.pickedPoints + [p]
                 }
@@ -158,8 +178,25 @@ struct ModelStage: View {
             if loaded != nil, surface == .coverage, !model.selectedIsReconstructing { CoverageLegend(busy: coverageBusy).padding(14) }
         }
         .overlay(alignment: .top) {
+            if loaded != nil, !model.selectedIsReconstructing, let preview = model.stagePreview, showingPreview {
+                HStack(spacing: 8) {
+                    Image(systemName: preview.source == .draft ? "sparkles" : "clock.arrow.circlepath").symbolEffect(.pulse, isActive: preview.source == .draft)
+                    Text(preview.source == .draft ? "\(preview.title), en vivo" : "Así quedó: \(preview.title)").lineLimit(1)
+                    Button("Ver la actual") {
+                        if preview.source == .draft { model.followAI = false } else { model.timelinePreview = nil }
+                    }
+                    .controlSize(.small)
+                }
+                .font(.callout)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .glassEffect(in: .capsule)
+                .padding(.top, 52)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .overlay(alignment: .top) {
             // Sin «Pieza aislada» se ve otra cosa que en el STL: que se sepa.
-            if loaded != nil, !showingIsolated, layers?.crop?.enabled == true, !model.selectedIsReconstructing {
+            if loaded != nil, !showingIsolated, !showingPreview, layers?.crop?.enabled == true, !model.selectedIsReconstructing {
                 Label("Reconstrucción sin preparar", systemImage: "info.circle")
                     .font(.caption)
                     .padding(.horizontal, 10).padding(.vertical, 5)
@@ -168,6 +205,8 @@ struct ModelStage: View {
                     .help("Así salió de las fotos, con mesa y restos y sin las correcciones. Lo que se imprime es lo que se ve con «Pieza aislada» en cualquier vista.")
             }
         }
+        .task(id: wantedPreview) { await loadPreview() }
+        .task(id: MarkKey(point: model.stageMark, layers: layersKey, loaded: loaded != nil)) { await buildMark() }
         .task(id: meshKey) { await loadMesh() }
         .task(id: layersKey) { await loadLayers() }
         .onChange(of: guides?.orbit, initial: true) { _, new in
@@ -210,7 +249,7 @@ struct ModelStage: View {
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     layerToggle("Pieza aislada", "scissors", $isolated, enabled: layers?.crop?.enabled == true,
-                                help: "La pieza tal como se imprime: sin mesa ni restos, con la base cerrada, reparada y con lo de «Precisión de la pieza» (abolladuras de revolución, caras enderezadas, cotas) y los cambios del asistente. Con «Textura», con sus colores reales y la misma corrección. Apagada: la reconstrucción tal como salió de las fotos")
+                                help: "La pieza tal como se imprime: sin mesa ni restos, con la base cerrada, reparada y con lo de «Precisión de la pieza» (abolladuras de revolución, caras enderezadas, cotas) y los cambios de la IA. Con «Textura», con sus colores reales y la misma corrección. Apagada: la reconstrucción tal como salió de las fotos")
                     layerToggle("Cámaras", "camera.viewfinder", $showCameras, enabled: layers.map { !$0.cameras.isEmpty } == true,
                                 help: "Dónde estaba cada foto según la reconstrucción")
                     layerToggle("Trayectoria ARKit", "point.3.connected.trianglepath.dotted", $showARKit,
@@ -301,6 +340,35 @@ struct ModelStage: View {
     }
 
     // MARK: Carga
+
+    struct MarkKey: Hashable { var point: SIMD3<Double>?; var layers: LayersKey; var loaded: Bool }
+
+    /// Punto señalado desde «Qué revisar» (mm del STL → modelo).
+    private func buildMark() async {
+        guard let p = model.stageMark, let loaded else { mark = nil; return }
+        let folder = item.folder
+        guard let q = await Task.detached(priority: .userInitiated, operation: { try? ModelWorkshop.stlFrame(folder).inverse(p) }).value, !Task.isCancelled else { return }
+        let root = Entity()
+        LayerEntities.points([SIMD3<Float>(q)], radius: max(loaded.radius, 1e-4) * 0.035, color: .systemOrange).forEach { root.addChild($0) }
+        if let current = overlay?.entity { root.addChild(current.clone(recursive: true)) }
+        mark = EntityBox(entity: root)
+    }
+
+    private func loadPreview() async {
+        guard let key = wantedPreview else { previewEntity = nil; previewRays = nil; previewKey = nil; return }
+        let folder = item.folder, source = key.source
+        guard key.session == item.id,
+              let (mesh, rays) = await Task.detached(priority: .userInitiated, operation: { () -> (TriangleMesh, RayMesh)? in
+                  let m: TriangleMesh? = switch source {
+                  case .draft: ViewerLayers.previewMesh(folder: folder, id: ExactModel.draftID, shelf: .exact)
+                  case .history(let id): ViewerLayers.previewMesh(folder: folder, id: id, shelf: .history)
+                  }
+                  return m.map { ($0, RayMesh(mesh: $0)) }
+              }).value, !Task.isCancelled, let entity = try? await MeshEntityBuilder.isolated(mesh), !Task.isCancelled else { return }
+        previewEntity = ModelEntityBox(entity: entity)
+        previewRays = rays
+        previewKey = key
+    }
 
     private func loadMesh() async {
         // La malla anterior, y los puntos marcados sobre ella, no valen para la nueva.

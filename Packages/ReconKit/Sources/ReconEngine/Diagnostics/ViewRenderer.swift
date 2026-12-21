@@ -7,7 +7,7 @@ import ScanCore
 import simd
 import UniformTypeIdentifiers
 
-/// Vistas de la pieza para el diagnóstico y para el asistente, en el sistema de impresión (mm, Z arriba).
+/// Vistas de la pieza para el diagnóstico y para la IA, en el sistema de impresión (mm, Z arriba).
 public enum ViewRenderer {
     public enum View: String, Codable, Sendable, CaseIterable {
         case iso, top, bottom, front, back, left, right

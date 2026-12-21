@@ -4,7 +4,7 @@ import ImageIO
 import ScanCore
 import simd
 
-/// Problema detectado por reglas deterministas (sin LLM). El asistente los usa como punto de partida.
+/// Problema detectado por reglas deterministas (sin LLM). La IA los usa como punto de partida.
 public struct DiagnosticIssue: Codable, Sendable, Equatable, Identifiable {
     public enum Severity: String, Codable, Sendable, CaseIterable, Comparable {
         case critical, warning, info
@@ -105,7 +105,7 @@ public struct DiagnosticsReport: Codable, Sendable {
 }
 
 public enum Diagnostics {
-    /// Estado necesario para renderizar más vistas después (herramienta `render_view` del asistente).
+    /// Estado necesario para renderizar más vistas después (herramienta `render_view`).
     public struct Context: @unchecked Sendable {
         public var report: DiagnosticsReport
         public var frame: PartFrame
@@ -119,7 +119,7 @@ public enum Diagnostics {
         folder.exportsDirectory.appending(path: "diagnostics", directoryHint: .isDirectory)
     }
 
-    /// Imágenes que se generan siempre (el asistente puede pedir otras).
+    /// Imágenes que se generan siempre (la IA puede pedir otras).
     public static let standardImages: [(ViewRenderer.View, ViewRenderer.Mode)] = [
         (.iso, .texture), (.front, .texture), (.top, .texture),
         (.iso, .coverage), (.bottom, .coverage), (.top, .coverage), (.front, .coverage), (.back, .coverage),
@@ -375,7 +375,7 @@ public enum Diagnostics {
         let floaters = r.mesh.components.filter(\.isFloater)
         if !floaters.isEmpty {
             add(.info, "floaters", "\(floaters.count) pieza(s) suelta(s) pequeña(s): ruido de reconstrucción.", floaters.prefix(5).map(\.id),
-                "Elimínalas antes de imprimir (entrega 2 del asistente, o en el slicer).")
+                "«Reparar la malla» las quita al exportar (Inspector › Exportar).")
         }
 
         // Reconstrucción y captura
@@ -422,7 +422,7 @@ public enum Diagnostics {
                     "Si todas las cotas se desvían en la misma proporción, revisa la escala; si solo esta, revisa la cobertura de esa zona.")
             case .unresolved:
                 add(.info, "dimensions", "\(d.name) (\(d.id)) no se pudo medir: \(d.note ?? "sin referencia").", [d.id],
-                    "Marca la cota en el visor o confirma el rasgo que propone el asistente.")
+                    "Marca la cota en el visor o pide a tu IA conectada que busque el rasgo.")
             case .ok:
                 break
             }

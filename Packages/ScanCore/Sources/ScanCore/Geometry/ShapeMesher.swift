@@ -156,8 +156,8 @@ public enum ShapeMesher {
                     let e = SIMD3(axis == 0 ? 1 : 0, axis == 1 ? 1 : 0, axis == 2 ? 1 : 0)
                     let v1 = values[at(i + e.x, j + e.y, k + e.z)]
                     guard (v0 < 0) != (v1 < 0) else { continue }
-                    let u = SIMD3(axis == 1 ? 1 : 0, axis == 2 ? 1 : 0, axis == 0 ? 1 : 0) // los otros dos ejes, a derechas
-                    let w = SIMD3(axis == 2 ? 1 : 0, axis == 0 ? 1 : 0, axis == 1 ? 1 : 0)
+                    let u = SIMD3(axis == 2 ? 1 : 0, axis == 0 ? 1 : 0, axis == 1 ? 1 : 0) // los otros dos ejes, a derechas
+                    let w = SIMD3(axis == 1 ? 1 : 0, axis == 2 ? 1 : 0, axis == 0 ? 1 : 0)
                     func corner(_ du: Int, _ dw: Int) -> UInt64 {
                         let c = SIMD3(i, j, k) &- u &* du &- w &* dw
                         let m = mask(c.x, c.y, c.z)

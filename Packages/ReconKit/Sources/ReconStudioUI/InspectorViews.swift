@@ -9,12 +9,13 @@ struct SessionInspector: View {
     @AppStorage("inspectorPane") private var pane = Pane.process.rawValue
 
     enum Pane: String, CaseIterable, Identifiable {
-        case process, scale, export
+        case process, scale, ai, export
         var id: String { rawValue }
         var title: String {
             switch self {
             case .process: "Proceso"
             case .scale: "Escala"
+            case .ai: "IA"
             case .export: "Exportar"
             }
         }
@@ -32,6 +33,7 @@ struct SessionInspector: View {
             switch Pane(rawValue: pane) ?? .process {
             case .process: ProcessPane(item: item)
             case .scale: ScalePane(item: item)
+            case .ai: AIPane(item: item)
             case .export: ExportPane(item: item)
             }
         }
@@ -51,7 +53,6 @@ struct ProcessPane: View {
                 AutoStatusView(item: item)
                 Toggle("Procesar solo al terminar la captura", isOn: $model.autoProcess)
                     .help("Cuando el iPhone pulsa «Terminar», el Mac hace todo el proceso y avisa con el STL listo")
-                AIProcessingControls(item: item)
             } header: {
                 Text("Proceso automático")
             } footer: {
@@ -517,7 +518,7 @@ struct PrepSummary: View {
                 Text("Pieza de revolución: abolladuras corregidas en el \(Int((rev.circularFraction * 100).rounded())) % de su altura (media \(ScalePrecision.mm(rev.meanCorrection)), máx. \(ScalePrecision.mm(rev.maxCorrection))) · Ø \(String(format: "%.2f", rev.medianDiameter)) mm.")
             }
             if let n = report.meshEdits, n > 0 {
-                Text("\(n) retoque(s) local(es) (bultos, hoyos, huecos): se deshacen en Asistente › Cambios del asistente.")
+                Text("\(n) retoque(s) local(es) (bultos, hoyos, huecos): se deshacen en IA › Línea de tiempo.")
             }
             if let snap = report.straighten {
                 let planes = snap.changes.filter { $0.kind == "plane" }.count, cylinders = snap.changes.filter { $0.kind == "cylinder" }.count
@@ -799,38 +800,3 @@ struct PrintSection: View {
 
 }
 
-
-
-/// Procesar con o sin IA: al terminar, el asistente revisa la pieza, aplica los arreglos que justifiquen los datos y
-/// comprueba que mejoran. Sin IA, el proceso es solo el determinista (sin coste ni conexión).
-struct AIProcessingControls: View {
-    @Environment(StudioModel.self) private var model
-    let item: StudioModel.SessionItem
-
-    var body: some View {
-        @Bindable var assistant = model.assistant
-        let ready = assistant.hasKey && !assistant.model.isEmpty
-        Toggle("Mejorar con IA al terminar", isOn: $assistant.improveAfterProcessing)
-            .disabled(!ready && !assistant.improveAfterProcessing)
-            .help("Al acabar el proceso, el asistente mira la pieza tal como se imprimiría, aplica uno a uno los arreglos que justifiquen los datos (restos de hoja, huecos, abolladuras, superficie, caras y agujeros) y comprueba cada uno; deshace lo que empeore. Solo cambia la preparación para imprimir, nunca la reconstrucción, y todo se puede deshacer en Asistente.")
-        if ready {
-            HStack {
-                Text("\(assistant.provider.displayName) · \(assistant.model) · cada pieza es una llamada de pago")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                Spacer(minLength: 8)
-                if assistant.isRunning(item.folder) {
-                    ProgressView().controlSize(.small)
-                    Text("Mejorando…").font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Button("Mejorar ahora") { assistant.review(folder: item.folder, goal: .improve) }
-                        .controlSize(.small)
-                        .disabled(!item.hasModel || model.selectedIsReconstructing)
-                        .help("Pide a la IA que deje esta pieza lo mejor posible ahora (sin volver a procesar)")
-                }
-            }
-        } else {
-            Text("Para usarlo, elige proveedor, modelo y clave en Asistente.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-}

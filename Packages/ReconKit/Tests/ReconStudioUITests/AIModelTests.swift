@@ -1,0 +1,60 @@
+import Foundation
+import ReconEngine
+import ScanCore
+import Testing
+@testable import ReconStudioUI
+
+/// La app enseña lo que hace la IA conectada (otro proceso) leyendo lo que deja en la carpeta, sin recargar.
+@MainActor
+@Suite("Panel de la IA")
+struct AIModelTests {
+    func makeFolder(_ name: String, root: URL) throws -> SessionFolder {
+        let folder = try SessionFolder.create(at: root.appending(path: name, directoryHint: .isDirectory), manifest: SessionManifest(name: name, captureMode: .heif48))
+        try FileManager.default.createDirectory(at: folder.exportsDirectory, withIntermediateDirectories: true)
+        return folder
+    }
+
+    @Test func whatTheAIDoesShowsUpWithoutReloading() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "scanit-ia-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let a = try makeFolder("A", root: root), b = try makeFolder("B", root: root)
+        let model = AIModel(), recorder = AIActivityRecorder()
+        recorder.client = "claude-code"
+        model.load(folder: a)
+        #expect(model.activity == nil && !model.isLive && model.edits.isEmpty && model.toReview.isEmpty)
+
+        let step = recorder.begin(a, tool: "fit_model", args: ["reason": "medidas a ojo"])
+        model.poll()
+        #expect(model.isLive && model.activity?.clientName == "Claude" && model.activity?.steps.last?.finishedAt == nil)
+        recorder.progress(a, step, "Vuelta 3: error 0.21 mm")
+        try await Task.sleep(for: .milliseconds(20))
+        model.poll()
+        #expect(model.activity?.steps.last?.detail == "Vuelta 3: error 0.21 mm")
+        recorder.end(a, step, parts: [.text("Ajustado en 3 s\nmás texto")], failed: false, look: nil, outcome: "Encaja a 0.18 mm")
+        let report = AIReport(author: "Claude", date: Date(), summary: "Lista.", findings: [AIFinding(severity: "warning", title: "Base supuesta", recommendation: "Mídela")], recapturePlan: [])
+        try ScanJSON.encoder().encode(report).write(to: AIReport.url(a))
+        try await Task.sleep(for: .milliseconds(20))
+        model.poll()
+        #expect(model.activity?.steps.last?.detail == "Encaja a 0.18 mm" && model.toReview.map(\.title) == ["Base supuesta"])
+
+        // Otra sesión no hereda nada; al volver, sigue ahí.
+        model.load(folder: b)
+        #expect(model.activity == nil && model.notes == nil && !model.isLive)
+        model.load(folder: a)
+        #expect(model.activity?.steps.count == 1 && model.notes?.summary == "Lista.")
+    }
+
+    @Test func goingBackCountsWhatIsUndone() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "scanit-ia-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = try makeFolder("A", root: root)
+        func edit(_ id: String, undone: Bool) -> [String: Any] {
+            ["id": id, "date": "2026-12-21T05:00:00.000Z", "tool": "edit_mesh", "title": "Cambio \(id)", "reason": "", "touchedSilhouette": false, "undone": undone]
+        }
+        try JSONSerialization.data(withJSONObject: [edit("E1", undone: false), edit("E2", undone: true), edit("E3", undone: false)]).write(to: AssistantEditLog.url(folder))
+        let model = AIModel()
+        model.load(folder: folder)
+        #expect(model.edits.count == 3)
+        #expect(model.editsAfter("E0").map(\.id) == ["E1", "E3"] && model.editsAfter("E1").map(\.id) == ["E3"] && model.editsAfter("E3").isEmpty)
+    }
+}

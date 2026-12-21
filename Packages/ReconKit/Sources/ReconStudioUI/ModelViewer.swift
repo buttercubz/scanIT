@@ -109,19 +109,51 @@ enum MeshEntityBuilder {
     /// La pieza tal como sale en el STL (recortada), en el color de acento.
     @MainActor
     static func isolated(_ mesh: TriangleMesh) async throws -> ModelEntity {
-        var normals = [SIMD3<Float>](repeating: .zero, count: mesh.positions.count)
-        for t in stride(from: 0, to: mesh.indices.count, by: 3) {
-            let a = mesh.positions[Int(mesh.indices[t])], b = mesh.positions[Int(mesh.indices[t + 1])], c = mesh.positions[Int(mesh.indices[t + 2])]
-            let nrm = simd_cross(b - a, c - a)
-            for k in 0..<3 { normals[Int(mesh.indices[t + k])] += nrm }
-        }
+        let split = await Task.detached(priority: .userInitiated) { creased(mesh) }.value
         var d = MeshDescriptor(name: "isolated")
-        d.positions = MeshBuffers.Positions(mesh.positions)
-        d.normals = MeshBuffers.Normals(normals.map { simd_length($0) > 0 ? simd_normalize($0) : [0, 1, 0] })
-        d.primitives = .triangles(mesh.indices)
+        d.positions = MeshBuffers.Positions(split.positions)
+        d.normals = MeshBuffers.Normals(split.normals)
+        d.primitives = .triangles(split.indices)
         // El mismo gris que «Forma»: todas las vistas de la pieza se ven igual (antes la aislada salía azulada).
         let material = SimpleMaterial(color: .init(white: 0.8, alpha: 1), roughness: 0.5, isMetallic: false)
         return ModelEntity(mesh: try await MeshResource(from: [d]), materials: [material])
+    }
+
+    /// Normales suaves en las curvas y separadas en las aristas vivas (más de 35°): suavizándolas todas, una pieza de caras planas
+    /// con pocos triángulos salía con sombras raras, como de goma.
+    nonisolated static func creased(_ mesh: TriangleMesh, degrees: Float = 35) -> (positions: [SIMD3<Float>], normals: [SIMD3<Float>], indices: [UInt32]) {
+        let limit = cos(degrees * .pi / 180), n = mesh.positions.count, count = mesh.indices.count / 3
+        var faces = [SIMD3<Float>](repeating: .zero, count: count), units = faces
+        var start = [Int32](repeating: 0, count: n + 1)
+        for t in 0..<count {
+            let i = (Int(mesh.indices[3 * t]), Int(mesh.indices[3 * t + 1]), Int(mesh.indices[3 * t + 2]))
+            faces[t] = simd_cross(mesh.positions[i.1] - mesh.positions[i.0], mesh.positions[i.2] - mesh.positions[i.0])
+            let l = simd_length(faces[t])
+            units[t] = l > 0 ? faces[t] / l : .zero
+            for v in [i.0, i.1, i.2] { start[v + 1] += 1 }
+        }
+        for v in 0..<n { start[v + 1] += start[v] }
+        var fill = start, around = [Int32](repeating: 0, count: 3 * count)
+        for t in 0..<count { for k in 0..<3 { let v = Int(mesh.indices[3 * t + k]); around[Int(fill[v])] = Int32(t); fill[v] += 1 } }
+        var positions: [SIMD3<Float>] = [], normals: [SIMD3<Float>] = [], indices = [UInt32](repeating: 0, count: 3 * count)
+        positions.reserveCapacity(n); normals.reserveCapacity(n)
+        // Las copias de cada vértice, una por normal distinta.
+        var copies = [[UInt32]](repeating: [], count: n)
+        for t in 0..<count { for k in 0..<3 {
+            let v = Int(mesh.indices[3 * t + k])
+            var sum = SIMD3<Float>.zero
+            for r in start[v]..<start[v + 1] { let q = Int(around[Int(r)]); if simd_dot(units[q], units[t]) >= limit { sum += faces[q] } }
+            let l = simd_length(sum), normal = l > 0 ? sum / l : units[t]
+            if let same = copies[v].first(where: { simd_dot(normals[Int($0)], normal) > 0.9995 }) {
+                indices[3 * t + k] = same
+            } else {
+                let id = UInt32(positions.count)
+                positions.append(mesh.positions[v]); normals.append(normal == .zero ? [0, 1, 0] : normal)
+                copies[v].append(id)
+                indices[3 * t + k] = id
+            }
+        } }
+        return (positions, normals, indices)
     }
 
     /// Una malla sin textura como geometría de render (normales suavizadas por vértice).

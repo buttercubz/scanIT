@@ -83,6 +83,7 @@ public struct AIActivity: Codable, Sendable, Equatable {
         case "undo_edit": "Deshaciendo un cambio"
         case "export_part": "Preparando el archivo para imprimir"
         case "request_processing": "Pidiendo volver a procesar"
+        case "report_findings": "Resumiendo qué hay que revisar"
         default: explicit ?? tool
         }
     }
@@ -124,8 +125,10 @@ public final class AIActivityRecorder: @unchecked Sendable {
         change(folder) { a in if let i = a.steps.lastIndex(where: { $0.id == id }) { a.steps[i].detail = text } }
     }
 
-    public func end(_ folder: SessionFolder, _ id: Int, parts: [ContentPart], failed: Bool, look: AssistantToolbox.Look?) {
-        let text = parts.compactMap { if case .text(let t) = $0 { t } else { nil } }.first ?? ""
+    /// - Parameter outcome: el resultado en palabras para el usuario. El texto de las herramientas es para el LLM: solo se
+    ///   enseña si falló, para saber por qué.
+    public func end(_ folder: SessionFolder, _ id: Int, parts: [ContentPart], failed: Bool, look: AssistantToolbox.Look?, outcome: String? = nil) {
+        let text = outcome ?? (failed ? parts.compactMap { if case .text(let t) = $0 { t } else { nil } }.first ?? "" : "")
         let image = parts.compactMap { part -> (Data, String)? in if case .image(let d, let type) = part { (d, type) } else { nil } }.first
         var name: String?
         if let image {

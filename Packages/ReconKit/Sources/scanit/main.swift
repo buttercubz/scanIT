@@ -28,8 +28,8 @@ USO
                                               recalcula las máscaras de la pieza (no de la hoja); con --out
                                               las deja en esa carpeta sin tocar la sesión
   scanit exact <sesión> <modelo.json> [--fit] [--apply]  modelo de formas exactas: compararlo con las fotos, ajustarlo y usarlo
-  scanit mcp [carpeta-de-sesiones]            servidor MCP (stdio) con las herramientas del asistente: Claude Code
-                                              diagnostica y repara las piezas (por defecto, la biblioteca de ReconStudio)
+  scanit mcp [carpeta-de-sesiones]            servidor MCP (stdio): cualquier IA que hable MCP mira, mide, repara y rehace las
+                                              piezas (por defecto, la biblioteca de ReconStudio; la app trae el mismo)
   scanit revolve <sesión> [--force] [--check] [--fin]           ¿pieza de revolución? eje, secciones circulares y abolladuras corregidas
   scanit carve <sesión> [--stats]             quita de la malla los restos que caen fuera de la silueta de la pieza
                                               en la mayoría de las fotos (trozos de hoja pegados a la base)
@@ -37,8 +37,6 @@ USO
   scanit diagnose <sesión> [--no-images]       diagnóstico: huecos, cobertura, rasgos, cotas → exports/diagnostics.json
   scanit dims <sesión> list | clear | add --name N --kind distance|diameter|thickness|overall --nominal MM
               [--tol MM] [--at x,y,z]… [--axis x|y|z]   cotas conocidas (puntos en coordenadas del modelo)
-  scanit assist <sesión> [--provider claude|openai|gemini] [--model M] [--no-photos] [--ask "pregunta"]
-              [--list-models]   asistente con LLM (clave: ANTHROPIC_API_KEY/OPENAI_API_KEY/GEMINI_API_KEY o Llavero)
   scanit preview <sesión> [--max-shots 90] [--max-side 1600]   vista previa 3D rápida + cobertura → exports/live
   scanit serve <carpeta-sesiones> [--code 123456] [--port N] [--no-preview]
               receptor sin interfaz: recibe sesiones del iPhone, vista previa 3D en vivo y avisos de vuelta
@@ -89,8 +87,7 @@ struct Args {
     static let valued: Set<String> = ["name", "analysis", "out", "label", "detail", "rk-mask", "polys", "texture", "maps", "jpeg",
                                       "max-side", "sensitivity", "ordering", "a", "b", "mm", "factor", "presets", "masks", "views",
                                       "paper", "sheet-h", "sheet-v", "print-scale",
-                                      "kind", "nominal", "tol", "at", "axis", "provider", "model", "ask",
-                                      "max-shots", "code", "port", "host", "mac", "interval", "arkit-scale-error", "photos", "corner-weight",
+                                      "kind", "nominal", "tol", "at", "axis",                                       "max-shots", "code", "port", "host", "mac", "interval", "arkit-scale-error", "photos", "corner-weight",
                                       "width", "height", "fov", "depth-source"]
 
     func url(_ n: Int) throws -> URL {
@@ -654,63 +651,6 @@ func main() async throws {
             }
         }
 
-    case "assist":
-        guard let pid = ProviderID(rawValue: rest.options["provider"] ?? "claude") else {
-            throw CLIError.invalid("--provider debe ser claude, openai o gemini")
-        }
-        let envName = ["claude": "ANTHROPIC_API_KEY", "openai": "OPENAI_API_KEY", "gemini": "GEMINI_API_KEY"][pid.rawValue]!
-        guard let key = ProcessInfo.processInfo.environment[envName].flatMap({ $0.isEmpty ? nil : $0 }) ?? KeychainStore.load(pid) else {
-            throw ProviderError.missingKey(pid)
-        }
-        if rest.flags.contains("list-models") {
-            let models = switch pid {
-            case .claude: try await ClaudeProvider.listModels(apiKey: key)
-            case .openai: try await OpenAIProvider.listModels(apiKey: key)
-            case .gemini: try await GeminiProvider.listModels(apiKey: key)
-            }
-            models.forEach { say($0) }
-            return
-        }
-        guard let model = rest.options["model"] ?? pid.defaultModel else {
-            throw CLIError.invalid("Elige un modelo con --model (lista: scanit assist <sesión> --provider \(pid.rawValue) --list-models)")
-        }
-        let (folder, _) = try openSession(try rest.url(0))
-        say("Diagnóstico…")
-        let context = try Diagnostics.run(folder: folder)
-        let provider: any LLMProvider = switch pid {
-        case .claude: ClaudeProvider(apiKey: key, model: model)
-        case .openai: OpenAIProvider(apiKey: key, model: model)
-        case .gemini: GeminiProvider(apiKey: key, model: model)
-        }
-        let photos = !rest.flags.contains("no-photos")
-        say("Asistente: \(pid.displayName) · \(model) · fotos \(photos ? "permitidas" : "no")")
-        let session = AssistantSession(provider: provider, toolbox: AssistantToolbox(context: context, photosAllowed: photos))
-        let printer: @Sendable (AssistantSession.Event) -> Void = { e in
-            switch e {
-            case .thinking(let t): say("  💭 " + t.replacingOccurrences(of: "\n", with: "\n     "))
-            case .text(let t): say("\n" + t)
-            case .toolCall(let name, let args): say("  → \(name) \(args.prefix(120))")
-            case .toolResult(let name, let summary, let images, let isError):
-                say("  ← \(name)\(isError ? " ✗" : ""): \(summary.prefix(100))\(images.isEmpty ? "" : " [\(images.count) imagen(es)]")")
-            case .usage(let u, let cost):
-                FileHandle.standardError.write(Data("  tokens: \(u.input) entrada / \(u.output) salida\(cost.map { String(format: " · ~%.3f $", $0) } ?? "")\n".utf8))
-            case .stopped(let reason):
-                if case .refusal(let why) = reason { say("  ⛔︎ El proveedor rechazó la petición: \(why ?? "sin explicación")") }
-                if case .maxTokens = reason { say("  ⚠︎ Respuesta cortada por el límite de tokens") }
-            case .finished: break
-            }
-        }
-        if let report = try await session.review(onEvent: printer) {
-            say("\nHALLAZGOS")
-            for f in report.findings { say("  [\(f.severity)] \(f.title) (\(f.evidence.joined(separator: ", "))) → \(f.recommendation)") }
-            for step in report.recapturePlan { say("  Recaptura: \(step.zone): \(step.how)") }
-            for p in report.dimensionProposals { say("  Propuesta: \(p.dimensionID) ↔ \(p.featureIDs.joined(separator: "+")) (\(p.explanation))") }
-            say("Informe: \(AssistantSession.reportURL(folder).path)")
-        } else {
-            say("El asistente no entregó report_findings.")
-        }
-        if let question = rest.options["ask"] { try await session.ask(question, onEvent: printer) }
-
     case "reference":
         // Sin sesión: escribe el STL para imprimir. Con sesión: compara el escaneo con el diseño.
         if rest.positional.isEmpty || rest.options["out"] != nil {
@@ -743,16 +683,8 @@ func main() async throws {
 
     case "mcp":
         // Solo stdout lleva el protocolo: aquí no se usa `say`.
-        let root = rest.positional.first.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
-            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/ReconStudio/Sessions", directoryHint: .isDirectory)
-        warn("scanit mcp · biblioteca: \(root.path)")
-        let server = MCPServer(root: root)
-        while let line = readLine(strippingNewline: true) {
-            guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-            if let response = await server.handle(line: line) {
-                FileHandle.standardOutput.write(Data((response + "\n").utf8))
-            }
-        }
+        await MCPServer.run(root: rest.positional.first.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
+            ?? MCPServer.defaultRoot)
 
     case "depthpoints":
         let (folder, _) = try openSession(try rest.url(0))

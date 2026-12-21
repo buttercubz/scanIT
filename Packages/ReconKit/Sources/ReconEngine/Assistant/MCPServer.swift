@@ -1,21 +1,37 @@
 import Foundation
-import ReconEngine
 import ScanCore
 
-/// `scanit mcp [carpeta-de-sesiones]`: servidor MCP (JSON-RPC 2.0 por stdio, un mensaje por línea) con las herramientas
-/// del asistente de ReconStudio. Así Claude Code (u otro cliente MCP) diagnostica y repara las piezas de la biblioteca con
-/// la suscripción del usuario, sin clave de API: mira cómo se imprimiría, aplica arreglos, los comprueba y los deshace.
-/// Igual que el asistente de la app, solo cambia la preparación para imprimir, el recorte y la limpieza de restos (nunca
-/// la reconstrucción) y deja cada cambio en `exports/assistant_edits.json`. Tras cada cambio rehace el STL.
-/// Solo stdout lleva el protocolo; nada más se escribe en él.
-actor MCPServer {
+/// Servidor MCP (JSON-RPC 2.0 por stdio, un mensaje por línea) con todas las herramientas de la IA. Es la única vía: cualquier
+/// programa que hable MCP (Claude, Codex, Gemini…) mira, mide, repara y rehace las piezas de la biblioteca con la cuenta del
+/// usuario; scanIT no guarda claves ni habla con ningún proveedor. Lo arranca `ReconStudio mcp` (o `scanit mcp`).
+/// Solo cambia la preparación para imprimir, el recorte y la limpieza de restos (nunca la reconstrucción), firma cada cambio en
+/// `exports/assistant_edits.json`, rehace el STL y deja en `exports/ai_activity.json` lo que va haciendo para que la app lo
+/// enseñe en vivo. Solo stdout lleva el protocolo; nada más se escribe en él.
+public actor MCPServer {
+    /// Atiende por la entrada estándar hasta que se cierra.
+    public static func run(root: URL) async {
+        FileHandle.standardError.write(Data("scanIT mcp · biblioteca: \(root.path)\n".utf8))
+        let server = MCPServer(root: root)
+        while let line = readLine(strippingNewline: true) {
+            guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
+            if let response = await server.handle(line: line) { send(response) }
+        }
+    }
+
+    /// La biblioteca que usa ReconStudio en este Mac.
+    public static var defaultRoot: URL {
+        UserDefaults.standard.string(forKey: "sessionsRoot").map { URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/ReconStudio/Sessions", directoryHint: .isDirectory)
+    }
+
+    private static let output = NSLock()
+    static func send(_ line: String) { output.withLock { FileHandle.standardOutput.write(Data((line + "\n").utf8)) } }
+
     let root: URL
     private var open: [URL: AssistantToolbox] = [:]
     /// Lo que se va haciendo, para que ReconStudio lo enseñe en vivo.
     private let recorder = AIActivityRecorder()
 
-    /// Las del asistente que no tienen sentido sin la app (propuestas con botón, informe para su panel).
-    static let excluded: Set<String> = ["propose_dimension_match", "propose_action", "report_findings"]
     static let edits: Set<String> = ["apply_print_fix", "clean_remnants", "set_crop", "undo_edit", "edit_mesh", "perfect_shape",
                                      "add_known_dimension", "apply_model", "use_model", "import_model", "set_scale"]
     /// Cambian la malla recortada (o las cotas) de la que sale el diagnóstico: se vuelve a calcular.
@@ -49,15 +65,17 @@ actor MCPServer {
     cambios solo tocan la preparación para imprimir (la reconstrucción no) y se pueden deshacer; el STL se rehace solo y \
     ReconStudio, si está abierto, lo muestra en unos segundos. Si hace falta volver a reconstruir (otro detalle, quitar \
     fotos malas), request_processing lo pide a ReconStudio y processing_status dice cuándo termina; tras eso, vuelve a \
-    diagnosticar (la malla es otra). Lo que necesita fotografiarse otra vez, díselo al usuario.
+    diagnosticar (la malla es otra). El usuario sigue en ReconStudio lo que haces y tiene una línea de tiempo con cada cambio: \
+    ponles un título claro y una razón. Termina SIEMPRE con report_findings: qué has supuesto, qué no se ve en las fotos y qué \
+    conviene corregir a mano o fotografiar otra vez.
     """
 
-    init(root: URL) { self.root = root }
+    public init(root: URL) { self.root = root }
 
     // MARK: - Protocolo
 
     /// Respuesta a una línea (nada si era una notificación).
-    func handle(line: String) async -> String? {
+    public func handle(line: String) async -> String? {
         guard let data = line.data(using: .utf8), let message = try? JSONValue.parse(data) else {
             return Self.encode(["jsonrpc": "2.0", "id": .null, "error": ["code": -32700, "message": "JSON no válido"]])
         }
@@ -79,7 +97,7 @@ actor MCPServer {
             result = ["tools": .array(tools())]
         case "tools/call":
             let name = params["name"]?.string ?? ""
-            let (content, isError) = await call(name, params["arguments"] ?? .object([:]))
+            let (content, isError) = await call(name, params["arguments"] ?? .object([:]), progress: params["_meta"]?["progressToken"])
             result = ["content": .array(content), "isError": .bool(isError)]
         default:
             return Self.encode(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": .string("Método desconocido: \(method)")]])
@@ -111,7 +129,7 @@ actor MCPServer {
             "description": "Estado de la última petición de volver a procesar y del proceso de la pieza: si ReconStudio la aceptó, si sigue procesando y si ya hay una reconstrucción nueva (entonces vuelve a diagnosticar).",
             "inputSchema": ["type": "object", "required": ["session"], "properties": ["session": ["type": "string"]]],
         ]]
-        for spec in AssistantToolbox.specs where !Self.excluded.contains(spec.name) {
+        for spec in AssistantToolbox.specs {
             var schema = spec.inputSchema.object ?? [:]
             var properties = schema["properties"]?.object ?? [:]
             properties["session"] = ["type": "string", "description": "Id (o su comienzo), nombre del escaneo o \"latest\""]
@@ -123,12 +141,14 @@ actor MCPServer {
         return out
     }
 
-    func call(_ name: String, _ args: JSONValue) async -> (content: [JSONValue], isError: Bool) {
+    func call(_ name: String, _ args: JSONValue, progress token: JSONValue? = nil) async -> (content: [JSONValue], isError: Bool) {
         do {
+            let allowed = AIPermissions.load(root)
             if name == "list_sessions" { return ([Self.text(try listSessions())], false) }
+            if name == "request_processing", !allowed.edits { return ([Self.text(Self.notAllowed)], true) }
             if name == "request_processing" { return ([Self.text(try requestProcessing(args))], false) }
             if name == "processing_status" { return ([Self.text(try processingStatus(args))], false) }
-            guard !Self.excluded.contains(name), AssistantToolbox.specs.contains(where: { $0.name == name }) else {
+            guard AssistantToolbox.specs.contains(where: { $0.name == name }) else {
                 return ([Self.text("Herramienta desconocida: \(name)")], true)
             }
             let folder = try resolve(args["session"]?.string ?? "latest"), session = SessionFolder(root: folder)
@@ -141,10 +161,19 @@ actor MCPServer {
             var arguments = args.object ?? [:]
             arguments.removeValue(forKey: "session")
             toolbox.clearLook()
-            toolbox.onProgress = { [recorder] in recorder.progress(session, step, $0) }
+            toolbox.author = AIActivity.displayName(recorder.client)
+            (toolbox.editsAllowed, toolbox.photosAllowed) = (allowed.edits, allowed.photos)
+            let count = Counter()
+            toolbox.onProgress = { [recorder] text in
+                recorder.progress(session, step, text)
+                guard let token else { return }
+                let note: JSONValue = ["jsonrpc": "2.0", "method": "notifications/progress",
+                                       "params": ["progressToken": token, "progress": .number(Double(count.next())), "message": .string(text)]]
+                Self.send(Self.encode(note))
+            }
             let output = await toolbox.execute(ToolCall(id: UUID().uuidString, name: name, argumentsJSON: try JSONValue.object(arguments).data()))
             // Lo último que ve el usuario del paso: su resultado (y el STL, si cambió la pieza).
-            defer { recorder.end(session, step, parts: output.parts, failed: output.isError, look: toolbox.lastLook) }
+            defer { recorder.end(session, step, parts: output.parts, failed: output.isError, look: toolbox.lastLook, outcome: toolbox.outcome) }
             var content = output.parts.map { part -> JSONValue in
                 switch part {
                 case .text(let t): return Self.text(t)
@@ -159,6 +188,14 @@ actor MCPServer {
         } catch {
             return ([Self.text("Error: \(error.localizedDescription)")], true)
         }
+    }
+
+    static let notAllowed = "El usuario no permite que la IA cambie la pieza (ReconStudio › panel IA › Permisos): dile qué harías y por qué."
+
+    private final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        func next() -> Int { lock.withLock { value += 1; return value } }
     }
 
     static func text(_ s: String) -> JSONValue { ["type": "text", "text": .string(s)] }
@@ -190,7 +227,7 @@ actor MCPServer {
                 line += " · preparación: reparar \(prep.repair), revolución \(prep.revolution.rawValue), enderezar \(prep.straighten)"
             }
             let edits = AssistantEditLog.load(s.folder).filter { !$0.undone }.count
-            if edits > 0 { line += " · \(edits) cambio(s) del asistente" }
+            if edits > 0 { line += " · \(edits) cambio(s) de la IA" }
             return line
         }.joined(separator: "\n")
     }
@@ -205,7 +242,7 @@ actor MCPServer {
             ?? all.first(where: { $0.manifest.name.localizedCaseInsensitiveContains(q) }) {
             return hit.folder.root
         }
-        throw CLIError.invalid("no encuentro el escaneo «\(query)» (usa list_sessions)")
+        throw ShapeError("no encuentro el escaneo «\(query)» (usa list_sessions)")
     }
 
     func toolbox(for root: URL) throws -> AssistantToolbox {
@@ -214,7 +251,7 @@ actor MCPServer {
         let stamp = AssistantEditLog.reconstructionStamp(folder)
         if let t = open[root], openStamps[root] == stamp { return t }
         guard ReconOutputs.objURL(for: folder) != nil else {
-            throw CLIError.invalid("ese escaneo no está reconstruido: procésalo en ReconStudio primero")
+            throw ShapeError("ese escaneo no está reconstruido: procésalo en ReconStudio primero")
         }
         let context = try Diagnostics.run(folder: folder, renderImages: false)
         let t = AssistantToolbox(context: context, photosAllowed: true, editsAllowed: true)
@@ -230,13 +267,13 @@ actor MCPServer {
         let root = try resolve(args["session"]?.string ?? "latest")
         let folder = SessionFolder(root: root)
         let detail = args["detail"]?.string.flatMap { $0 == "keep" ? nil : $0 }
-        if let detail, ReconSettings.Detail(rawValue: detail) == nil { throw CLIError.invalid("detail: keep | reduced | medium | full | raw") }
+        if let detail, ReconSettings.Detail(rawValue: detail) == nil { throw ShapeError("detail: keep | reduced | medium | full | raw") }
         let manifest = try folder.readManifest()
         let wanted = (args["exclude_photos"]?.array ?? []).compactMap(\.int)
         let unknown = wanted.filter { manifest.shot(index: $0) == nil }
-        guard unknown.isEmpty else { throw CLIError.invalid("no existen las fotos \(unknown)") }
+        guard unknown.isEmpty else { throw ShapeError("no existen las fotos \(unknown)") }
         guard manifest.activeShots.count - wanted.count >= 20 else {
-            throw CLIError.invalid("quedarían menos de 20 fotos: no se puede reconstruir así")
+            throw ShapeError("quedarían menos de 20 fotos: no se puede reconstruir así")
         }
         let request = ProcessingRequest(detail: detail, excludePhotos: wanted, reason: args["reason"]?.string ?? "",
                                         reconstructionBefore: AssistantEditLog.reconstructionStamp(folder))

@@ -28,12 +28,21 @@ public struct ExactModel: Codable, Sendable, Equatable {
     public var scanError: Double?
     public var fittedAt: Date?
 
-    public static func directory(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "exact", directoryHint: .isDirectory) }
-    static func url(_ folder: SessionFolder, _ id: String) -> URL { directory(folder).appending(path: "\(id).json") }
-    static func meshURL(_ folder: SessionFolder, _ id: String) -> URL { directory(folder).appending(path: "\(id).mesh") }
+    /// Dónde se guarda: las versiones de la pieza, o cómo quedó tras cada cambio (línea de tiempo).
+    public enum Shelf: String, Sendable { case exact, history = "ai_history" }
 
-    public static func load(_ folder: SessionFolder, id: String) -> ExactModel? {
-        guard !id.contains("/"), let data = try? Data(contentsOf: url(folder, id)) else { return nil }
+    public static func directory(_ folder: SessionFolder, _ shelf: Shelf = .exact) -> URL {
+        folder.exportsDirectory.appending(path: shelf.rawValue, directoryHint: .isDirectory)
+    }
+    public static func url(_ folder: SessionFolder, _ id: String, _ shelf: Shelf = .exact) -> URL { directory(folder, shelf).appending(path: "\(id).json") }
+    static func meshURL(_ folder: SessionFolder, _ id: String, _ shelf: Shelf = .exact) -> URL { directory(folder, shelf).appending(path: "\(id).mesh") }
+
+    static func remove(_ folder: SessionFolder, id: String, in shelf: Shelf) {
+        for u in [url(folder, id, shelf), meshURL(folder, id, shelf)] { try? FileManager.default.removeItem(at: u) }
+    }
+
+    public static func load(_ folder: SessionFolder, id: String, in shelf: Shelf = .exact) -> ExactModel? {
+        guard !id.contains("/"), let data = try? Data(contentsOf: url(folder, id, shelf)) else { return nil }
         return try? ScanJSON.decoder().decode(ExactModel.self, from: data)
     }
 
@@ -49,11 +58,11 @@ public struct ExactModel: Codable, Sendable, Equatable {
     }
 
     /// Guarda la definición y su malla (mm, en su propio sistema).
-    public func save(_ folder: SessionFolder, mesh: TriangleMesh) throws {
-        try FileManager.default.createDirectory(at: Self.directory(folder), withIntermediateDirectories: true)
+    public func save(_ folder: SessionFolder, mesh: TriangleMesh, in shelf: Shelf = .exact) throws {
+        try FileManager.default.createDirectory(at: Self.directory(folder, shelf), withIntermediateDirectories: true)
         // Primero la malla: quien vea la definición nueva ya la encuentra.
-        try Self.write(mesh, to: Self.meshURL(folder, id))
-        try ScanJSON.encoder().encode(self).write(to: Self.url(folder, id), options: .atomic)
+        try Self.write(mesh, to: Self.meshURL(folder, id, shelf))
+        try ScanJSON.encoder().encode(self).write(to: Self.url(folder, id, shelf), options: .atomic)
     }
 
     // MARK: - Malla
@@ -85,8 +94,8 @@ public struct ExactModel: Codable, Sendable, Equatable {
     private static let lock = NSLock()
 
     /// La malla en su propio sistema (mm).
-    public func mesh(_ folder: SessionFolder) -> TriangleMesh? {
-        let url = Self.meshURL(folder, id)
+    public func mesh(_ folder: SessionFolder, in shelf: Shelf = .exact) -> TriangleMesh? {
+        let url = Self.meshURL(folder, id, shelf)
         let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0
         let key = "\(url.path)|\(date)"
         if let hit = Self.lock.withLock({ Self.cache[key] }) { return hit }
@@ -129,8 +138,8 @@ public struct ExactModel: Codable, Sendable, Equatable {
     }
 
     /// La malla exacta en el sistema `frame` (el de la pieza ahora: otra escala u otra reconstrucción).
-    public func placed(_ folder: SessionFolder, in frame: PartFrame) throws -> TriangleMesh {
-        guard let mesh = mesh(folder) else { throw ShapeError("falta la malla del modelo exacto \(id)") }
+    public func placed(_ folder: SessionFolder, in frame: PartFrame, from shelf: Shelf = .exact) throws -> TriangleMesh {
+        guard let mesh = mesh(folder, in: shelf) else { throw ShapeError("falta la malla del modelo exacto \(id)") }
         guard let data = try? Data(contentsOf: folder.posesURL), let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) else {
             throw ReconError.missingPoses
         }

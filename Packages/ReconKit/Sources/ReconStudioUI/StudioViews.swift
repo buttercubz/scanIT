@@ -21,7 +21,7 @@ public struct ReconStudioScene: SwiftUI.Scene {
         WindowGroup("ReconStudio") {
             StudioRootView()
                 .environment(model)
-                // Las vistas se adaptan (Asistente, En vivo, Fotos, Diagnóstico): la ventana puede ser más pequeña.
+                // Las vistas se adaptan (En vivo, Fotos, Diagnóstico): la ventana puede ser más pequeña.
                 .frame(minWidth: 980, minHeight: 640)
                 .onAppear { model.autostartReceiver() }
         }
@@ -32,6 +32,7 @@ public struct ReconStudioScene: SwiftUI.Scene {
                 Divider()
                 Button("Hoja de calibración…") { model.showSheetWizard = true }
                     .keyboardShortcut("k", modifiers: [.command, .shift])
+                Button("Conectar una IA…") { model.showConnectAI = true }
                 // Hace falta antes de la primera sesión: no puede depender de tener una abierta.
                 ForEach(CalibrationSheet.Paper.allCases, id: \.self) { paper in
                     Button("Guardar hoja de calibración en \(paper.displayName)…") { model.saveSheetPDF(paper: paper) }
@@ -66,8 +67,19 @@ public struct ReconStudioScene: SwiftUI.Scene {
 }
 
 public enum ReconStudioMain {
+    /// `ReconStudio mcp [carpeta]`: el mismo programa hace de servidor MCP, sin ventanas. Así conectar una IA es apuntar a la app, y
+    /// el servidor se actualiza con ella. No vuelve si era eso.
+    public static func serveMCPIfAsked() {
+        let arguments = CommandLine.arguments
+        guard arguments.count > 1, arguments[1] == "mcp" else { return }
+        let root = arguments.count > 2 && !arguments[2].hasPrefix("-") ? URL(fileURLWithPath: (arguments[2] as NSString).expandingTildeInPath, isDirectory: true) : MCPServer.defaultRoot
+        Task.detached { await MCPServer.run(root: root); exit(0) }
+        dispatchMain()
+    }
+
     /// Punto de entrada del ejecutable de desarrollo (`swift run reconstudio`).
     @MainActor public static func main() {
+        serveMCPIfAsked()
         NSApplication.shared.setActivationPolicy(.regular)
         ReconStudioDevApp.main()
     }
@@ -127,6 +139,7 @@ struct StudioRootView: View {
             }
         }
         .toolbar { toolbar }
+        .sheet(isPresented: $model.showConnectAI) { ConnectAIView() }
         .sheet(isPresented: Binding(get: { model.showSheetWizard }, set: { model.showSheetWizard = $0 })) {
             SheetWizardSheet().environment(model)
         }
@@ -501,7 +514,6 @@ struct SessionDetailView: View {
             case .model: ModelStage(item: item)
             case .photos: PhotosView(item: item)
             case .diagnostics: DiagnosticsTab(item: item)
-            case .assistant: AssistantTab(item: item)
             }
         }
         .navigationTitle(item.manifest.name)

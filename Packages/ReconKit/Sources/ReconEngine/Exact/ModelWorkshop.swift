@@ -152,10 +152,22 @@ public enum ModelWorkshop {
         options.iterations = iterations
         options.moveCameras = moveCameras
         options.useSheet = useSheet
+        let live = DispatchQueue(label: "scanit.borrador", qos: .utility)
         let limit: @Sendable ([Double]) -> [Double] = { v in zip(parameters, v).map { $0.clamped($1) } }
         let result = try PhotoFit.solve(contours: s.contours, cameras: s.cameras, sheet: s.sheet, initial: initial, spreads: spreads, limit: limit,
                                         placement: Set(names.count..<keys.count), moves: startMoves(folder, poses: s.poses, frame: frame), options: options,
-                                        progress: { i, _, stats in progress?(i, stats) }) { v in
+                                        progress: { i, v, stats in
+                                            progress?(i, stats)
+                                            // Cada pocas vueltas, la pieza tal como va: el visor la enseña mientras se ajusta.
+                                            guard i % 3 == 0 else { return }
+                                            live.async {
+                                                var values = all
+                                                for (n, x) in zip(keys, v) { values[n] = x }
+                                                guard let solid = try? ShapeSolid(base, parameters: values),
+                                                      let mesh = try? ShapeMesher.mesh(solid, options: .init(cell: max(0.8, solid.radius / 130), maxError: 0.03)) else { return }
+                                                try? ExactModel.write(mesh, to: ExactModel.meshURL(folder, ExactModel.draftID))
+                                            }
+                                        }) { v in
             var values = all
             for (n, x) in zip(keys, v) { values[n] = x }
             return try ModelSurface(base, names: keys, values: values)
@@ -171,6 +183,7 @@ public enum ModelWorkshop {
         exact.date = Date()
         exact.fittedAt = Date()
         let mesh = try draftMesh(model)
+        live.sync {} // que una versión intermedia no llegue después de la buena
         try exact.save(folder, mesh: mesh)
         // Con la pieza mejor definida, las cámaras también quedan mejor puestas.
         let current = CameraRefinement.load(folder, poses: s.poses)
@@ -271,6 +284,45 @@ public enum ModelWorkshop {
         exact.date = Date()
         try exact.save(folder, mesh: mesh)
         return (exact, mesh)
+    }
+
+    /// Correcciones a mano desde la app: cambia medidas de la versión que se imprime y saca una versión nueva, con su sitio en la
+    /// línea de tiempo. Una medida puesta por una persona queda fija: el próximo ajuste a las fotos no la mueve.
+    @discardableResult
+    public static func setMeasures(_ changes: [String: Double], folder: SessionFolder, author: String = "Tú") throws -> ExactModel {
+        let old = try folder.readManifest().printPrep ?? PrintPrep()
+        guard let id = old.exactModel, var exact = try current(id, folder: folder), var model = exact.model else {
+            throw ShapeError("la pieza que se imprime no tiene medidas que cambiar")
+        }
+        AssistantEditLog.keepOriginal(folder)
+        let (before, _) = try AssistantEditLog.snapshot(folder: folder)
+        var notes: [String] = []
+        for (name, value) in changes.sorted(by: { $0.key < $1.key }) {
+            guard let p = model.params[name], value.isFinite, value != p.value else { continue }
+            notes.append(String(format: "%@ %.2f → %.2f", p.note ?? name, p.value, value))
+            model.params[name]!.value = value
+            model.params[name]!.fit = false
+            exact.sigmas[name] = nil
+        }
+        guard !notes.isEmpty else { return exact }
+        let mesh = try model.printMesh()
+        exact.model = model
+        exact.date = Date()
+        // También es el borrador: si la IA sigue, parte de lo que corrigió la persona.
+        exact.id = ExactModel.draftID
+        try exact.save(folder, mesh: mesh)
+        exact.id = ExactModel.nextID(folder)
+        try exact.save(folder, mesh: mesh)
+        var prep = old
+        prep.exactModel = exact.id
+        try folder.updateManifest { $0.printPrep = prep }
+        var edit = AssistantEdit(id: "E\(AssistantEditLog.load(folder).count + 1)", date: Date(), tool: "set_measures",
+                                 title: notes.count == 1 ? notes[0] : "\(notes.count) medidas corregidas", reason: notes.count == 1 ? "Corregida a mano" : notes.joined(separator: " · "),
+                                 previousPrep: old, previousCropEnabled: nil, previousSilhouette: nil, touchedSilhouette: false, before: before,
+                                 after: try AssistantEditLog.snapshot(folder: folder).0, undone: false)
+        edit.author = author
+        try AssistantEditLog.append(edit, folder: folder)
+        return exact
     }
 
     /// Una malla hecha fuera (STL u OBJ en mm, colocada en el sistema del STL de la pieza).

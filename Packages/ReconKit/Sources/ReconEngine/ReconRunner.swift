@@ -502,7 +502,7 @@ public final class ReconRunner: @unchecked Sendable {
         let isMainOutput = outputDirectory.standardizedFileURL == folder.exportsDirectory.standardizedFileURL
         var stale = ["model.usdz", "obj", "poses.json", "sparse_cloud.ply"]
         if isMainOutput {
-            // El diagnóstico, el informe del asistente y el STL describen la malla anterior.
+            // El diagnóstico, el informe de la IA y el STL describen la malla anterior.
             stale += ["diagnostics.json", "diagnostics", "assistant_report.json", "part_scaled_mm.stl"]
         }
         for name in stale { try? fm.removeItem(at: outputDirectory.appending(path: name)) }

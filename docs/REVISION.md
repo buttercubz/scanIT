@@ -1041,3 +1041,25 @@ con código escrito a mano para esa pieza. Aquí ese método es del motor y sirv
   `get_model`, `fit_model`, `apply_model`, `use_model`, `import_model`, `set_scale` y `export_part`.
 - De paso: `compare_with_photos` baja de 34 a 0,5 s con mallas grandes y ya no cuenta medio píxel de más; y una base ya limpia no
   crece 1 mm de altura al cambiar la escala.
+
+
+## La IA, solo por MCP, y su panel en la app (petición del usuario)
+
+- **Fuera la IA interna**: se quitan los proveedores (Claude, OpenAI, Gemini), las claves, el chat, los precios y «Mejorar con IA al
+  terminar». La app no guarda claves ni habla con ningún servicio.
+- **La app es el servidor MCP**: `ReconStudio mcp` arranca el mismo ejecutable sin ventanas (`ReconStudioMain.serveMCPIfAsked`), así
+  que conectar una IA es apuntar a la app y el servidor se actualiza con ella. `MCPServer` pasa a ReconEngine (lo comparte
+  `scanit mcp`). Las instrucciones no nombran a ningún LLM. Manda avisos de progreso si el cliente los pide.
+- **Panel IA** (inspector, junto al visor):
+  - En vivo: el servidor escribe `exports/ai_activity.json` (qué hace, por qué, con qué imagen) y la app lo lee cada medio segundo.
+    El borrador del modelo se ve en el visor mientras se dibuja y mientras se ajusta (cada 3 vueltas).
+  - Qué revisar: `report_findings` (el LLM la llama al terminar) y lo que el modelo marca como supuesto; «Ver» lo señala en el visor.
+  - Medidas: se corrigen escribiendo un número (`ModelWorkshop.setMeasures`): sale una versión nueva y la medida queda fija para la IA.
+  - Línea de tiempo: cada cambio guarda cómo quedó la pieza (`exports/ai_history/`), quién lo hizo y por qué; se ve en cualquier
+    punto y se puede volver a él.
+  - Permisos (`ai_settings.json` junto a los escaneos): cambiar la pieza y ver las fotos. El servidor los lee en cada llamada.
+- Encontrado al mirar el resultado: las mallas exactas salían con las caras hacia dentro (en el visor se veía el interior). Las
+  pruebas medían el volumen sin signo; ahora lo miden con signo.
+- El visor separa las normales en las aristas vivas: una pieza de caras planas ya no sale con sombras de goma.
+- Sin ver en pantalla: el panel y las mallas del visor se comprobaron dibujándolos fuera de pantalla con datos reales
+  (`PanelSnapshot`, `StageSnapshot`), no manejando la app.

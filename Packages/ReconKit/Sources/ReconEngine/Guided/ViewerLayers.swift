@@ -107,7 +107,7 @@ public enum ViewerLayers {
     }
 
     /// La pieza TAL COMO SE IMPRIME (recortada y preparada: reparada, con las abolladuras de revolución corregidas,
-    /// enderezada, ajustada a las cotas… y con los cambios del asistente), devuelta al sistema del modelo para verla en el
+    /// enderezada, ajustada a las cotas… y con los cambios de la IA), devuelta al sistema del modelo para verla en el
     /// visor sobre lo demás. `nil` si no hay recorte activo.
     public static func printedMesh(folder: SessionFolder) -> TriangleMesh? {
         guard let views = printedViews(folder: folder, texture: false) else { return croppedMesh(folder: folder) }
@@ -136,6 +136,14 @@ public enum ViewerLayers {
         /// Marco del modelo a los mm de la pieza y lo que se bajó al apoyarla (para pasar de un sistema a otro).
         public var frame: PartFrame
         public var bedShift: Double
+    }
+
+    /// Una versión guardada (el borrador de la IA, o la pieza en otro momento) en el sistema del modelo, para el visor.
+    public static func previewMesh(folder: SessionFolder, id: String, shelf: ExactModel.Shelf) -> TriangleMesh? {
+        guard let exact = ExactModel.load(folder, id: id, in: shelf), let frame = try? PrintPart.load(folder: folder).frame,
+              var mesh = try? exact.placed(folder, in: frame, from: shelf) else { return nil }
+        mesh.positions = mesh.positions.map { SIMD3<Float>(frame.inverse(SIMD3<Double>($0))) }
+        return mesh
     }
 
     public static func printedViews(folder: SessionFolder, texture: Bool = true) -> PrintedViews? {
