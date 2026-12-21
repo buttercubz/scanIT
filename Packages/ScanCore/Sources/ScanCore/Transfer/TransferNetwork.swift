@@ -390,7 +390,10 @@ public final class TransferServer: @unchecked Sendable {
                             try await conn.send(reply)
                             if case .welcome(let accepted, _, _, _, _) = reply {
                                 guard accepted else { throw FramedConnection.ConnectionError.closed }
-                                if let h = receiver.hello, h.isLive { self.setLive(conn, h) }
+                                if let h = receiver.hello, h.isLive {
+                                    self.setLive(conn, h)
+                                    onEvent(.receiver(.init(kind: .liveReady(h)), peer: peer))
+                                }
                             }
                         }
                     }

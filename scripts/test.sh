@@ -9,26 +9,29 @@ EXTRA=()
 XCODE=0
 if xcode-select -p | grep -q Xcode; then XCODE=1; elif [[ -d $PLUGIN ]]; then EXTRA=(-Xswiftc -plugin-path -Xswiftc $PLUGIN); fi
 LOGS=$(mktemp -d)
-typeset -A JOBS
+NAMES=() PIDS=()
+# Nothing is left running behind: a forgotten run would reinstall the app in the middle of the next one.
+trap 'kill $PIDS 2>/dev/null' EXIT INT TERM
 
 for pkg in ScanCore ReconKit; do
   (cd $ROOT/Packages/$pkg && swift test -Xswiftc -O $EXTRA "$@") > $LOGS/$pkg.log 2>&1 &
-  JOBS[$pkg]=$!
+  PIDS+=("$!") NAMES+=($pkg)
 done
 if (( XCODE && $# == 0 )); then
   PHONE=${SIMULATOR:-$(xcrun simctl list devices available | grep -m1 -E '^ +iPhone' | grep -oE '[0-9A-F-]{36}')}
   if [[ -n $PHONE ]]; then
     xcodebuild test -project $ROOT/scanIT.xcodeproj -scheme CaptureApp -destination "id=$PHONE" -parallel-testing-enabled NO > $LOGS/CaptureApp.log 2>&1 &
-    JOBS[CaptureApp]=$!
+    PIDS+=("$!") NAMES+=(CaptureApp)
   else
     echo "CaptureApp: no iPhone simulator, its tests are left out"
   fi
 fi
 
 FAILED=0
-for name in ${(k)JOBS}; do
-  if wait $JOBS[$name]; then
-    echo "ok     $name: $(grep -oE '[0-9]+ tests? in .*' $LOGS/$name.log | tail -1)"
+for i in {1..$#PIDS}; do
+  name=$NAMES[$i]
+  if wait $PIDS[$i]; then
+    echo "ok     $name: $(sed -nE 's/.*Test run with ([0-9]+) tests?.* passed.*/\1/p' $LOGS/$name.log | paste -sd+ - | bc) tests"
   else
     FAILED=1
     echo "FAILED $name (whole log in $LOGS/$name.log)"

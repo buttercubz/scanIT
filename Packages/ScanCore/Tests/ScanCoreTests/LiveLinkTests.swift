@@ -12,6 +12,7 @@ struct LiveLinkTests {
         private var _previews: [(Data, Int, Int)] = []
         private var _completed = 0
         private var _disconnectedLive = 0
+        private var _ready: [String] = []
         private var _acceptedRoles: [TransferHello.Role?] = []
         private var _rejections: [String] = []
         private var _connectionErrors: [String] = []
@@ -25,6 +26,7 @@ struct LiveLinkTests {
                 case .sessionCompleted: _completed += 1
                 case .accepted(let h): _acceptedRoles.append(h.role)
                 case .disconnected(let h): if h?.isLive == true { _disconnectedLive += 1 }
+                case .liveReady(let h): _ready.append(h.deviceName)
                 case .rejected(let reason): _rejections.append(reason)
                 default: break
                 }
@@ -34,6 +36,8 @@ struct LiveLinkTests {
         var states: [LiveCaptureState] { lock.withLock { _states } }
         var previews: [(Data, Int, Int)] { lock.withLock { _previews } }
         var completed: Int { lock.withLock { _completed } }
+        /// Names of the iPhones that can already be sent things.
+        var ready: [String] { lock.withLock { _ready } }
         var disconnectedLive: Int { lock.withLock { _disconnectedLive } }
         var acceptedRoles: [TransferHello.Role?] { lock.withLock { _acceptedRoles } }
         var rejections: [String] { lock.withLock { _rejections } }
@@ -90,7 +94,7 @@ struct LiveLinkTests {
         let (folder, manifest) = try TestSupport.makeSession(at: phone, count: 3, bytesPerFrame: 300_000)
         let link = LiveLink(endpoint: endpoint, pairingCode: "135790", deviceName: "Test iPhone")
         #expect(try await link.connect() == "Test Mac")
-        #expect(server.hasLiveConnections)
+        #expect(await Self.waitUntil { server.hasLiveConnections })
 
         // Live channel: status and preview reach the Mac.
         try await link.send(state: LiveCaptureState(sessionID: manifest.sessionID, sessionName: manifest.name, shotCount: 3,

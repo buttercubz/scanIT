@@ -80,7 +80,8 @@ struct LinkUpgradeTests {
 
     @Test(.timeLimit(.minutes(1)))
     func photoRequestsReachOnlyThePhonesThatUnderstandThem() async throws {
-        let (server, endpoint) = try await LiveLinkTests.startServer(root: try TestSupport.temporaryDirectory(), code: "135790", log: .init())
+        let log = LiveLinkTests.EventLog()
+        let (server, endpoint) = try await LiveLinkTests.startServer(root: try TestSupport.temporaryDirectory(), code: "135790", log: log)
         defer { server.stop() }
         let request = PhotoRequest(sessionID: UUID(), sessionName: "Can", author: "Claude", reason: "the base is not visible",
                                    views: [.init(id: 1, title: "The base", how: "Lay it on its side", azimuthDegrees: 0, elevationDegrees: -80),
@@ -94,7 +95,9 @@ struct LinkUpgradeTests {
         defer { legacy.cancel() }
         let link = LiveLink(endpoint: endpoint, pairingCode: "135790", deviceName: "iPhone")
         try await link.connect()
-        #expect(await LiveLinkTests.waitUntil { server.hasLiveConnections })
+        // `connect` returns with the greeting, an instant before the Mac can send: looking only at `hasLiveConnections` saw
+        // the old one.
+        #expect(await LiveLinkTests.waitUntil { Set(log.ready) == ["old", "iPhone"] })
         #expect(await server.send(request, images: [Data([1]), Data([2, 2])]) == 1)
         var got = link.photoRequests.makeAsyncIterator()
         let (received, images) = try #require(await got.next())

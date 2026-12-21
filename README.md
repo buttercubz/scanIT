@@ -553,7 +553,7 @@ iPhone over the real link.
 ./scripts/test.sh
 ```
 
-It runs the packages and the iPhone app (in the first available simulator) at the same time, in about a minute once built. Around 415 tests:
+It runs the packages and the iPhone app (in the first available simulator) at the same time, in about a minute once built. Around 430 tests:
 
 - **Shared package and engine**, most of them against shapes whose dimensions are known: scale recovery with a badly printed sheet, hole
   diameters, mesh repair, crop, exact-model fitting, link encryption through a relay that records the traffic, and the MCP protocol.

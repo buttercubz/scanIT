@@ -940,8 +940,6 @@ public final class StudioModel {
                     if !showLive { say("\(hello.deviceName) is capturing live", actionTitle: "View", action: .showLive) }
                     startCoordinator()
                     deliveredPhotoRequests = []
-                    // The channel is registered right after this notice.
-                    Task { try? await Task.sleep(for: .milliseconds(600)); self.deliverPhotoRequests() }
                 } else {
                     let lanes = fileLanes[hello.sessionID, default: 0]
                     fileLanes[hello.sessionID] = lanes + 1
@@ -970,6 +968,8 @@ public final class StudioModel {
                 }
             case .livePreview:
                 break // handled in `consumePreview`
+            case .liveReady:
+                deliverPhotoRequests()
             case .disconnected(let hello):
                 guard let hello else { break }
                 if hello.isLive {

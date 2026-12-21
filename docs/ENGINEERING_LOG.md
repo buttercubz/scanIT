@@ -1433,4 +1433,8 @@ Until now the tests covered the engine; the iPhone app had none and the Mac inte
   what an AI changes from outside, requested photos, the live view, and every screen drawn off screen.
 - `scripts/test.sh` runs everything at the same time.
 
-Found while writing them: a "Start" that did not find the part left an empty scan behind. The scan is now created once the part is located.
+Found while writing them:
+
+- A "Start" that did not find the part left an empty scan behind. The scan is now created once the part is located.
+- The Mac greets the iPhone an instant before it can send it anything, and what was sent in between was lost. ReconStudio covered it by waiting
+  0.6 s; now the receiver says when the iPhone is ready (`liveReady`).

@@ -354,6 +354,9 @@ public final class TransferReceiver {
             case sessionCompleted(SessionFolder)
             case liveState(LiveCaptureState)
             case livePreview(jpeg: Data, width: Int, height: Int)
+            /// The iPhone has been greeted and can now be sent things; at `accepted` it cannot yet (only `TransferServer`
+            /// emits it).
+            case liveReady(TransferHello)
             /// The connection ended (only `TransferServer` emits it).
             case disconnected(TransferHello?)
         }

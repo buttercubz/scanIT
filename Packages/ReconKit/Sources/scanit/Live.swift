@@ -48,7 +48,7 @@ enum Live {
                     if previews.count() % 40 == 1 { say("  camera preview: \(w)×\(h), \(jpeg.count / 1024) kB per frame") }
                 case .disconnected(let h):
                     if h?.isLive == true { say("○ Live link closed") }
-                case .fileStored, .chunk: break
+                case .fileStored, .chunk, .liveReady: break
                 }
             }
         }
