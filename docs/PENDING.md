@@ -28,5 +28,9 @@ The code is done and tested with synthetic scenes or in the simulator, but nobod
 
 ## Ideas
 
+- [ ] **See the part appear while scanning**: colored points that fill in with each photo, next to the dome map. Apple's own view does it, but needs LiDAR;
+      here it would come from each photo's silhouette and ARKit position, so it would work on any iPhone. Computed once per photo, not per frame.
+- [ ] TrueDepth with a known position: ARKit's face tracking can follow the room with the rear camera while the front sensor measures, which would give
+      points in millimeters without waiting for the reconstruction.
 - [ ] Exact shapes with surfaces curved in every direction (today they are imported or touched up).
 - [ ] An installer: today both apps are built with Xcode.

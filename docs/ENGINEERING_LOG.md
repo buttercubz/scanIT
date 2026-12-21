@@ -1448,3 +1448,13 @@ Both apps had always said "0.2 (1)", so there was no way to know whether the lat
 - `AppVersion` travels in the link's greeting, in both directions, as an optional field. Whoever does not send it is from before.
 - Pending items, until now scattered through this document, are in [PENDING.md](PENDING.md).
 
+## What other projects do: ObjectScanner
+
+[ObjectScanner](https://github.com/burakSahinkaya/ObjectScanner) (Apache 2.0) is an iPhone app with four ways of scanning. No code was taken from it.
+
+- Its main mode is Apple's `ObjectCaptureSession`: the colored points and the ring that fill in while going around are Apple's view, and it needs LiDAR. The
+  model is made on the phone at the reduced detail (about 25,000 triangles according to its README).
+- It passes the photos to RealityKit as a sequence. Tried on a copy of the blower (100 photos, reduced detail): 99 aligned and 119 s in order, 99 and 120 s
+  without. It stays unordered, which also suits flipped passes and retaken photos.
+- What is worth bringing here is in [PENDING.md](PENDING.md), under Ideas.
+
