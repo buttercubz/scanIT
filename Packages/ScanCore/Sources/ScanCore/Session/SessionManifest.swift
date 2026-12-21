@@ -253,6 +253,17 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
 
     public var id: Int { index }
 
+
+    /// La foto es de la cámara frontal (TrueDepth), que mira por el lado de la pantalla.
+    public var isFrontCamera: Bool { depthSource == .truedepth }
+
+    /// Gravedad en los ejes de la cámara que hizo la foto (x a la derecha, y arriba, mira hacia −z), que es como la
+    /// espera RealityKit. `gravity` va en los del teléfono: coinciden con la cámara trasera, pero la frontal está girada
+    /// 180° sobre la vertical. Sin esto los escaneos TrueDepth salían tumbados 90°.
+    public var cameraGravity: Vector3? {
+        gravity.map { isFrontCamera ? Vector3(x: -$0.x, y: $0.y, z: -$0.z) : $0 }
+    }
+
     public init(
         index: Int,
         frameFile: String,

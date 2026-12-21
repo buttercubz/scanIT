@@ -251,6 +251,9 @@ public enum AutoPipeline {
         s.objectMasking = objectMasking ?? (manifest.guided == nil || manifest.guided?.passes.contains(where: \.movedPart) == true)
         s.outputs.obj = true
         s.outputs.poses = true
+        // RealityKit calcula entero cada modelo que se le pide: con USDZ y OBJ la malla y las texturas se hacían dos veces
+        // (76 s + 76 s de 188 s con 100 fotos). Nada de ReconStudio usa el USDZ; en «Reconstruir» sigue siendo opcional.
+        s.outputs.usdz = false
         return s
     }
 
@@ -491,11 +494,28 @@ public enum AutoPipeline {
                         throw Skip(reason: m.guided == nil ? "no se pudo situar la pieza sobre la hoja" : "sin alineación de ARKit")
                     }
                     guard crop.enabled else { return "desactivado por el usuario" }
+                    // Escaneo manual, primera vez: las máscaras se hicieron sin saber dónde estaba la pieza y en parte de las
+                    // fotos cogían la hoja o lo que hubiera detrás (soplador real: 23 de 91). Con la malla ya se sabe: se
+                    // rehacen antes de usarlas para quitar restos y ajustar la forma (2 de 99).
+                    var redone = ""
+                    if PartMasks.madeWithoutRegion(folder: folder, manifest: m) {
+                        do {
+                            let masks = try await PartMasks.regenerate(folder: folder) { n, total in
+                                progress(Progress(stage: .crop, fraction: Stage.crop.span.lowerBound, detail: "Máscaras de la pieza \(n)/\(total)"))
+                            }
+                            redone = " · máscaras rehechas con la malla (\(m.activeShots.count - masks.failed.count) de \(m.activeShots.count))"
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            report.warnings.append("No se pudieron rehacer las máscaras con la malla (\(error.localizedDescription))")
+                        }
+                        try checkCancelled()
+                    }
                     // Restos de hoja pegados a la base que caen fuera de la silueta de la pieza en las fotos.
                     if let carve = try? SilhouetteCarve.build(folder: folder), carve.removedPartVertices > 0 {
-                        return "volumen de la pieza listo · restos de hoja fuera de la silueta quitados (\(carve.removedPartVertices) vértices)"
+                        return "volumen de la pieza listo\(redone) · restos de hoja fuera de la silueta quitados (\(carve.removedPartVertices) vértices)"
                     }
-                    return "volumen de la pieza listo"
+                    return "volumen de la pieza listo\(redone)"
                 }
 
                 try await step(.diagnose) {

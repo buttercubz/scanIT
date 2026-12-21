@@ -37,6 +37,12 @@ public enum PartMasks {
         guard manifest.guided != nil || manifest.calibrationSheet != nil else { return false }
         return manifest.activeShots.contains { !$0.hasPartMask }
     }
+    /// Las máscaras se hicieron con la foto entera, sin saber dónde estaba la pieza: el modo manual antes de tener malla
+    /// (las del iPhone, o las recalculadas aquí con la región «ninguna»).
+    public static func madeWithoutRegion(folder: SessionFolder, manifest: SessionManifest) -> Bool {
+        guard manifest.guided == nil, manifest.activeShots.contains(where: \.hasPartMask) else { return false }
+        return loadReport(folder).map { $0.regionSource == "ninguna" } ?? true
+    }
     public static func reportURL(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "part_masks.json") }
 
     public static func loadReport(_ folder: SessionFolder) -> Report? {

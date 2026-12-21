@@ -242,6 +242,54 @@ public struct BedGuides: Sendable {
     public var box: TriangleMesh
     /// Tamaño de la pieza en mm (X, Y, Z del STL).
     public var sizeMillimeters: SIMD3<Double>
+    /// Alrededor de qué gira la cámara del visor.
+    public var orbit: OrbitFrame
+}
+
+/// Giro del visor como en un plato: el eje es la vertical de la cama por el centro de la base de la pieza, y la cámara
+/// mira a media altura para que la pieza no se salga del encuadre al acercarse. Con la vertical del modelo (Y) y el
+/// centro de su caja, un escaneo que RealityKit dejó tumbado giraba de lado, y una pieza con voladizo, descentrada.
+public struct OrbitFrame: Sendable, Equatable {
+    /// Punto del eje a media altura, vertical (unitaria) y radio que envuelve la pieza, en coordenadas del modelo.
+    public var center: SIMD3<Float>
+    public var up: SIMD3<Float>
+    public var radius: Float
+
+    public init(center: SIMD3<Float>, up: SIMD3<Float> = [0, 1, 0], radius: Float) {
+        self.center = center
+        self.up = up
+        self.radius = radius
+    }
+
+    public init(frame: PartFrame, mesh: TriangleMesh) {
+        let points = mesh.positions.map { frame.apply($0) }
+        let zs = points.map(\.z)
+        let bottom = zs.min() ?? 0, height = (zs.max() ?? 0) - bottom
+        // Centro de la sección junto a la base (del 4 al 12 % de la altura: por encima de restos de hoja); la caja de
+        // esos puntos sin su 2 % extremo.
+        var foot = points.filter { $0.z >= bottom + 0.04 * height && $0.z <= bottom + 0.12 * height }
+        if foot.count < 12 { foot = points }
+        func middle(_ v: [Double]) -> Double {
+            guard !v.isEmpty else { return 0 }
+            let s = v.sorted()
+            return (s[s.count / 50] + s[s.count - 1 - s.count / 50]) / 2
+        }
+        let pivot = SIMD3(middle(foot.map(\.x)), middle(foot.map(\.y)), bottom + height / 2)
+        let reach = points.map { simd_distance($0, pivot) }.max() ?? 1
+        self.init(center: SIMD3<Float>(frame.rotation.inverse.act(pivot - frame.translation) / frame.scale),
+                  up: SIMD3<Float>(simd_normalize(frame.rotation.inverse.act(SIMD3(0, 0, 1)))),
+                  radius: Float(max(1e-4, reach / frame.scale)))
+    }
+
+    /// Con la orientación que ya guarda el escaneo (la hoja), sin esperar a preparar la pieza para imprimir.
+    public init(manifest: SessionManifest, mesh: TriangleMesh) {
+        self.init(frame: PartFrame.make(manifest: manifest, mesh: mesh), mesh: mesh)
+    }
+
+    /// Casi el mismo encuadre (un retoque de la malla): no hay que mover la cámara.
+    public func isClose(to other: OrbitFrame) -> Bool {
+        simd_distance(center, other.center) < 0.05 * radius && abs(radius - other.radius) < 0.05 * radius && simd_dot(up, other.up) > 0.9998
+    }
 }
 
 extension ViewerLayers {
@@ -292,7 +340,7 @@ extension ViewerLayers {
             ribbon(c[i], c[j], across: simd_normalize(simd_cross(d, side)), into: &box)
             ribbon(c[i], c[j], across: simd_normalize(simd_cross(d, simd_cross(d, side))), into: &box)
         }
-        return BedGuides(grid: grid, box: box, sizeMillimeters: size)
+        return BedGuides(grid: grid, box: box, sizeMillimeters: size, orbit: OrbitFrame(frame: frame, mesh: mesh))
     }
 }
 

@@ -39,7 +39,7 @@ public enum QualityAnalyzer {
                 }
                 do {
                     let quality = try autoreleasepool { try scorer.score(imageAt: try folder.resolve(shot.frameFile)) }
-                    let pitch = shot.gravity.map { pitchDegrees(gravity: $0) }
+                    let pitch = shot.cameraGravity.map { pitchDegrees(gravity: $0) }
                     try folder.writeMeta(FrameMeta(index: shot.index, quality: quality, estimatedPitchDegrees: pitch,
                                                    scorerVersion: SharpnessScorer.version, frameSHA256: shot.sha256,
                                                    analysisLongSide: analysisLongSide))

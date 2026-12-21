@@ -939,3 +939,25 @@ Cambios:
   la sombra de toda la pieza: bajo una parte en voladizo (la cabeza del soplador) la hoja ya no queda protegida. Test
   `paperUnderAnOverhangIsRemoved`. Pendiente: bajo esa cabeza queda una lámina de hoja a más de 1,5 mm del corte
   (no se quita: una base fina de verdad con huecos podría confundirse con ella).
+
+## Revisión del escaneo de las 18.36, giro del visor y tiempo de proceso (petición del usuario)
+
+- **Modelo tumbado con TrueDepth**: a RealityKit se le pasaba la gravedad en los ejes del teléfono, que solo coinciden
+  con los de la cámara trasera. `ShotRecord.cameraGravity` la gira para la frontal. Inclinación entre la vertical de la
+  hoja y la del modelo en el escaneo real: 90,2° → 3,6° (con la trasera, 2–10°).
+- **Giro del visor** (`OrbitFrame`): alrededor de la vertical de la cama por el centro de la base (sección del 4 al 12 %
+  de la altura), mirando a media altura. Antes giraba sobre la Y del modelo por el centro de su caja: de lado en los
+  escaneos tumbados y descentrado con voladizos. Un retoque de la malla ya no mueve la cámara.
+- **USDZ**: RealityKit calcula entero cada modelo pedido; el USDZ y el OBJ costaban 76 s cada uno de 188 s. Nada de la app
+  usa el USDZ: el proceso automático ya no lo pide (en «Reconstruir» sigue siendo opcional).
+- **Máscaras del modo manual**: corrige lo dicho en la sección anterior («las máscaras eran correctas» salió de mirar una
+  sola foto). Medido contra la malla, 23 de 91 cogían la hoja, el portátil o una silla (IoU < 0,5). No eran la causa del
+  fallo de RealityKit (con solo las fotos de máscara buena también falla: necesita ver la hoja), pero sí estropeaban los
+  ajustes por silueta. Ahora se rehacen con la malla antes de usarlas (`PartMasks.madeWithoutRegion`).
+- **Escala de la hoja**: la hoja está impresa al ~92 %. Enderezando las fotos sobre el plano de los códigos, el papel del
+  escaneo del bote mide 235 × 301,5 mm «de hoja» (proporción 1,28: Carta, 215,9 × 279,4 mm; un A4 daría 1,41). Todo lo
+  escalado con ella sale ~8 % grande; corregido, el bote queda en Ø 52,1 × 191,8 mm (ARKit: 190–194) y la profundidad
+  TrueDepth a un 2–3 %. En la app A–B y C–D figuran como 140,00: falta medirlas con regla (deberían dar ~129 mm).
+- **Tiempo medido** en una pasada limpia de ese escaneo (100 fotos, primera vez): 218 s → 151 s (−31 %), contando los 8 s
+  de rehacer las máscaras; de 91–97 fotos con máscara, las malas (IoU < 0,5) bajan de 23 a 6. Reparto actual: orientar
+  las fotos ~33 s, malla y texturas ~74 s, intento con máscaras que falla ~14 s, fotos y máscaras 11 s + 8 s.

@@ -228,3 +228,15 @@ struct DepthEncodingTests {
         #expect(DepthEncodingCheck.encoding(of: lidar, trueDepth: .inverseMeters) == .meters)
     }
 }
+
+@Suite("Gravedad de la cámara")
+struct CameraGravityTests {
+    @Test func frontCameraLooksThroughTheScreenSide() {
+        var s = ShotRecord(index: 1, frameFile: "frames/0001.heic", sha256: "a", byteCount: 1, ring: .low)
+        s.gravity = Vector3(x: -0.1, y: -0.94, z: 0.33) // escaneo TrueDepth real, frontal en picado
+        #expect(s.cameraGravity == s.gravity) // trasera: los ejes del teléfono
+        s.depthSource = .truedepth
+        // La cámara mira hacia −z: en picado, la gravedad tiene componente hacia delante (z negativa).
+        #expect(s.cameraGravity == Vector3(x: 0.1, y: -0.94, z: -0.33))
+    }
+}

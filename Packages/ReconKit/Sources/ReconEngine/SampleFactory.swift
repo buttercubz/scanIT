@@ -81,7 +81,7 @@ public final class SampleFactory: @unchecked Sendable {
 
         var sample = PhotogrammetrySample(id: shot.index, image: buffer)
         sample.metadata = metadata(for: url, size: target)
-        if options.useGravity, let g = shot.gravity {
+        if options.useGravity, let g = shot.cameraGravity {
             sample.gravity = CMAcceleration(x: g.x, y: g.y, z: g.z)
         }
         // Una máscara o un mapa de profundidad ilegibles no descartan la foto: se usa sin ellos.

@@ -1,5 +1,6 @@
 import AppKit
 import RealityKit
+import ReconEngine
 import ScanCore
 import SwiftUI
 
@@ -229,9 +230,11 @@ final class OrbitARView: ARView {
     private var shownMarkerRadius: Float = 0
     /// Centro encuadrado: «Encuadrar» vuelve aquí aunque se haya desplazado la vista.
     private var framedCenter: SIMD3<Float> = .zero
+    /// Vertical alrededor de la que se gira (la de la cama, no siempre la Y del modelo).
+    private var up: SIMD3<Float> = [0, 1, 0]
+    private var orbit: OrbitFrame?
     private var modelEntity: Entity?
     private var overlayEntity: Entity?
-    private var framed = false
 
     /// Avisa de que la vista va a cambiar (cámara, modelo, capas, tamaño): el contenedor la vuelve a poner en la ventana.
     var onActivity: (() -> Void)?
@@ -254,20 +257,24 @@ final class OrbitARView: ARView {
         fatalError("init(coder:) no se usa")
     }
 
-    func show(_ entity: Entity, center: SIMD3<Float>, radius: Float) {
+    func show(_ entity: Entity) {
         modelEntity?.removeFromParent()
         modelEntity = entity
         rig.addChild(entity)
         wake()
-        // Cambiar de capa (textura, sombreado, cobertura) no mueve la cámara; un modelo nuevo sí la encuadra.
-        guard !framed || simd_distance(center, target) > radius * 0.5 || abs(radius - modelRadius) > radius * 0.2 else { return }
-        framed = true
-        target = center
-        framedCenter = center
-        modelRadius = radius
-        distance = radius * 3
-        cameraEntity.camera.near = radius * 0.01
-        cameraEntity.camera.far = radius * 200
+    }
+
+    /// Eje y encuadre del giro. Cambiar de capa o retocar la malla no mueve la cámara; otro modelo (u otra base) sí.
+    func setOrbit(_ new: OrbitFrame) {
+        guard orbit.map({ !$0.isClose(to: new) }) ?? true else { return }
+        orbit = new
+        up = simd_normalize(new.up)
+        target = new.center
+        framedCenter = new.center
+        modelRadius = new.radius
+        distance = new.radius * 3
+        cameraEntity.camera.near = new.radius * 0.01
+        cameraEntity.camera.far = new.radius * 200
         updateCamera()
     }
 
@@ -312,9 +319,10 @@ final class OrbitARView: ARView {
     private func updateCamera() {
         pitch = max(-1.5, min(1.5, pitch))
         distance = max(modelRadius * 0.15, min(modelRadius * 20, distance))
-        let offset = SIMD3<Float>(cos(pitch) * sin(yaw), sin(pitch), cos(pitch) * cos(yaw)) * distance
-        cameraEntity.look(at: target, from: target + offset, relativeTo: nil)
-        light.look(at: target, from: target + offset + SIMD3(0, distance, 0), relativeTo: nil)
+        let aroundY = SIMD3<Float>(cos(pitch) * sin(yaw), sin(pitch), cos(pitch) * cos(yaw)) * distance
+        let offset = simd_quatf(from: [0, 1, 0], to: up).act(aroundY)
+        cameraEntity.look(at: target, from: target + offset, upVector: up, relativeTo: nil)
+        light.look(at: target, from: target + offset + up * distance, upVector: up, relativeTo: nil)
         wake()
     }
 
@@ -336,7 +344,7 @@ final class OrbitARView: ARView {
     /// Desplaza el punto de mira en el plano de la pantalla (en puntos de pantalla).
     private func pan(dx: CGFloat, dy: CGFloat) {
         let forward = simd_normalize(target - cameraEntity.position(relativeTo: nil))
-        let right = simd_normalize(simd_cross(forward, [0, 1, 0]))
+        let right = simd_normalize(simd_cross(forward, self.up))
         let up = simd_cross(right, forward)
         let perPoint = distance * 0.0015
         target += (-right * Float(dx) + up * Float(dy)) * perPoint
@@ -521,8 +529,8 @@ struct ModelViewer: NSViewRepresentable {
     var overlay: Entity? = nil
     /// Cambia para pedir que la cámara vuelva a encuadrar la pieza.
     var reframeToken = 0
-    /// Encuadre (centro xyz, radio w) si no es el de la malla entera (p. ej. la pieza aislada).
-    var frame: SIMD4<Float>? = nil
+    /// Eje y encuadre del giro; `nil` mientras no se conoce la base (entonces, el centro de la malla y su Y).
+    var orbit: OrbitFrame? = nil
     /// Malla contra la que se eligen los puntos si no es la entera: la que se ve (pieza aislada). Si no, un clic en el
     /// hueco donde estaba la mesa marcaba un punto en la mesa invisible.
     var pickRays: RayMesh? = nil
@@ -547,9 +555,9 @@ struct ModelViewer: NSViewRepresentable {
         let view = container.arView
         view.onPick = onPick
         view.rays = pickRays ?? model?.rays
-        if let entity, let model, context.coordinator.shownEntity != ObjectIdentifier(entity) {
-            let center = frame.map { SIMD3($0.x, $0.y, $0.z) } ?? model.center
-            view.show(entity, center: center, radius: frame?.w ?? model.radius)
+        if let model { view.setOrbit(orbit ?? OrbitFrame(center: model.center, radius: model.radius)) }
+        if let entity, model != nil, context.coordinator.shownEntity != ObjectIdentifier(entity) {
+            view.show(entity)
             context.coordinator.shownEntity = ObjectIdentifier(entity)
         }
         let overlayID = overlay.map(ObjectIdentifier.init)

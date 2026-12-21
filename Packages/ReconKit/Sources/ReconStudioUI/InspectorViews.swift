@@ -256,7 +256,7 @@ struct ReconSettingsSections: View {
             Text("Entrada")
         }
         Section {
-            Toggle("USDZ", isOn: $model.settings.outputs.usdz)
+            Toggle("USDZ", isOn: $model.settings.outputs.usdz).help("RealityKit lo calcula aparte del OBJ: añade casi otro tanto al tiempo de la malla. El proceso automático no lo hace")
             Toggle("OBJ + texturas", isOn: $model.settings.outputs.obj).help("Necesario para la escala, el STL y el diagnóstico")
             Toggle("Nube de puntos (PLY)", isOn: $model.settings.outputs.pointCloud)
             Toggle("Poses de cámara", isOn: $model.settings.outputs.poses)

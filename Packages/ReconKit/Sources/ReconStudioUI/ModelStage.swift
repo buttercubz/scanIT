@@ -60,8 +60,10 @@ struct ModelStage: View {
     @ViewState private var isolatedEntity: ModelEntityBox?
     /// La misma pieza con la textura de las fotos y la corrección de abolladuras aplicada.
     @ViewState private var isolatedTextured: ModelEntityBox?
-    /// Centro y radio de la pieza aislada: con esa capa, la cámara encuadra la pieza y no la malla entera (mesa incluida).
-    @ViewState private var isolatedFrame: SIMD4<Float>?
+    /// Eje de giro de la cámara (la vertical por el centro de la base) de la malla `orbitKey`. No se borra al recalcular
+    /// las capas: un retoque no debe mover la vista.
+    @ViewState private var orbit: OrbitFrame?
+    @ViewState private var orbitKey: MeshKey?
     /// Para elegir puntos sobre la pieza aislada (la que se ve), no sobre la malla entera.
     @ViewState private var isolatedRays: RayMesh?
     /// Cobertura de la pieza aislada (se calcula al elegir «Cobertura»).
@@ -128,7 +130,7 @@ struct ModelStage: View {
                 ProcessingCard(item: item)
             } else if let loaded {
                 ModelViewer(model: loaded, entity: shownEntity, markers: model.pickedPoints, overlay: overlay?.entity,
-                            reframeToken: reframe, frame: showingIsolated ? isolatedFrame : nil,
+                            reframeToken: reframe, orbit: orbitKey == meshKey ? orbit : nil,
                             pickRays: showingIsolated ? isolatedRays : nil, preset: preset, presetToken: presetToken) { p in
                     guard let p else { return }
                     model.pickedPoints = model.pickedPoints.count >= 2 ? [p] : model.pickedPoints + [p]
@@ -168,6 +170,9 @@ struct ModelStage: View {
         }
         .task(id: meshKey) { await loadMesh() }
         .task(id: layersKey) { await loadLayers() }
+        .onChange(of: guides?.orbit, initial: true) { _, new in
+            if let new { orbit = new; orbitKey = meshKey }
+        }
         .overlay(alignment: .topTrailing) {
             if loaded != nil, !model.selectedIsReconstructing { viewPresets.padding(14) }
         }
@@ -305,6 +310,7 @@ struct ModelStage: View {
         // Volver a la pestaña Modelo (o a un escaneo recién visto) no vuelve a leer ni a construir la malla.
         let key = meshKey
         if let hit = model.viewerCache.mesh(key) {
+            await setInitialOrbit(hit.loaded, key: key)
             loaded = hit.loaded
             render = hit.render
             textured = ModelEntityBox(entity: hit.textured.clone(recursive: true))
@@ -314,6 +320,7 @@ struct ModelStage: View {
             let m = try await MeshEntityBuilder.load(url)
             let built = try await MeshEntityBuilder.entities(for: m)
             if Task.isCancelled { return }
+            await setInitialOrbit(m, key: key)
             loaded = m
             render = built.render
             textured = ModelEntityBox(entity: built.textured.clone(recursive: true))
@@ -323,6 +330,14 @@ struct ModelStage: View {
         }
     }
 
+    /// El modelo aparece ya de pie sobre su base; al preparar la pieza se afina (`guides.orbit`).
+    private func setInitialOrbit(_ m: LoadedModel, key: MeshKey) async {
+        guard orbitKey != key else { return }
+        let manifest = item.manifest
+        let initial = await Task.detached(priority: .userInitiated) { OrbitFrame(manifest: manifest, mesh: m.obj.mesh) }.value
+        if !Task.isCancelled, orbitKey != key { orbit = initial; orbitKey = key }
+    }
+
     private func loadLayers() async {
         let folder = item.folder
         let key = layersKey
@@ -330,7 +345,6 @@ struct ModelStage: View {
             layers = hit.data
             isolatedEntity = hit.isolated.map { ModelEntityBox(entity: $0.clone(recursive: true)) }
             isolatedTextured = hit.isolatedTextured.map { ModelEntityBox(entity: $0.clone(recursive: true)) }
-            isolatedFrame = hit.isolatedFrame
             isolatedRays = hit.isolatedRays
             guides = hit.guides
             return
@@ -341,7 +355,6 @@ struct ModelStage: View {
         isolatedEntity = nil
         isolatedTextured = nil
         isolatedCoverage = nil
-        isolatedFrame = nil
         isolatedRays = nil
         guides = nil
         var isolatedSource: ModelEntity?
@@ -349,7 +362,7 @@ struct ModelStage: View {
         defer {
             if !Task.isCancelled {
                 model.viewerCache.store(key, layers: .init(data: data, isolated: isolatedSource, isolatedTextured: texturedSource,
-                                                           isolatedFrame: isolatedFrame, isolatedRays: isolatedRays, guides: guides))
+                                                           isolatedRays: isolatedRays, guides: guides))
             }
         }
         // Una sola preparación para todo lo de la pieza que se imprime: forma, textura, caja y cama.
@@ -360,7 +373,6 @@ struct ModelStage: View {
            let entity = try? await MeshEntityBuilder.isolated(views.mesh), !Task.isCancelled {
             let mesh = views.mesh
             let b = mesh.bounds
-            isolatedFrame = SIMD4((b.min + b.max) / 2, max(1e-4, simd_length(b.max - b.min) / 2))
             isolatedRays = rays
             isolatedSource = entity
             isolatedEntity = ModelEntityBox(entity: entity.clone(recursive: true))
@@ -465,7 +477,6 @@ final class ViewerCache {
         let data: ViewerLayerData
         let isolated: ModelEntity?
         let isolatedTextured: ModelEntity?
-        let isolatedFrame: SIMD4<Float>?
         let isolatedRays: RayMesh?
         let guides: BedGuides?
     }
