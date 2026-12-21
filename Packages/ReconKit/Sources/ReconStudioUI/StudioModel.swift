@@ -13,7 +13,7 @@ import UserNotifications
 @MainActor
 @Observable
 public final class StudioModel {
-    public struct SessionItem: Identifiable, Hashable {
+    public struct SessionItem: Identifiable, Hashable, Sendable {
         public var id: URL { folder.root }
         public var folder: SessionFolder
         public var manifest: SessionManifest
@@ -137,12 +137,18 @@ public final class StudioModel {
 
     public var sessionsRoot: URL
     public var sessions: [SessionItem] = []
-    public var selectedID: URL?
+    public var selectedID: URL? {
+        // El panel de la IA sigue montado al cambiar de escaneo: que enseñe el nuevo enseguida, sin esperar a la vigilancia.
+        didSet { if selectedID != oldValue, let folder = selected?.folder { ai.load(folder: folder) } }
+    }
     public var selected: SessionItem? { sessions.first { $0.id == selectedID } }
     public var banner: Banner?
     public var incompleteTransfers: [IncompleteTransfer] = []
     public var isImporting = false
-    public var detailMode: DetailMode = .model
+    public var detailMode: DetailMode = .model {
+        // Las pestañas siguen montadas al ocultarse: la evolución no debe seguir andando sin que se vea.
+        didSet { if detailMode != .model, evolution?.playing == true { evolution?.playing = false } }
+    }
     public var showInspector = true
     /// Puntos marcados en el visor para el calibre o una cota (coordenadas del modelo).
     public var pickedPoints: [SIMD3<Float>] = []
@@ -365,6 +371,7 @@ public final class StudioModel {
         Task.detached(priority: .utility) { ReconRunner.sweepStaleWorkFolders() }
         reload()
         watchExternalChanges()
+        watchSlicers()
         resumeInterrupted()
     }
 
@@ -402,7 +409,8 @@ public final class StudioModel {
         externalWatch?.cancel()
         externalWatch = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(0.5))
+                // Medio segundo solo cuando importa: con la app delante o una IA trabajando. En segundo plano, cada dos.
+                try? await Task.sleep(for: .seconds(NSApp?.isActive == true || self?.ai.isLive == true ? 0.5 : 2))
                 if let folder = self?.selected?.folder { self?.ai.load(folder: folder) }
                 self?.ai.poll()
                 self?.checkExternalChanges()
@@ -412,7 +420,7 @@ public final class StudioModel {
 
     func checkExternalChanges() {
         externalTick += 1
-        let all = externalTick % 12 == 0
+        let all = externalTick % (NSApp?.isActive == true ? 12 : 3) == 0
         for item in sessions where all || item.id == selectedID {
             if let request = ProcessingRequest.load(item.folder), request.status == .pending { handle(request, for: item) }
             let now = Self.externalStamps(item.folder)
@@ -1434,7 +1442,6 @@ public final class StudioModel {
         ai.invalidate(folder: item.folder)
         refresh(id)
         if selectedID == id { pickedPoints = [] }
-        MemoryRelief.soon()
         let name = item.manifest.name
         switch outcome {
         case .success(let report):
@@ -1800,7 +1807,18 @@ public final class StudioModel {
     }
 
     /// Laminadores instalados (Bambu Studio, OrcaSlicer, PrusaSlicer, Cura); se consultan al abrir el panel.
-    public var installedSlicers: [SlicerApps.Installed] { SlicerApps.installed() }
+    /// Se busca al arrancar y al volver a la app (se pudo instalar uno), no en cada dibujo: preguntar al sistema tarda unos milisegundos.
+    public private(set) var installedSlicers: [SlicerApps.Installed] = SlicerApps.installed()
+
+    private func watchSlicers() {
+        Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: NSApplication.didBecomeActiveNotification).map({ _ in () }) {
+                let now = await Task.detached(priority: .utility) { SlicerApps.installed() }.value
+                guard let self else { return }
+                if now != self.installedSlicers { self.installedSlicers = now }
+            }
+        }
+    }
 
     /// Escribe la pieza para imprimir (mm, Z arriba, apoyada), con los ajustes de impresión.
     nonisolated static func writePrintFile(folder: SessionFolder, format: ExportFormat, adjust: PrintAdjust.Options,

@@ -75,9 +75,32 @@ public enum DepthEncodingCheck {
 
     /// Decisión para las tomas TrueDepth de una sesión, con la máscara de la pieza de cada una (o, sin máscara, el
     /// centro de la foto, donde se apunta a la pieza). Sin tomas TrueDepth o sin votos, metros.
+    ///
+    /// Lee todos los mapas (unos 3 s de CPU con 60 tomas) y la piden el visor, la escala y el diagnóstico: se recuerda mientras no
+    /// cambien las tomas ni sus máscaras.
     public static func trueDepthEncoding(folder: SessionFolder, manifest: SessionManifest) -> (encoding: DepthEncoding, votes: [Vote]) {
+        let shots = manifest.shots.filter { $0.depthSource == .truedepth && !$0.excluded && $0.depthFile != nil }
+        guard !shots.isEmpty else { return (.meters, []) }
+        let directories = Set(shots.flatMap { [$0.depthFile, $0.maskFile] }.compactMap { $0.map { ($0 as NSString).deletingLastPathComponent } })
+        let dates = directories.sorted().map { d in
+            ((try? FileManager.default.attributesOfItem(atPath: folder.root.appending(path: d).path))?[.modificationDate] as? Date)?.timeIntervalSinceReferenceDate ?? 0
+        }
+        let key = "\(folder.root.path)|\(dates)|" + shots.map { "\($0.index):\($0.depthFile ?? ""):\($0.maskFile ?? "")" }.joined(separator: ",")
+        if let known = lock.withLock({ cache[key] }) { return known }
+        let result = measureEncoding(folder: folder, shots: shots)
+        lock.withLock {
+            if cache.count > 8 { cache.removeAll() }
+            cache[key] = result
+        }
+        return result
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cache: [String: (encoding: DepthEncoding, votes: [Vote])] = [:]
+
+    private static func measureEncoding(folder: SessionFolder, shots: [ShotRecord]) -> (encoding: DepthEncoding, votes: [Vote]) {
         var votes: [Vote] = []
-        for shot in manifest.shots where shot.depthSource == .truedepth && !shot.excluded {
+        for shot in shots {
             guard let file = shot.depthFile, let url = try? folder.resolve(file),
                   let (values, w, h) = try? AuxiliaryImageIO.readDepthValues(from: url) else { continue }
             let mask = shot.maskFile.flatMap { try? folder.resolve($0) }.flatMap { readMaskGrid(from: $0, width: w, height: h) }

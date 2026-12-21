@@ -30,11 +30,13 @@ struct SessionInspector: View {
             .labelsHidden()
             .padding(.horizontal, 14).padding(.vertical, 10)
             Divider()
-            switch Pane(rawValue: pane) ?? .process {
-            case .process: ProcessPane(item: item)
-            case .scale: ScalePane(item: item)
-            case .ai: AIPane(item: item)
-            case .export: ExportPane(item: item)
+            KeptTabs(tabs: Pane.allCases, selected: Pane(rawValue: pane) ?? .process, data: item) { pane in
+                switch pane {
+                case .process: ProcessPane(item: item)
+                case .scale: ScalePane(item: item)
+                case .ai: AIPane(item: item)
+                case .export: ExportPane(item: item)
+                }
             }
         }
     }
@@ -568,6 +570,9 @@ private struct DimensionLine: View {
 
 /// Del escaneo a la impresora: formato, material, ajustes, comprobación, estimación, exportar y abrir en el laminador.
 struct PrintSection: View {
+    /// El panel sigue montado al ocultarse: la comprobación (reparar, rasgos, estimación) solo se hace si se está viendo.
+    @AppStorage("inspectorPane") private var pane = SessionInspector.Pane.process.rawValue
+    private var tabIsShown: Bool { pane == SessionInspector.Pane.export.rawValue }
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
     @ViewState private var computing = false
@@ -745,7 +750,8 @@ struct PrintSection: View {
         } header: {
             Text("Estimación · \(model.printMaterial.displayName)")
         }
-        .task(id: statusKey) {
+        .task(id: tabIsShown ? statusKey : nil) {
+            guard tabIsShown else { return }
             guard item.hasModel else { return }
             // Volver a la pestaña con los mismos ajustes no repite la reparación, los rasgos y la estimación.
             let key = AnyHashable(statusKey)

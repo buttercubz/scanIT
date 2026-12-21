@@ -436,6 +436,8 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     public var guided: GuidedCaptureInfo?
     /// El iPhone pulsó «Terminar»: la captura está completa y el Mac puede procesarla sola.
     public var captureFinishedAt: Date?
+    /// Lo que gastó el iPhone durante el escaneo.
+    public var usage: CaptureUsage?
     /// Escala automática por la trayectoria de ARKit (la calcula el Mac).
     public var arkitScale: ARKitScaleEstimate?
     /// Origen de la sesión: "CaptureApp", "import", etc.
@@ -474,7 +476,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, sessionID, name, createdAt, captureMode, depthSource, depthStrategy, camera, shots, calibration, depthScale, markerScale, calibrationSheet, knownDimensions, preferredScaleSource, alignToSheet, notes, source
-        case guided, captureFinishedAt, arkitScale, printPrep, stereoScale
+        case guided, captureFinishedAt, arkitScale, printPrep, stereoScale, usage
     }
 
     public init(from decoder: any Decoder) throws {
@@ -507,6 +509,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         arkitScale = (try? c.decodeIfPresent(ARKitScaleEstimate.self, forKey: .arkitScale)) ?? nil
         printPrep = (try? c.decodeIfPresent(PrintPrep.self, forKey: .printPrep)) ?? nil
         stereoScale = (try? c.decodeIfPresent(DepthScaleEstimate.self, forKey: .stereoScale)) ?? nil
+        usage = (try? c.decodeIfPresent(CaptureUsage.self, forKey: .usage)) ?? nil
     }
 
     public var activeShots: [ShotRecord] { shots.filter { !$0.excluded } }

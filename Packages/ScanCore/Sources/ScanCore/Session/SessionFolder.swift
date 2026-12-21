@@ -132,11 +132,21 @@ public struct SessionFolder: Sendable, Hashable {
 
     /// Un solo proceso a la vez: la app del Mac y el servidor MCP de la IA cambian los mismos archivos, y un cerrojo en memoria no
     /// ve al otro. El sistema lo suelta solo si el proceso muere. No anidar sobre la misma carpeta.
-    public static func exclusively<T>(_ directory: URL, _ body: () throws -> T) rethrows -> T {
+    ///
+    /// Con tope: guardar tarda milisegundos, así que quien lo retenga más de `patience` segundos está parado (una IA suspendida a
+    /// mitad). Esperarle para siempre dejaría colgada la app, que guarda desde el hilo principal.
+    public static func exclusively<T>(_ directory: URL, patience: TimeInterval = 4, _ body: () throws -> T) rethrows -> T {
         let fd = open(directory.path, O_RDONLY)
         guard fd >= 0 else { return try body() }
         defer { close(fd) }
-        while flock(fd, LOCK_EX) != 0, errno == EINTR {}
+        let limit = Date().addingTimeInterval(patience)
+        while true {
+            let taken = flock(fd, LOCK_EX | LOCK_NB) == 0, reason = errno
+            // Un disco que no admite cerrojos no los va a admitir por esperar. Con cualquier otra respuesta se insiste: `errno` puede
+            // cambiar entre medias, y rendirse antes de tiempo sería pisar al otro.
+            if taken || reason == ENOTSUP || reason == EINVAL || Date() >= limit { break }
+            usleep(2000)
+        }
         defer { flock(fd, LOCK_UN) }
         return try body()
     }

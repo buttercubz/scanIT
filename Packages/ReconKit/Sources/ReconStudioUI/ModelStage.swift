@@ -53,6 +53,7 @@ struct ModelStage: View {
 
     @ViewState private var loaded: LoadedModel?
     @ViewState private var render: MeshEntityBuilder.RenderMesh?
+    @ViewState private var stageWidth: CGFloat = 0
     @ViewState private var textured: ModelEntityBox?
     @ViewState private var shaded: ModelEntityBox?
     @ViewState private var coverage: ModelEntityBox?
@@ -184,11 +185,12 @@ struct ModelStage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onGeometryChange(for: CGFloat.self) { ($0.size.width / 10).rounded() * 10 } action: { stageWidth = $0 }
         .overlay(alignment: .topLeading) {
             if loaded != nil, !model.selectedIsReconstructing { layerControls.padding(14) }
         }
         .overlay(alignment: .bottomLeading) {
-            if loaded != nil, !model.selectedIsReconstructing, model.evolution == nil { InfoCapsule(item: item, points: model.pickedPoints).padding(14) }
+            if loaded != nil, !model.selectedIsReconstructing, model.evolution == nil { InfoCapsule(item: item, points: model.pickedPoints, width: stageWidth).padding(14) }
         }
         .overlay(alignment: .bottomTrailing) {
             if loaded != nil, surface == .coverage, !model.selectedIsReconstructing { CoverageLegend(busy: coverageBusy).padding(14) }
@@ -359,8 +361,12 @@ struct ModelStage: View {
         depthBusy = true
         defer { depthBusy = false }
         let folder = item.folder
-        let cloud = await Task.detached(priority: .userInitiated) { DepthPoints.load(folder: folder) }.value
-        if Task.isCancelled { return }
+        let cloud: DepthPointCloud?
+        if let hit = model.viewerCache.cloud(key) { cloud = hit } else {
+            cloud = await offMain { DepthPoints.load(folder: folder) }
+            if Task.isCancelled { return }
+            if let cloud { model.viewerCache.store(key, cloud: cloud) }
+        }
         depthCloud = cloud
         depthCloudKey = key
     }
@@ -498,7 +504,7 @@ struct ModelStage: View {
             guides = hit.guides
             return
         }
-        let data = await Task.detached(priority: .userInitiated) { ViewerLayers.load(folder: folder) }.value
+        let data = await offMain { ViewerLayers.load(folder: folder) }
         if Task.isCancelled { return }
         layers = data
         isolatedEntity = nil
@@ -514,12 +520,9 @@ struct ModelStage: View {
                                                            isolatedRays: isolatedRays, guides: guides))
             }
         }
-        defer { MemoryRelief.soon() }
         // Una sola preparación para todo lo de la pieza que se imprime: forma, textura, caja y cama.
         if data.crop?.enabled == true,
-           let (views, rays) = await Task.detached(priority: .userInitiated, operation: {
-               ViewerLayers.printedViews(folder: folder).map { ($0, RayMesh(mesh: $0.mesh)) }
-           }).value,
+           let (views, rays) = await offMain(work: { ViewerLayers.printedViews(folder: folder).map { ($0, RayMesh(mesh: $0.mesh)) } }),
            let entity = try? await MeshEntityBuilder.isolated(views.mesh), !Task.isCancelled {
             let mesh = views.mesh
             let b = mesh.bounds
@@ -539,7 +542,8 @@ struct ModelStage: View {
             }
             return
         }
-        guides = await Task.detached(priority: .utility) { ViewerLayers.bedGuides(folder: folder) }.value
+        if Task.isCancelled { return }
+        guides = await offMain(.utility) { ViewerLayers.bedGuides(folder: folder) }
     }
 
     private func loadIsolatedCoverage() async {
@@ -608,6 +612,13 @@ struct ModelStage: View {
     }
 }
 
+/// Trabajo pesado fuera del hilo principal que se cancela con la tarea que lo espera. Con `Task.detached` a secas, al pasar por varios
+/// escaneos seguidos todos seguían preparándose hasta el final para tirar el resultado.
+func offMain<T: Sendable>(_ priority: TaskPriority = .userInitiated, work: @escaping @Sendable () -> T) async -> T {
+    let task = Task.detached(priority: priority, operation: work)
+    return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+}
+
 /// Envoltorios para pasar entidades por `@State` sin exigir `Sendable`.
 struct EntityBox { let entity: Entity }
 struct ModelEntityBox { let entity: ModelEntity }
@@ -636,7 +647,17 @@ final class ViewerCache {
     private var meshes: [(key: ModelStage.MeshKey, value: Mesh)] = []
     private var layerEntries: [(key: ModelStage.LayersKey, value: Layers)] = []
 
-    func clear() { meshes = []; layerEntries = [] }
+    private var clouds: [(key: ModelStage.LayersKey, value: DepthPointCloud)] = []
+
+    func clear() { meshes = []; layerEntries = []; clouds = [] }
+
+    /// Los puntos de profundidad de los últimos escaneos (unos 2 MB cada uno; calcularlos lee todos los mapas).
+    func cloud(_ key: ModelStage.LayersKey) -> DepthPointCloud? { clouds.first { $0.key == key }?.value }
+    func store(_ key: ModelStage.LayersKey, cloud: DepthPointCloud) {
+        clouds.removeAll { $0.key.mesh.session == key.mesh.session }
+        clouds.insert((key, cloud), at: 0)
+        if clouds.count > capacity { clouds.removeLast(clouds.count - capacity) }
+    }
 
     func mesh(_ key: ModelStage.MeshKey) -> Mesh? { meshes.first { $0.key == key }?.value }
     func layers(_ key: ModelStage.LayersKey) -> Layers? { layerEntries.first { $0.key == key }?.value }
@@ -710,16 +731,12 @@ struct ProcessingCard: View {
 struct InfoCapsule: View {
     let item: StudioModel.SessionItem
     let points: [SIMD3<Float>]
+    /// Ancho del visor.
+    let width: CGFloat
 
     var body: some View {
         // En una ventana estrecha, primero sobra la fuente de la escala (está en el inspector): las medidas, nunca.
-        ViewThatFits(in: .horizontal) {
-            content(showSource: true)
-            content(showSource: false)
-        }
-    }
-
-    private func content(showSource: Bool) -> some View {
+        let showSource = width >= (points.isEmpty ? 440 : 590)
         let scale = item.manifest.effectiveScale
         return HStack(spacing: 14) {
             if let stl = item.autoReport?.stl, item.autoUpToDate {

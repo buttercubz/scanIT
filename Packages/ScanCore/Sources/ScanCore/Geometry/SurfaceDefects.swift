@@ -202,7 +202,7 @@ public struct MeshEdit: Codable, Sendable, Hashable {
             let c = SIMD3(center[0], center[1], center[2])
             let topo = Topology(mesh)
             // Peso 1 hasta el 60 % del radio y cae suave a 0 en el borde (sin escalón).
-            func weight(_ p: SIMD3<Double>) -> Double {
+            @Sendable func weight(_ p: SIMD3<Double>) -> Double {
                 let d = simd_distance(p, c) / size
                 if d >= 1 { return 0 }
                 if d <= 0.6 { return 1 }
@@ -526,13 +526,12 @@ struct Topology {
     ///
     /// El ajuste usa solo el anillo de vecinos entre `inner`·radio y el radio, y se extrapola al centro: un defecto más
     /// pequeño que el disco interior no entra en la referencia (una cuadrática ajustada a todo se doblaba hacia él).
-    func robustDeviation(radius: Double, featureAngle: Double, inner: Double = 0.45, only: ((Int) -> Bool)? = nil) -> [Double] {
+    func robustDeviation(radius: Double, featureAngle: Double, inner: Double = 0.45, only: (@Sendable (Int) -> Bool)? = nil) -> [Double] {
         let cosLimit = cos(featureAngle * .pi / 180)
         let g = grid(cell: radius)
         let r2 = radius * radius, in2 = inner * inner * r2
-        var out = [Double](repeating: 0, count: count)
-        for i in 0..<count {
-            if let only, !only(i) { continue }
+        @Sendable func deviation(_ i: Int) -> Double {
+            if let only, !only(i) { return 0 }
             let pi = positions[i]
             let ni = vertexNormals[i]
             let k = Self.key(pi, radius)
@@ -543,7 +542,7 @@ struct Topology {
                     if d2 <= r2, d2 >= in2, simd_dot(vertexNormals[j], ni) >= cosLimit { near.append(j) }
                 }
             } } }
-            guard near.count >= 10 else { continue }
+            guard near.count >= 10 else { return 0 }
             // El anillo tiene que rodear el vértice (en un borde, una esquina o una curva cerrada no lo rodea y la
             // extrapolación no vale): al menos 9 de 12 sectores de 30° con vecinos.
             do {
@@ -554,7 +553,7 @@ struct Topology {
                     let d = positions[j] - pi
                     sectors.insert(Int(((atan2(simd_dot(d, v0), simd_dot(d, u0)) + .pi) / (2 * .pi) * 12).rounded(.down)) % 12)
                 }
-                if sectors.count < 9 { continue }
+                if sectors.count < 9 { return 0 }
             }
             // Como mucho ~240 vecinos (escalas grandes): se toman repartidos.
             if near.count > 240 { let step = near.count / 240 + 1; near = stride(from: 0, to: near.count, by: step).map { near[$0] } }
@@ -580,7 +579,16 @@ struct Topology {
                 robust = residuals.map { e in let x = e / t; return abs(x) < 1 ? (1 - x * x) * (1 - x * x) : 0 }
             }
             // Más de un tercio del radio de la referencia no es un defecto que se pueda medir así (curvatura fuerte).
-            out[i] = abs(c0) <= radius / 3 ? -c0 : 0
+            return abs(c0) <= radius / 3 ? -c0 : 0
+        }
+        // Cada vértice por su cuenta: repartido entre los núcleos (era casi todo lo que tardaba `find_defects`).
+        var out = [Double](repeating: 0, count: count)
+        let n = count, chunk = 256
+        out.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let o = buffer
+            DispatchQueue.concurrentPerform(iterations: (n + chunk - 1) / chunk) { c in
+                for i in (c * chunk)..<min(n, (c + 1) * chunk) { o[i] = deviation(i) }
+            }
         }
         return out
     }

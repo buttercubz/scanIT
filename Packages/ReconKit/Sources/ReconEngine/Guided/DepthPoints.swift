@@ -64,6 +64,7 @@ public enum DepthPoints {
         if current.source != .none, manifest.depthScale != nil { cloud.differenceFromCurrentScale = metersPerUnit / current.factor - 1 }
         var sources = Set<DepthSource>()
         for shot in shots {
+            if Task.isCancelled { return nil }
             guard let pose = poses[shot.index], let k = shot.intrinsics, let file = shot.depthFile,
                   let url = try? folder.resolve(file),
                   let (values, w, h) = try? AuxiliaryImageIO.readDepthMeters(

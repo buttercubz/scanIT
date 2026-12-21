@@ -96,7 +96,7 @@ public enum SilhouetteFit {
                 if Date().timeIntervalSince(c.used) >= cacheSeconds - 1 { cache = nil; return false }
                 return true
             }
-            if again { evictLater() } else { MemoryRelief.now() }
+            if again { evictLater() }
         }
     }
 

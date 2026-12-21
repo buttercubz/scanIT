@@ -3,6 +3,12 @@
 <plist version="1.0">
 <dict>
 	<!-- El resto de claves se generan desde los ajustes INFOPLIST_KEY_* del proyecto. -->
+	<!-- Devolver al sistema los bloques grandes ya liberados (ver MemoryRelief.swift): la mitad de la memoria de la app. -->
+	<key>LSEnvironment</key>
+	<dict>
+		<key>MallocLargeCache</key>
+		<string>0</string>
+	</dict>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_scanit._tcp</string>

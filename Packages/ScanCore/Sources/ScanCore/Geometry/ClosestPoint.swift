@@ -15,7 +15,11 @@ public struct ClosestPointGrid: Sendable {
     let indices: [UInt32]
     let cell: Double
     let origin: SIMD3<Double>
-    let cells: [SIMD3<Int32>: [Int32]]
+    /// Celdas por eje. Los triángulos de la celda `i` son `items[starts[i]..<starts[i + 1]]`: seguidos en memoria y sin diccionario
+    /// (se consulta millones de veces al pintar una pieza).
+    let size: SIMD3<Int32>
+    let starts: [Int32]
+    let items: [Int32]
 
     /// `cell`: lado de la rejilla; por defecto, el doble de la arista media.
     public init(positions: [SIMD3<Double>], indices: [UInt32], cell: Double? = nil) {
@@ -31,46 +35,76 @@ public struct ClosestPointGrid: Sendable {
         let lo = positions.reduce(SIMD3<Double>(repeating: .infinity)) { simd_min($0, $1) }
         let hi = positions.reduce(SIMD3<Double>(repeating: -.infinity)) { simd_max($0, $1) }
         let extent = positions.isEmpty ? 1 : max(simd_reduce_max(hi - lo), 1e-9)
-        let size = cell ?? max(2 * mean, extent / 400, 1e-9)
-        self.cell = size
-        self.origin = positions.isEmpty ? .zero : lo
-        var grid: [SIMD3<Int32>: [Int32]] = [:]
-        for t in 0..<n {
+        var side = cell ?? max(2 * mean, extent / 400, 1e-9)
+        let origin = positions.isEmpty ? SIMD3<Double>.zero : lo
+        func count(_ side: Double) -> SIMD3<Int32> { positions.isEmpty ? SIMD3(repeating: 1) : Self.key(hi, origin: origin, cell: side) &+ 1 }
+        // Tope de memoria (16 MB): una pieza enorme con triángulos diminutos usa celdas algo mayores.
+        while Double(count(side).x) * Double(count(side).y) * Double(count(side).z) > 4_000_000 { side *= 1.25 }
+        let size = count(side)
+        (self.cell, self.origin, self.size) = (side, origin, size)
+
+        func eachCell(_ t: Int, _ body: (Int) -> Void) {
             let a = positions[Int(indices[3 * t])], b = positions[Int(indices[3 * t + 1])], c = positions[Int(indices[3 * t + 2])]
-            let k0 = Self.key(simd_min(a, simd_min(b, c)), origin: lo, cell: size)
-            let k1 = Self.key(simd_max(a, simd_max(b, c)), origin: lo, cell: size)
-            for x in k0.x...k1.x { for y in k0.y...k1.y { for z in k0.z...k1.z {
-                grid[SIMD3(x, y, z), default: []].append(Int32(t))
-            } } }
+            let k0 = Self.key(simd_min(a, simd_min(b, c)), origin: origin, cell: side), k1 = Self.key(simd_max(a, simd_max(b, c)), origin: origin, cell: side)
+            for x in k0.x...k1.x { for y in k0.y...k1.y { for z in k0.z...k1.z { body((Int(x) * Int(size.y) + Int(y)) * Int(size.z) + Int(z)) } } }
         }
-        self.cells = grid
+        var starts = [Int32](repeating: 0, count: Int(size.x) * Int(size.y) * Int(size.z) + 1)
+        for t in 0..<n { eachCell(t) { starts[$0 + 1] += 1 } }
+        for i in 1..<starts.count { starts[i] += starts[i - 1] }
+        var items = [Int32](repeating: 0, count: Int(starts[starts.count - 1])), next = starts
+        for t in 0..<n { eachCell(t) { items[Int(next[$0])] = Int32(t); next[$0] += 1 } }
+        (self.starts, self.items) = (starts, items)
     }
 
     static func key(_ p: SIMD3<Double>, origin: SIMD3<Double>, cell: Double) -> SIMD3<Int32> {
-        let q = (p - origin) / cell
+        let q = simd_clamp((p - origin) / cell, SIMD3(repeating: -1e9), SIMD3(repeating: 1e9))
         return SIMD3(Int32(q.x.rounded(.down)), Int32(q.y.rounded(.down)), Int32(q.z.rounded(.down)))
     }
 
     /// El punto de la malla más cercano a `p` a menos de `maxDistance`, o `nil`.
     public func closest(to p: SIMD3<Double>, maxDistance: Double) -> Hit? {
-        let center = Self.key(p, origin: origin, cell: cell)
+        guard !items.isEmpty else { return nil }
+        let center = Self.key(p, origin: origin, cell: cell), last = size &- 1
         let rings = Int32(min(64, (maxDistance / cell).rounded(.up) + 1))
-        var best: Hit?
-        var seen = Set<Int32>()
-        for r in 0...rings {
-            // Con un punto ya encontrado más cerca que lo que queda por mirar, no hace falta seguir.
-            if let best, best.distance < Double(r - 1) * cell { break }
-            for x in -r...r { for y in -r...r { for z in -r...r where max(abs(x), abs(y), abs(z)) == r {
-                guard let list = cells[center &+ SIMD3(x, y, z)] else { continue }
-                for t in list where seen.insert(t).inserted {
-                    let i = Int(t) * 3
-                    let q = Self.closestOnTriangle(p, positions[Int(indices[i])], positions[Int(indices[i + 1])], positions[Int(indices[i + 2])])
-                    let d = simd_distance(p, q)
-                    if d <= maxDistance, d < (best?.distance ?? .infinity) { best = Hit(point: q, distance: d, triangle: Int(t)) }
+        let local = (p - origin) / cell
+        var best = maxDistance, bestTriangle = -1, bestPoint = SIMD3<Double>.zero
+        return positions.withUnsafeBufferPointer { positions in indices.withUnsafeBufferPointer { indices in
+            starts.withUnsafeBufferPointer { starts in items.withUnsafeBufferPointer { items in
+                func visit(_ x: Int32, _ y: Int32, _ z: Int32) {
+                    let i = (Int(x) * Int(size.y) + Int(y)) * Int(size.z) + Int(z), from = Int(starts[i]), to = Int(starts[i + 1])
+                    guard from < to else { return }
+                    // Una celda más lejos que lo ya encontrado no puede mejorar nada.
+                    let low = SIMD3<Double>(Double(x), Double(y), Double(z))
+                    let gap = simd_max(simd_max(low - local, local - low - 1), .zero)
+                    guard simd_length_squared(gap) * cell * cell <= best * best * (1 + 1e-9) + 1e-18 else { return }
+                    for k in from..<to {
+                        let t = Int(items[k])
+                        let q = Self.closestOnTriangle(p, positions[Int(indices[3 * t])], positions[Int(indices[3 * t + 1])], positions[Int(indices[3 * t + 2])])
+                        let d = simd_distance(p, q)
+                        if d < best || (bestTriangle < 0 && d <= maxDistance) { (best, bestTriangle, bestPoint) = (d, t, q) }
+                    }
                 }
-            } } }
-        }
-        return best
+                for r in 0...rings {
+                    // Con un punto ya encontrado más cerca que lo que queda por mirar, no hace falta seguir.
+                    if bestTriangle >= 0, best < Double(r - 1) * cell { break }
+                    let lo = center &- r, hi = center &+ r
+                    let (x0, x1) = (max(lo.x, 0), min(hi.x, last.x)), (y0, y1) = (max(lo.y, 0), min(hi.y, last.y)), (z0, z1) = (max(lo.z, 0), min(hi.z, last.z))
+                    if x0 <= x1, y0 <= y1, z0 <= z1 {
+                        for x in x0...x1 { for y in y0...y1 {
+                            if x == lo.x || x == hi.x || y == lo.y || y == hi.y {
+                                for z in z0...z1 { visit(x, y, z) }
+                            } else {
+                                if lo.z >= 0, lo.z <= last.z { visit(x, y, lo.z) }
+                                if hi.z >= 0, hi.z <= last.z { visit(x, y, hi.z) }
+                            }
+                        } }
+                    }
+                    // Ya se ha mirado toda la rejilla.
+                    if lo.x <= 0, lo.y <= 0, lo.z <= 0, hi.x >= last.x, hi.y >= last.y, hi.z >= last.z { break }
+                }
+                return bestTriangle < 0 ? nil : Hit(point: bestPoint, distance: best, triangle: bestTriangle)
+            } }
+        } }
     }
 
     /// Punto más cercano de un triángulo (Ericson, «Real-Time Collision Detection», 5.1.5).

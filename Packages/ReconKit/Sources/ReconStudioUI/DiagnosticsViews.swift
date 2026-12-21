@@ -95,8 +95,9 @@ struct DiagnosticsTab: View {
         }
 
         // Lado a lado si caben; si no, una debajo de otra (ventana estrecha o inspector abierto).
-        ViewThatFits(in: .horizontal) {
+        ByWidth(from: 620) {
             HStack(alignment: .top, spacing: 16) { meshAndCoverage(r) }
+        } narrow: {
             VStack(alignment: .leading, spacing: 12) { meshAndCoverage(r) }
         }
 

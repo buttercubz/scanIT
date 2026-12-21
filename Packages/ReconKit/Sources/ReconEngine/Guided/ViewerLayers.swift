@@ -147,7 +147,7 @@ public enum ViewerLayers {
     }
 
     public static func printedViews(folder: SessionFolder, texture: Bool = true) -> PrintedViews? {
-        guard let prepared = try? PrintPart.prepare(folder: folder), prepared.part.cropReport != nil else { return nil }
+        guard let prepared = try? PrintPart.prepare(folder: folder), prepared.part.cropReport != nil, !Task.isCancelled else { return nil }
         let frame = prepared.part.frame, shift = SIMD3<Double>(0, 0, prepared.bedShift)
         // En mm, donde estaba antes de apoyarla en la cama (el mismo sitio que la reconstrucción).
         let printed = prepared.part.mesh.positions.map { SIMD3<Double>($0) + shift }
@@ -160,7 +160,7 @@ public enum ViewerLayers {
         let guides = bedGuides(frame: frame, mesh: mesh)
         var views = PrintedViews(mesh: mesh, underlay: underlay, textured: nil, guides: guides, frame: frame, bedShift: prepared.bedShift)
         guard texture, let loaded = try? PartGeometry.load(folder: folder, includeTexturing: true), var obj = loaded.textured,
-              !printed.isEmpty else { return views }
+              !printed.isEmpty, !Task.isCancelled else { return views }
 
         var source = obj.mesh.positions.map { frame.apply($0) }
         // El ajuste a las cotas escala la pieza alrededor del centro de su base: se hace lo mismo antes de buscar el
@@ -221,8 +221,11 @@ public enum ViewerLayers {
         let n = obj.mesh.indices.count / 3
         guard n > 0, obj.cornerUVIndices.count == 3 * n, obj.triangleMaterials.count == n, !obj.uvs.isEmpty else { return nil }
         // Las caras planas son triángulos enormes: se parten hasta que cada uno cae en un trozo de foto.
-        let points = TriangleMesh(positions: positions.map { SIMD3<Float>($0) }, indices: indices).subdivided(longestEdge: step).positions.map { SIMD3<Double>($0) }
-        let grid = ClosestPointGrid(positions: source, indices: obj.mesh.indices), count = points.count / 3
+        // Cada esquina la comparten unos seis triángulos: se busca una vez.
+        let cut = TriangleMesh(positions: positions.map { SIMD3<Float>($0) }, indices: indices).subdivided(longestEdge: step).sharingVertices()
+        let points = cut.positions.map { SIMD3<Double>($0) }, corners = cut.indices, count = corners.count / 3
+        guard !Task.isCancelled else { return nil }
+        let grid = ClosestPointGrid(positions: source, indices: obj.mesh.indices)
         /// Coordenadas de textura de `p` en el triángulo `t` del escaneo (fuera de él, siguiendo su plano).
         @Sendable func uv(_ p: SIMD3<Double>, _ t: Int) -> SIMD2<Double>? {
             let i = (0..<3).map { Int(obj.mesh.indices[3 * t + $0]) }, k = (0..<3).map { obj.cornerUVIndices[3 * t + $0] }
@@ -239,30 +242,54 @@ public enum ViewerLayers {
         materials.initialize(repeating: .max) // sin color cerca
         defer { uvs.deallocate(); materials.deallocate() }
         nonisolated(unsafe) let outUV = uvs, outMaterial = materials
-        let all = points, chunk = 512
-        DispatchQueue.concurrentPerform(iterations: (count + chunk - 1) / chunk) { c in
-            for t in (c * chunk)..<min(count, (c + 1) * chunk) {
-                guard let hit = grid.closest(to: (all[3 * t] + all[3 * t + 1] + all[3 * t + 2]) / 3, maxDistance: maxDistance) else { continue }
+        let near = UnsafeMutableBufferPointer<ClosestPointGrid.Hit?>.allocate(capacity: points.count)
+        near.initialize(repeating: nil)
+        defer { near.deallocate() }
+        nonisolated(unsafe) let owns = near
+        let chunk = 512
+        /// Por tandas, para poder dejarlo si ya se está mirando otro escaneo.
+        func inParallel(_ n: Int, _ body: @Sendable (Int) -> Void) -> Bool {
+            let chunks = (n + chunk - 1) / chunk
+            for from in stride(from: 0, to: chunks, by: 128) {
+                if Task.isCancelled { return false }
+                DispatchQueue.concurrentPerform(iterations: min(128, chunks - from)) { c in
+                    for i in ((from + c) * chunk)..<min(n, (from + c + 1) * chunk) { body(i) }
+                }
+            }
+            return true
+        }
+        guard inParallel(points.count, { owns[$0] = grid.closest(to: points[$0], maxDistance: maxDistance) }) else { return nil }
+        guard inParallel(count, { t in
+                let at = (0..<3).map { Int(corners[3 * t + $0]) }
+                guard let hit = grid.closest(to: (points[at[0]] + points[at[1]] + points[at[2]]) / 3, maxDistance: maxDistance) else { return }
                 var ok = true
                 for k in 0..<3 {
-                    let p = all[3 * t + k]
+                    let p = points[at[k]]
                     guard let shared = uv(p, hit.triangle) else { ok = false; break }
                     var best = shared
                     // El punto más cercano a la propia esquina casa mejor con el triángulo de al lado, salvo si cae en otro
                     // recorte de la textura: entonces el triángulo cruzaría la imagen entera.
-                    if let own = grid.closest(to: p, maxDistance: maxDistance), obj.triangleMaterials[own.triangle] == obj.triangleMaterials[hit.triangle],
+                    if let own = owns[at[k]], obj.triangleMaterials[own.triangle] == obj.triangleMaterials[hit.triangle],
                        let u = uv(own.point, own.triangle), simd_distance(u, shared) < 0.006 { best = u }
                     outUV[3 * t + k] = SIMD2<Float>(best)
                 }
                 if ok { outMaterial[t] = obj.triangleMaterials[hit.triangle] }
-            }
-        }
+        }) else { return nil }
         var out = OBJModel(mesh: TriangleMesh(positions: [], indices: []), uvs: [], cornerUVIndices: [], triangleMaterials: [], materials: obj.materials)
+        // Las esquinas que comparten color comparten vértice: si no, cada uno iba unas seis veces a la GPU.
+        var shared = [UInt32](repeating: .max, count: points.count)
         for t in 0..<count where materials[t] != .max {
             for k in 0..<3 {
+                let corner = Int(corners[3 * t + k]), uv = uvs[3 * t + k]
+                if shared[corner] != .max, out.uvs[Int(shared[corner])] == uv {
+                    out.mesh.indices.append(shared[corner])
+                    out.cornerUVIndices.append(shared[corner])
+                    continue
+                }
                 let i = UInt32(out.mesh.positions.count)
-                out.mesh.positions.append(SIMD3<Float>(frame.inverse(all[3 * t + k])))
-                out.uvs.append(uvs[3 * t + k])
+                shared[corner] = i
+                out.mesh.positions.append(SIMD3<Float>(frame.inverse(points[corner])))
+                out.uvs.append(uv)
                 out.mesh.indices.append(i)
                 out.cornerUVIndices.append(i)
             }

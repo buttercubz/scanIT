@@ -33,7 +33,9 @@ enum TextureStore {
             return CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: maxSide,
                                                                    kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
         }.value
-        let texture: TextureResource = if let image { try await TextureResource(image: image, options: .init(semantic: .color)) } else { try await TextureResource(contentsOf: url) }
+        // Comprimida en la GPU (ASTC): la cuarta parte de memoria, sin diferencia a la vista.
+        let options = TextureResource.CreateOptions(semantic: .color, compression: .astc(blockSize: .block4x4, quality: .fast))
+        let texture: TextureResource = if let image { try await TextureResource(image: image, options: options) } else { try await TextureResource(contentsOf: url, options: options) }
         known[key] = Weak(texture)
         return texture
     }
@@ -570,25 +572,33 @@ final class ViewerContainer: NSView {
         }
     }
 
-    // Con la vista fuera, los eventos llegan aquí: se vuelve a poner y se le pasan.
-    override func mouseDown(with event: NSEvent) { activate(); arView.mouseDown(with: event) }
-    override func mouseDragged(with event: NSEvent) { activate(); arView.mouseDragged(with: event) }
-    override func mouseUp(with event: NSEvent) { arView.mouseUp(with: event) }
-    override func rightMouseDown(with event: NSEvent) { activate(); arView.rightMouseDown(with: event) }
-    override func rightMouseDragged(with event: NSEvent) { activate(); arView.rightMouseDragged(with: event) }
-    override func otherMouseDragged(with event: NSEvent) { activate(); arView.otherMouseDragged(with: event) }
-    override func scrollWheel(with event: NSEvent) { activate(); arView.scrollWheel(with: event) }
-    override func magnify(with event: NSEvent) { activate(); arView.magnify(with: event) }
-    /// Una tecla que el visor no usa sube desde `arView` (RealityKit la pasa a quien está encima, este contenedor):
-    /// devolvérsela a `arView` era un bucle sin fin que agotaba la pila y cerraba la app con cualquier tecla. Esas
-    /// siguen hacia arriba por la cadena normal; aquí solo se reenvían las del visor cuando la vista está quitada.
+    /// Con la vista fuera, los eventos llegan aquí: se vuelve a poner y se le pasan. Los que el visor no usa (un clic derecho, una
+    /// tecla cualquiera) RealityKit los devuelve a quien está encima, que es este contenedor: reenviárselos otra vez era un bucle sin
+    /// fin que agotaba la pila y cerraba la app. Si vuelve mientras se está reenviando, sigue hacia arriba por la cadena normal.
+    private var forwarding = false
+    private func forward(to viewer: () -> Void, orUp up: () -> Void) {
+        guard !forwarding else { up(); return }
+        forwarding = true
+        defer { forwarding = false }
+        activate()
+        viewer()
+    }
+
+    override func mouseDown(with event: NSEvent) { forward(to: { arView.mouseDown(with: event) }, orUp: { super.mouseDown(with: event) }) }
+    override func mouseDragged(with event: NSEvent) { forward(to: { arView.mouseDragged(with: event) }, orUp: { super.mouseDragged(with: event) }) }
+    override func mouseUp(with event: NSEvent) { forward(to: { arView.mouseUp(with: event) }, orUp: { super.mouseUp(with: event) }) }
+    override func rightMouseDown(with event: NSEvent) { forward(to: { arView.rightMouseDown(with: event) }, orUp: { super.rightMouseDown(with: event) }) }
+    override func rightMouseDragged(with event: NSEvent) { forward(to: { arView.rightMouseDragged(with: event) }, orUp: { super.rightMouseDragged(with: event) }) }
+    override func otherMouseDragged(with event: NSEvent) { forward(to: { arView.otherMouseDragged(with: event) }, orUp: { super.otherMouseDragged(with: event) }) }
+    override func scrollWheel(with event: NSEvent) { forward(to: { arView.scrollWheel(with: event) }, orUp: { super.scrollWheel(with: event) }) }
+    override func magnify(with event: NSEvent) { forward(to: { arView.magnify(with: event) }, orUp: { super.magnify(with: event) }) }
+    /// Las teclas que el visor no usa ni siquiera despiertan la vista.
     override func keyDown(with event: NSEvent) {
         guard OrbitARView.handles(event), window?.firstResponder !== arView else {
             super.keyDown(with: event)
             return
         }
-        activate()
-        arView.keyDown(with: event)
+        forward(to: { arView.keyDown(with: event) }, orUp: { super.keyDown(with: event) })
     }
 }
 

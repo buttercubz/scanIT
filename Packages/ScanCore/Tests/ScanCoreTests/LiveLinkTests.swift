@@ -362,12 +362,22 @@ struct LiveLinkTests {
         let fd = open(folder.root.path, O_RDONLY) // otro que lo tiene cogido
         #expect(flock(fd, LOCK_EX) == 0)
         let done = Task.detached { try folder.updateManifest { $0.notes = "mío" }; return Date() }
-        try await Task.sleep(for: .milliseconds(150))
+        usleep(150_000) // sin soltar el hilo: con la máquina muy cargada, una espera de tarea duraba más que la paciencia del cerrojo
         #expect(try folder.readManifest().notes == nil)
         let released = Date()
         flock(fd, LOCK_UN)
         close(fd)
         #expect(try await done.value >= released && folder.readManifest().notes == "mío")
+    }
+
+    /// Quien retiene el cerrojo está parado (una IA suspendida): se sigue sin él, no se cuelga la app.
+    @Test func aStoppedProcessDoesNotHangTheApp() throws {
+        let (folder, _) = try TestSupport.makeSession(at: TestSupport.temporaryDirectory(), count: 1, bytesPerFrame: 10)
+        let fd = open(folder.root.path, O_RDONLY), start = Date()
+        defer { close(fd) }
+        #expect(flock(fd, LOCK_EX) == 0)
+        let value = SessionFolder.exclusively(folder.root, patience: 0.2) { 7 }
+        #expect(value == 7 && Date().timeIntervalSince(start) >= 0.2 && Date().timeIntervalSince(start) < 2)
     }
 
     @Test func verifiedCacheNoticesChangedFiles() throws {

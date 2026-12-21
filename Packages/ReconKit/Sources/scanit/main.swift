@@ -250,6 +250,7 @@ func printPreview(_ r: LivePreview.Result) {
 }
 
 func main() async throws {
+    MemoryRelief.relaunchIfNeeded()
     let args = Args(Array(CommandLine.arguments.dropFirst()))
     guard let command = args.positional.first else { say(usageText); return }
     let rest = Args(Array(CommandLine.arguments.dropFirst(2)))

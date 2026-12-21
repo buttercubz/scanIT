@@ -77,6 +77,7 @@ public enum ReconStudioMain {
     public static func serveMCPIfAsked() {
         let arguments = CommandLine.arguments
         guard arguments.count > 1, arguments[1] == "mcp" else { return }
+        MemoryRelief.relaunchIfNeeded()
         let root = arguments.count > 2 && !arguments[2].hasPrefix("-") ? URL(fileURLWithPath: (arguments[2] as NSString).expandingTildeInPath, isDirectory: true) : MCPServer.defaultRoot
         Task.detached { await MCPServer.run(root: root); exit(0) }
         dispatchMain()
@@ -85,6 +86,7 @@ public enum ReconStudioMain {
     /// Punto de entrada del ejecutable de desarrollo (`swift run reconstudio`).
     @MainActor public static func main() {
         serveMCPIfAsked()
+        MemoryRelief.relaunchIfNeeded() // sin Info.plist
         NSApplication.shared.setActivationPolicy(.regular)
         ReconStudioDevApp.main()
     }
@@ -161,24 +163,15 @@ struct StudioRootView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
     }
 
-    private var detailPicker: some View {
-        Picker("Vista", selection: Binding(get: { model.detailMode }, set: { model.detailMode = $0 })) {
-            ForEach(StudioModel.DetailMode.allCases) { mode in
-                Label(mode.title, systemImage: mode.symbol).tag(mode).help(mode.title)
-            }
-        }
-        .pickerStyle(.segmented)
-    }
-
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         if let item = model.selected, !model.showLive {
             ToolbarItem(placement: .principal) {
                 // Un segmento de macOS solo respeta los estilos de etiqueta del sistema: por eso dos ramas.
                 if windowWidth < Self.compactToolbarWidth {
-                    detailPicker.labelStyle(.iconOnly).frame(width: 180)
+                    DetailPicker().labelStyle(.iconOnly).frame(width: 180)
                 } else {
-                    detailPicker.labelStyle(.titleOnly).frame(width: 360)
+                    DetailPicker().labelStyle(.titleOnly).frame(width: 360)
                 }
             }
             ToolbarItem(placement: .primaryAction) { PrimaryAction(item: item) }
@@ -204,6 +197,22 @@ struct StudioRootView: View {
         panel.prompt = "Importar"
         panel.message = "Elige una carpeta de sesión (con session.json) o una carpeta de fotos"
         if panel.runModal() == .OK, let url = panel.url { model.importFolder(url) }
+    }
+}
+
+/// Selector de Modelo, Fotos y Diagnóstico. Vista aparte: leer aquí la pestaña hace que solo él se rehaga al cambiarla, y no la
+/// ventana entera (barra lateral, inspector y barra de herramientas).
+struct DetailPicker: View {
+    @Environment(StudioModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        Picker("Vista", selection: $model.detailMode) {
+            ForEach(StudioModel.DetailMode.allCases) { mode in
+                Label(mode.title, systemImage: mode.symbol).tag(mode).help(mode.title)
+            }
+        }
+        .pickerStyle(.segmented)
     }
 }
 
@@ -517,8 +526,8 @@ struct SessionDetailView: View {
     let item: StudioModel.SessionItem
 
     var body: some View {
-        Group {
-            switch model.detailMode {
+        KeptTabs(tabs: StudioModel.DetailMode.allCases, selected: model.detailMode, data: item, prepared: [.photos, .diagnostics]) { mode in
+            switch mode {
             case .model: ModelStage(item: item)
             case .photos: PhotosView(item: item)
             case .diagnostics: DiagnosticsTab(item: item)
@@ -568,10 +577,7 @@ struct PhotosView: View {
         .safeAreaInset(edge: .top) {
             GlassEffectContainer {
                 // Con títulos si caben; si no, solo iconos (con su ayuda al pasar el ratón), nunca cortados.
-                ViewThatFits(in: .horizontal) {
-                    photoActions(item, compact: false)
-                    photoActions(item, compact: true)
-                }
+                ByWidth(from: 1040) { photoActions(item, compact: false) } narrow: { photoActions(item, compact: true) }
                 .buttonStyle(.glass)
                 .disabled(model.qaProgress != nil)
                 .padding(.horizontal, 14).padding(.vertical, 8)
@@ -706,7 +712,8 @@ actor ThumbnailLoader {
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private static let maxConcurrent = 4
 
-    init() { cache.countLimit = 800 }
+    /// Por memoria, no por número: 800 miniaturas eran unos 300 MB. Con 64 caben unas 160, varias pantallas de la rejilla.
+    init() { cache.totalCostLimit = 64 << 20 }
 
     func thumbnail(for url: URL?, key: String) async -> NSImage? {
         guard let url else { return nil }
@@ -733,7 +740,7 @@ actor ThumbnailLoader {
             guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
             return NSImage(cgImage: cg, size: .zero)
         }.value
-        if let image { cache.setObject(image, forKey: key as NSString) }
+        if let image { cache.setObject(image, forKey: key as NSString, cost: Int(image.size.width * image.size.height) * 4) }
         return image
     }
 }

@@ -1154,8 +1154,8 @@ Sigue siendo una reconstrucción rápida: el modelo final sale con todas las fot
 - **Cancelar o fallar ya no estropea el resultado anterior**: vuelve su informe. Un proceso interrumpido se retoma al abrir, tres veces como mucho.
 - **Dos programas escribiendo a la vez** (la app y una IA por MCP): los cambios de `session.json` y de la línea de tiempo van con cerrojo.
 - «Nuevo escaneo» o reenviar desde el iPhone conserva la preparación, las máscaras rehechas en el Mac y las fotos añadidas de otro escaneo.
-- **Memoria**: el visor suelta la pieza mientras se reconstruye; las siluetas se liberan a los 45 s; las texturas se comparten. La app
-  instalada pasaba de 784 a 1018 MB en 27 min sin hacer nada; la nueva se queda en unos 775–830 MB. Buena parte es de RealityKit.
+- **Memoria**: el visor suelta la pieza mientras se reconstruye; las siluetas se liberan a los 45 s; las texturas se comparten. (Aquí
+  también se llamaba a `malloc_zone_pressure_relief`, que resultó no servir para nada: ver la sección siguiente.)
 - Sin carreras de datos con Thread Sanitizer en las dos baterías de pruebas (pasado antes de los últimos cambios de esta tanda).
 
 ### Volver a procesar conserva lo que hizo la IA (petición del usuario)
@@ -1178,3 +1178,50 @@ Sigue siendo una reconstrucción rápida: el modelo final sale con todas las fot
   nuevo y volver a la pieza, con el STL al día en los dos sentidos.
 
 Sin comprobar: nada de esto en un iPhone real todavía (sí en el simulador), ni el consumo en una sesión larga con la cámara de verdad.
+
+
+## Uso de recursos: CPU, GPU, memoria, fugas y bloqueos (petición del usuario)
+
+Medido con la app de verdad (Instruments, `sample`, `footprint`, `leaks`, Thread Sanitizer), no a ojo.
+
+| | Antes | Ahora |
+|---|---|---|
+| Mac, abrir un escaneo: CPU | 40,5 s | 6,4–8 s |
+| Mac, memoria con un escaneo abierto | 979–1137 MB | 430–510 MB |
+| Mac, 24 cambios seguidos entre dos escaneos: CPU | 85 s | 18 s |
+| Mac, cambiar entre Modelo, Fotos y Diagnóstico: hilo principal ocupado | 65–69 ms | 12–16 ms |
+| Mac, cambiar de panel (Proceso, Escala, IA, Exportar) | 63–106 ms | 25–52 ms |
+| `find_defects` por MCP | 4,3 s | 1,8 s |
+
+**Fallos encontrados**
+
+- **Un clic derecho sobre el visor cerraba la app** (también en la versión instalada): el evento iba del contenedor al visor y vuelta, sin
+  fin, hasta agotar la pila. Es lo mismo que pasó con las teclas; ahora ningún evento puede dar más de una vuelta, y hay una prueba con todos.
+- **iPhone**: si el servicio de cámara no contestaba a un disparo (una llamada, un reinicio), el escaneo se quedaba esperando para siempre.
+  Tope de 15 s y aviso para repetir la foto.
+- **Mac**: si otro programa retenía el cerrojo de un escaneo (una IA suspendida a mitad), la app se habría quedado colgada. Espera 4 s y sigue.
+
+**De dónde salía el gasto**
+
+- macOS se guarda los bloques grandes ya liberados y no los suelta (1,2 GB en una prueba aislada). `malloc_zone_pressure_relief` no los
+  devuelve; `MallocLargeCache=0` sí, sin gastar más CPU. Va en el Info.plist, y el servidor MCP y `scanit` se relanzan con él.
+- Pintar una pieza exacta buscaba el punto más cercano millones de veces, con un `Set` nuevo en cada una y una vez por esquina repetida:
+  rejilla seguida en memoria y esquinas compartidas, 23 → 1 s de CPU, mismo resultado (prueba contra la búsqueda exhaustiva).
+- Pasar rápido por varios escaneos los preparaba todos hasta el final para tirar el resultado: ahora se cancela.
+- La codificación del TrueDepth se volvía a deducir leyendo todos los mapas en cada carga. Texturas comprimidas en la GPU (ASTC) y
+  vértices compartidos. Miniaturas de Fotos con tope de 64 MB (podían llegar a unos 300).
+- **Tirón al cambiar de pestaña**: se destruía una vista y se construía la otra justo cuando el cristal empezaba a moverse. Ahora se quedan
+  montadas (`KeptTabs`), Fotos y Diagnóstico se preparan solas, y se quitó `ViewThatFits` (la mitad del tiempo). Se mide con
+  `TABBENCH=<carpeta> swift test --filter TabBench`.
+
+**Lo que está bien**
+
+- Sin carreras de datos: las 343 pruebas con Thread Sanitizer, 0 avisos.
+- Sin fugas: 192 bytes en el Mac, 0 en el servidor MCP (172 MB tras 18 consultas; se cierra al irse la IA), 1,6 KB en el iPhone simulado.
+- Tras recibir 100 fotos en vivo, con vistas previas y proceso completo, el Mac vuelve a 135 MB y 0 % de CPU. En reposo, 0,2 %.
+- El proceso completo llega a 6,1 GB, casi todo de RealityKit; CPU media, 3 núcleos.
+- iPhone 15 Plus real, apuntando: 62 % de un núcleo (lo nuestro, un 9 %; el resto, ARKit y RealityKit), 396 MB sin crecer, temperatura
+  normal. Un tirón de medio segundo al abrir es la puesta en marcha de RealityKit. En el simulador, dos escaneos seguidos: 92 y 92 MB.
+
+**Para la prueba real**: el iPhone apunta cada 10 s memoria, CPU, temperatura y batería, y lo guarda en el escaneo (`usage` en
+`session.json`). Sin medir todavía: un escaneo entero en el iPhone.

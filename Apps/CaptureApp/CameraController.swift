@@ -440,6 +440,13 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
                 }
                 processors[settings.uniqueID] = processor
                 photoOutput.capturePhoto(with: settings, delegate: processor)
+                // Si el servicio de cámara se reinicia o entra una llamada a mitad de disparo, puede no contestar nunca: sin tope, el
+                // escaneo se quedaba esperando esa foto para siempre. La más lenta (48 MP) tarda unos 3 s.
+                // Débil: si no, cada foto ya hecha (decenas de MB) seguiría en memoria hasta que venciera su tope.
+                let id = settings.uniqueID
+                queue.asyncAfter(deadline: .now() + 15) { [weak self, weak processor] in
+                    if processor?.giveUp() == true { self?.processors[id] = nil }
+                }
             }
         }
     }
@@ -575,6 +582,7 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
 /// Delegado de una captura; se mantiene vivo hasta `didFinishCaptureFor`.
 private final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
     private var continuation: CheckedContinuation<CapturedPhoto, any Error>?
+    private let lock = NSLock()
     private let onFinish: (Int64) -> Void
     private var result: CapturedPhoto?
     private var error: (any Error)?
@@ -583,6 +591,15 @@ private final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate, @un
         self.continuation = continuation
         self.onFinish = onFinish
     }
+
+    /// Contesta una sola vez: la cámara y el tope de tiempo pueden coincidir.
+    private func answer(_ outcome: Result<CapturedPhoto, any Error>) -> Bool {
+        let waiting = lock.withLock { defer { continuation = nil }; return continuation }
+        waiting?.resume(with: outcome)
+        return waiting != nil
+    }
+
+    func giveUp() -> Bool { answer(.failure(CameraError.captureFailed("la cámara no ha contestado; repite la foto"))) }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: (any Error)?) {
         if let error { self.error = error; return }
@@ -613,12 +630,7 @@ private final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate, @un
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: (any Error)?) {
-        if let result {
-            continuation?.resume(returning: result)
-        } else {
-            continuation?.resume(throwing: error ?? self.error ?? CameraError.captureFailed("sin resultado"))
-        }
-        continuation = nil
+        _ = answer(result.map { .success($0) } ?? .failure(error ?? self.error ?? CameraError.captureFailed("sin resultado")))
         onFinish(resolvedSettings.uniqueID)
     }
 }

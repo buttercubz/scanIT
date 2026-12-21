@@ -378,11 +378,15 @@ final class CaptureModel {
         // El giroscopio solo hace falta en el modo manual: en el guiado la pose la da ARKit.
         if captureStyle == .manual { motion.start() }
         autoConnect()
+        UIDevice.current.isBatteryMonitoringEnabled = true
         Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(60))
+                // El giro y la inclinación solo mandan en el modo manual y en la pasada TrueDepth; en la cúpula lo lleva ARKit.
+                let fast = self?.captureStyle == .manual || self?.freeCapture == true || self?.autoShutterEnabled == true
+                try? await Task.sleep(for: .milliseconds(fast ? 60 : 300))
                 guard let self else { return }
                 self.tick()
+                self.noteUsage()
             }
         }
     }
@@ -454,6 +458,34 @@ final class CaptureModel {
     private func currentMotion() -> MotionSnapshot? { camera.simulatedMotion() ?? motion.snapshot(frontCamera: cameraIsFront) }
 
     /// Bucle de ~16 Hz: guía en pantalla, disparo automático y estado hacia el Mac.
+    /// Cada 10 s de escaneo, lo que gasta la app. Se guarda con la siguiente foto y al terminar.
+    private func noteUsage() {
+        guard let manifest, !scanFinished else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if usageSession != manifest.sessionID {
+            usageSession = manifest.sessionID
+            usage = manifest.usage ?? CaptureUsage()
+            usageMeter = UsageMeter()
+            usageStart = now - (usage.samples.last?.time ?? 0)
+            usageNext = now + 10
+        }
+        guard now >= usageNext else { return }
+        usageNext = now + 10
+        let read = usageMeter.read()
+        let level = Double(UIDevice.current.batteryLevel)
+        let battery: Double? = level < 0 ? nil : (level * 100).rounded() / 100
+        let time = ((now - usageStart) * 10).rounded() / 10
+        let cpu = (read.cpu * 100).rounded() / 100
+        usage.add(CaptureUsage.Sample(time: time, megabytes: read.megabytes, cpu: cpu, thermal: ProcessInfo.processInfo.thermalState.rawValue,
+                                      battery: battery, shots: manifest.shots.count))
+    }
+    @ObservationIgnored private var usage = CaptureUsage()
+    @ObservationIgnored private var usageMeter = UsageMeter()
+    @ObservationIgnored private var usageSession: UUID?
+    @ObservationIgnored private var usageStart = 0.0
+    @ObservationIgnored private var usageNext = 0.0
+    private func usage(of id: UUID) -> CaptureUsage? { usageSession == id && !usage.samples.isEmpty ? usage : nil }
+
     private func tick() {
         let snapshot = currentMotion()
         // Solo se publica si cambia algo visible: cada asignación redibuja el HUD.
@@ -813,6 +845,7 @@ final class CaptureModel {
         if front { shot.depthSource = .truedepth }
         configure(&shot)
         manifest.shots.append(shot)
+        manifest.usage = usage(of: manifest.sessionID) ?? manifest.usage
         update?(&manifest)
         try folder.writeManifest(manifest)
         store(manifest)
@@ -985,6 +1018,7 @@ final class CaptureModel {
     func finishScan() {
         guard let folder, var manifest else { return }
         manifest.captureFinishedAt = Date()
+        manifest.usage = usage(of: manifest.sessionID) ?? manifest.usage
         try? folder.writeManifest(manifest)
         store(manifest)
         autoShutterEnabled = false
