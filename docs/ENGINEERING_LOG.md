@@ -1372,3 +1372,19 @@ On copies of the real scans: brake lever, depth and ARKit agree with 129 mm (0.1
 (2.4% more), and the sheet itself checks worse there (±0.55%); can, nothing to compare with. **Only a ruler settles it.** Reading the
 paper size from its edges in the photos was considered and left out: it only recognizes one specific mistake.
 
+## Curved outlines and imported meshes with their colors
+
+- **One rule for arcs, circles and free curves** (`ShapeCurve`): at a smooth point the tangent is that of the circle through it and its two
+  neighbors, and a stretch between a corner and a smooth point is an arc. Eight points of a circle give back the circle (within 0.02 mm at
+  r = 20) and corner–smooth–corner is the arc through the three. A plain Catmull-Rom would have flattened it by 0.17 mm. It is
+  written with `smooth` in `polygon`, `path` and the outline of `revolve`; the points can be parameters and `fit_model` moves them.
+- `ShapeCurve.fit` goes the other way: from a measured section to the fewest points, with the corners kept sharp. `section_part` prints it.
+- `import_model` keeps the textures, the plain colors of the materials (`Kd`) or the vertex colors of an OBJ. They are saved in the
+  reconstruction's coordinate system with a copy of the poses, like the colors of a kept part, so they follow the part to another
+  scale or another reconstruction. A lone gray is what programs write when nobody chose a color: then the photos' colors are used.
+- `view_part` can show the printed part in color; before, only the scan.
+
+## Tests with repeatable noise
+
+Two tests failed about once in fifteen runs because their noise was different every time. Now `TestNoise` gives always the same one, and
+`SCANIT_TEST_SEED=n` tries another: with 24 seeds (ScanCore) and 16 (ReconKit) no geometry test fails.

@@ -27,7 +27,7 @@ extension AssistantToolbox {
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["view"],
                                    "properties": ["mesh": ["type": "string", "enum": ["print", "draft"], "description": "print (default): what gets printed; draft: the exact model draft, to check it before applying it"], "view": ["type": "string", "enum": views]]]),
             ToolSpec(name: "view_part",
-                     description: "View the part from any angle. mesh: print (the part as it would be printed, STL system), draft (the exact model draft) or scan (the reconstruction). mode: shaded (shape), texture (real color; scan only), features (planes and cylinders with IDs), coverage (cameras that saw each area; scan only), deviation (red bumps, blue dents; print only), thickness (wall thickness: red below the minimum printable wall of 0.8 mm, orange up to 1.6, yellow up to 3.2; print only), fidelity (magenta where it sticks out of the real silhouette of the photos; print only). direction: a fixed view or custom with azimuth_deg (0 = front −Y, 90 = right +X, 180 = back, 270 = left) and elevation_deg (−90 below … 90 above). markers: none, holes (holes H*), thin (thin walls T*), defects (bumps/dents S*), fidelity (areas F*) or all; only with print.",
+                     description: "View the part from any angle. mesh: print (the part as it would be printed, STL system), draft (the exact model draft) or scan (the reconstruction). mode: shaded (shape), texture (real color; scan and print), features (planes and cylinders with IDs), coverage (cameras that saw each area; scan only), deviation (red bumps, blue dents; print only), thickness (wall thickness: red below the minimum printable wall of 0.8 mm, orange up to 1.6, yellow up to 3.2; print only), fidelity (magenta where it sticks out of the real silhouette of the photos; print only). direction: a fixed view or custom with azimuth_deg (0 = front −Y, 90 = right +X, 180 = back, 270 = left) and elevation_deg (−90 below … 90 above). markers: none, holes (holes H*), thin (thin walls T*), defects (bumps/dents S*), fidelity (areas F*) or all; only with print.",
                      inputSchema: ["type": "object", "additionalProperties": false,
                                    "required": ["mesh", "mode", "direction", "azimuth_deg", "elevation_deg", "markers"],
                                    "properties": ["mesh": ["type": "string", "enum": ["print", "scan", "draft"]],
@@ -212,7 +212,9 @@ extension AssistantToolbox {
         let print = args["mesh"]?.string != "scan"
         var mode = args["mode"]?.string.flatMap(ViewRenderer.Mode.init) ?? .shaded
         var note = ""
-        if print, mode == .texture || mode == .coverage {
+        // The printed part in color: the photos', or its own if it was imported with them.
+        let painted = print && mode == .texture && args["mesh"]?.string != "draft" ? ViewerLayers.printedViews(folder: folder) : nil
+        if print, (mode == .texture && painted?.textured == nil) || mode == .coverage {
             note = " (\(mode.rawValue) only exists in the reconstruction: the shape is shown)"
             mode = .shaded
         }
@@ -225,6 +227,12 @@ extension AssistantToolbox {
             let (_, mesh) = try AssistantEditLog.snapshot(folder: folder)
             scene = ViewRenderer.Scene(mesh: mesh)
             switch mode {
+            case .texture:
+                if let painted {
+                    var frame = painted.frame
+                    frame.translation.z -= painted.bedShift
+                    (scene.textured, scene.frame) = (painted.textured, frame)
+                }
             case .features:
                 let (features, labels) = FeatureExtractor.extractLabeled(mesh)
                 scene.features = features

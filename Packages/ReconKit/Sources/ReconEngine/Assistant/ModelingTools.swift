@@ -44,7 +44,7 @@ extension AssistantToolbox {
                                                                          "at": ["type": "number"], "side": ["type": "string", "enum": ["+", "-"]], "u": ["type": "number"], "v": ["type": "number"],
                                                                          "flat": ["type": "boolean"]]]]]]]]]),
             ToolSpec(name: "section_part",
-                     description: "Cuts the part by a plane and returns the outline with its points in mm (already simplified) and the circles it finds, with a scale drawing: the model's polygons and radii come from there. mesh: scan (scanned mesh), print (the one printed), draft or both (scanned in black and draft in magenta). plane and at as in face_photo.",
+                     description: "Cuts the part by a plane and returns the outline with its points in mm (already simplified), the circles it finds and, if it is curved, the few points of a smooth curve that follows it, ready to copy; with a scale drawing: the model's polygons and radii come from there. mesh: scan (scanned mesh), print (the one printed), draft or both (scanned in black and draft in magenta). plane and at as in face_photo.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["mesh", "plane", "at"],
                                    "properties": ["mesh": ["type": "string", "enum": ["scan", "print", "draft", "both"]], "plane": plane,
                                                   "at": ["type": "number"],
@@ -78,9 +78,9 @@ extension AssistantToolbox {
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["version", "reason"],
                                    "properties": ["version": ["type": "string"], "reason": ["type": "string"]]]),
             ToolSpec(name: "import_model",
-                     description: "APPLIES a mesh you made outside (OpenSCAD, Blender, CadQuery…): binary .stl or .obj in mm, in the same coordinate system as exports/part_scaled_mm.stl. It replaces the scanned mesh without touching it (undo_edit removes it) and is compared with the photos.",
+                     description: "APPLIES a mesh you made outside (OpenSCAD, Blender, CadQuery…): binary .stl or .obj in mm, in the same coordinate system as exports/part_scaled_mm.stl. An .obj can bring its own colors (textures or Kd in its .mtl, next to it, or vertex colors): colors file, the default, uses them; photos paints the mesh with the photos. It replaces the scanned mesh without touching it (undo_edit removes it) and is compared with the photos.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["path", "title", "reason"],
-                                   "properties": ["path": ["type": "string"], "title": ["type": "string"], "reason": ["type": "string"]]]),
+                                   "properties": ["path": ["type": "string"], "colors": ["type": "string", "enum": ["file", "photos"]], "title": ["type": "string"], "reason": ["type": "string"]]]),
             ToolSpec(name: "set_scale",
                      description: "APPLIES the scale (the real size of the whole part). mode sheet: with what A–B and C–D on the printed sheet really measure with a ruler (nominal 140 mm; if it was printed reduced, everything comes out large); how: what they were measured with. mode reference: with a real measurement of the part (real_mm) and what it measures now (measured_mm). mode source: use another source that is already computed (markers, lidar, arkit, caliper). Only with measurements the user gives you: do not make them up. The exact model is rescaled with everything. Undone with undo_edit.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["mode", "reason"],
@@ -173,7 +173,13 @@ extension AssistantToolbox {
                     let lo = l.points.reduce(l.points[0], simd_min), hi = l.points.reduce(l.points[0], simd_max)
                     text += String(format: "  %d) %.2f × %.2f mm, area %.1f mm²%@", i + 1, hi.x - lo.x, hi.y - lo.y, l.area, l.closed ? "" : ", OPEN")
                     if let c = l.circle { text += String(format: " · CIRCLE center (%.2f, %.2f) r %.3f (deviates %.2f mm)", c.center.x, c.center.y, c.radius, c.error) }
-                    else { text += " · points " + l.points.prefix(60).map { String(format: "[%.2f,%.2f]", $0.x, $0.y) }.joined() + (l.points.count > 60 ? "… (\(l.points.count))" : "") }
+                    else {
+                        text += " · points " + l.points.prefix(60).map { String(format: "[%.2f,%.2f]", $0.x, $0.y) }.joined() + (l.points.count > 60 ? "… (\(l.points.count))" : "")
+                        if let c = l.curve {
+                            let smooth = switch c.smooth { case .all: "true"; case .points(let p): "[" + p.map(String.init).joined(separator: ",") + "]" }
+                            text += String(format: "\n     CURVE, deviates %.2f mm: \"polygon\": [", c.error) + c.points.map { String(format: "[%.2f,%.2f]", $0.x, $0.y) }.joined(separator: ",") + "], \"smooth\": \(smooth)"
+                        }
+                    }
                     text += "\n"
                 }
             }
@@ -425,8 +431,9 @@ extension AssistantToolbox {
             if !assumed.isEmpty { notes.append("Assumed, not seen in the photos (tell the user so they can check it): " + assumed.joined(separator: ", ")) }
         case "import_model":
             let path = (args["path"]?.string ?? "") as NSString
-            let r = try ModelWorkshop.importMesh(URL(fileURLWithPath: path.expandingTildeInPath), folder: folder)
+            let r = try ModelWorkshop.importMesh(URL(fileURLWithPath: path.expandingTildeInPath), folder: folder, ownColors: args["colors"]?.string != "photos")
             prep.exactModel = r.exact.id
+            notes.append(r.colors + " See it with view_part mode texture.")
             if let c = r.comparison { notes.append("Against the photos: " + Self.statsText(c.stats) + scanReference(folder) + "\n" + Self.zonesText(c.zones)) }
         default:
             let wanted = args["version"]?.string ?? ""

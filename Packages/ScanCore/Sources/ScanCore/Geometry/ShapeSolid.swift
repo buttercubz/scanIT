@@ -181,12 +181,6 @@ public struct ShapeSolid: DistanceField {
         let a = try vector(v, 3, values, what)
         return SIMD3(a[0], a[1], a[2])
     }
-    static func points(_ v: [[ShapeNumber]], _ values: [String: Double], _ what: String) throws -> [SIMD2<Double>] {
-        try v.enumerated().map { i, p in
-            let a = try vector(p, 2, values, "\(what)[\(i)]")
-            return SIMD2(a[0], a[1])
-        }
-    }
 
     static func placement(_ f: ShapeModel.Frame?, _ values: [String: Double]) throws -> (simd_double3x3, SIMD3<Double>) {
         guard let f else { return (matrix_identity_double3x3, .zero) }
@@ -195,6 +189,8 @@ public struct ShapeSolid: DistanceField {
         let q = simd_quatd(angle: yaw * d, axis: [0, 0, 1]) * simd_quatd(angle: pitch * d, axis: [0, 1, 0]) * simd_quatd(angle: roll * d, axis: [1, 0, 0])
         return (simd_double3x3(q), try f.origin.map { try vector3($0, values, "frame.origin") } ?? .zero)
     }
+
+    static let noRound = "round rounds every corner and does not combine with smooth or [u, v, r]: give each corner its own radius"
 
     static func compile(_ nodes: [ShapeModel.Node], _ values: [String: Double], path: String) throws -> [Piece] {
         try nodes.enumerated().map { i, node in
@@ -284,9 +280,10 @@ public struct ShapeSolid: DistanceField {
             let c = try node.center.map { try vector3($0, values, "center") } ?? .zero
             let axis = node.axis ?? "z"
             guard let k = ["x", "y", "z"].firstIndex(of: axis) else { throw ShapeError("axis: x, y or z") }
-            let outline = try points(node.outline ?? [], values, "outline")
+            let (outline, curved) = try ShapeCurve.resolve(node.outline ?? [], smooth: node.smooth, closed: true, values, "outline")
             guard outline.count >= 3 else { throw ShapeError("outline needs at least 3 [radius, height] points") }
-            guard outline.allSatisfy({ $0.x >= -1e-9 }) else { throw ShapeError("outline: the radius cannot be negative") }
+            guard outline.allSatisfy({ $0.x >= (curved ? -0.05 : -1e-9) }) else { throw ShapeError("outline: the radius cannot be negative") }
+            guard !curved || round == 0 else { throw ShapeError(Self.noRound) }
             let flat = Polygon(outline, round: round, skipAxis: true)
             field = { p in
                 let q = p - c
@@ -536,7 +533,8 @@ struct ShapeProfile: Sendable {
         guard kinds == 1 else { throw ShapeError("profile: exactly one of polygon, rect, circle, slot, path/paths or text") }
         if p.polygon != nil || p.rect != nil {
             let corner = try number(p.round, 0)
-            let points = try Self.boundary(p, values)
+            let (points, curved) = try Self.outline(p, values)
+            guard !curved || corner == 0 else { throw ShapeError(ShapeSolid.noRound) }
             let shape = Polygon(points, round: corner)
             distance = { shape.distance($0) }
             (center, radius) = Self.circle(points)
@@ -559,10 +557,12 @@ struct ShapeProfile: Sendable {
             distance = { shape.distance($0) }
             (center, radius) = (shape.center, shape.radius)
         } else {
-            var lines = try (p.paths ?? []).enumerated().map { i, l in try ShapeSolid.points(l, values, "paths[\(i)]") }
-            if let path = p.path { lines.append(try ShapeSolid.points(path, values, "path")) }
+            if case .points = p.smooth, (p.paths?.count ?? 0) + (p.path == nil ? 0 : 1) > 1 { throw ShapeError("with several lines, smooth has to be true (all their points)") }
+            let closed = p.closed == true
+            var lines = try (p.paths ?? []).enumerated().map { i, l in try ShapeCurve.resolve(l, smooth: p.smooth, closed: closed, values, "paths[\(i)]").points }
+            if let path = p.path { lines.append(try ShapeCurve.resolve(path, smooth: p.smooth, closed: closed, values, "path").points) }
             guard lines.allSatisfy({ $0.count >= 2 }) else { throw ShapeError("each line needs at least 2 points") }
-            if p.closed == true { lines = lines.map { $0 + [$0[0]] } }
+            if closed { lines = lines.map { $0 + [$0[0]] } }
             let half = try number(p.width, 0) / 2
             guard half > 0 else { throw ShapeError("path needs width (line width, mm)") }
             let shape = Lines(lines)
@@ -573,30 +573,33 @@ struct ShapeProfile: Sendable {
     }
 
     /// Border points (for `hull` and polygons).
-    static func boundary(_ p: ShapeModel.Profile, _ values: [String: Double]) throws -> [SIMD2<Double>] {
+    static func boundary(_ p: ShapeModel.Profile, _ values: [String: Double]) throws -> [SIMD2<Double>] { try outline(p, values).points }
+
+    /// The border and whether it has curves.
+    private static func outline(_ p: ShapeModel.Profile, _ values: [String: Double]) throws -> (points: [SIMD2<Double>], curved: Bool) {
         if let polygon = p.polygon {
             guard polygon.count >= 3 else { throw ShapeError("polygon needs at least 3 points") }
-            let points = try ShapeSolid.points(polygon, values, "polygon")
-            guard abs(Polygon.area(points)) > 1e-6 else { throw ShapeError("polygon encloses no area") }
-            return points
+            let border = try ShapeCurve.resolve(polygon, smooth: p.smooth, closed: true, values, "polygon")
+            guard abs(Polygon.area(border.points)) > 1e-6 else { throw ShapeError("polygon encloses no area") }
+            return border
         }
         if let rect = p.rect {
             let v = try ShapeSolid.vector(rect, 4, values, "rect [cu, cv, width, height]")
             guard v[2] > 0, v[3] > 0 else { throw ShapeError("rect: width and height have to be positive") }
             let a = (try p.angle?.resolve(values) ?? 0) * .pi / 180
-            return [SIMD2(-1.0, -1.0), SIMD2(1, -1), SIMD2(1, 1), SIMD2(-1, 1)].map { s in
+            return ([SIMD2(-1.0, -1.0), SIMD2(1, -1), SIMD2(1, 1), SIMD2(-1, 1)].map { s in
                 let q = s * SIMD2(v[2], v[3]) / 2
                 return SIMD2(v[0] + q.x * cos(a) - q.y * sin(a), v[1] + q.x * sin(a) + q.y * cos(a))
-            }
+            }, false)
         }
         if let circle = p.circle {
             let v = try ShapeSolid.vector(circle, 3, values, "circle [cu, cv, r]")
             guard v[2] > 0 else { throw ShapeError("circle: the radius has to be positive") }
             let n = 64
-            return (0..<n).map { i in
+            return ((0..<n).map { i in
                 let t = 2 * Double.pi * Double(i) / Double(n)
                 return SIMD2(v[0] + v[2] * cos(t), v[1] + v[2] * sin(t))
-            }
+            }, true)
         }
         throw ShapeError("in hull the outline has to be polygon, rect or circle")
     }

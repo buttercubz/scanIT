@@ -55,7 +55,7 @@ extension AssistantEditLog {
             if prepared.report.exactModel == nil || !old.meshEdits.isEmpty {
                 keepBefore(folder) // the timeline may not have the shape of an outside mesh yet
                 var shape = try current(folder, prepared: prepared)
-                shape.colors = copy.map { "replaced/" + $0.lastPathComponent }
+                if let copy { shape.colors = "replaced/" + copy.lastPathComponent }
                 prep = printing(try saveVersion(shape, mesh: prepared.part.mesh, folder: folder), from: old)
             }
             let snapshot = try snapshot(folder: folder).0
@@ -101,8 +101,10 @@ extension AssistantEditLog {
         var frame = prepared.part.frame
         frame.translation.z -= prepared.bedShift
         let n = ExactModel.numbers(frame)
-        return ExactModel(id: "", date: Date(), model: nil, importedFrom: nil, rotation: n.rotation, scale: frame.scale, translation: n.translation,
-                          anchors: ModelWorkshop.anchors(poses), sigmas: [:], medianError: nil, scanError: nil, fittedAt: nil)
+        var shape = ExactModel(id: "", date: Date(), model: nil, importedFrom: nil, rotation: n.rotation, scale: frame.scale, translation: n.translation,
+                               anchors: ModelWorkshop.anchors(poses), sigmas: [:], medianError: nil, scanError: nil, fittedAt: nil)
+        shape.colors = prepared.report.exactModel.flatMap { ExactModel.load(folder, id: $0)?.colors }
+        return shape
     }
 
     private static func saveVersion(_ shape: ExactModel, mesh: TriangleMesh, folder: SessionFolder) throws -> String {
@@ -128,7 +130,7 @@ extension AssistantEditLog {
         return copy
     }
 
-    /// The textured mesh a kept version came from, in the current reconstruction's coordinate system.
+    /// The textured mesh a kept or imported version came from, in the current reconstruction's coordinate system.
     static func colors(of id: String?, folder: SessionFolder) -> OBJModel? {
         guard let id, let name = ExactModel.load(folder, id: id)?.colors, !name.contains("..") else { return nil }
         let copy = folder.exportsDirectory.appending(path: name, directoryHint: .isDirectory)

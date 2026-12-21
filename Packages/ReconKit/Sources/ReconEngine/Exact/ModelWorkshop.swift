@@ -364,12 +364,18 @@ public enum ModelWorkshop {
         return exact
     }
 
-    /// A mesh made elsewhere (STL or OBJ in mm, placed in the part's STL system).
-    public static func importMesh(_ url: URL, folder: SessionFolder) throws -> (exact: ExactModel, mesh: TriangleMesh, comparison: Comparison?) {
+    /// A mesh made elsewhere (STL or OBJ in mm, placed in the part's STL system). With `ownColors`, those the OBJ brings;
+    /// otherwise, or without them, it is painted with those of the photos. `colors` says which.
+    public static func importMesh(_ url: URL, folder: SessionFolder, ownColors: Bool = true) throws
+        -> (exact: ExactModel, mesh: TriangleMesh, comparison: Comparison?, colors: String) {
         let mesh: TriangleMesh
+        var painted: OBJModel?
         switch url.pathExtension.lowercased() {
         case "stl": mesh = try weldedSTL(url)
-        case "obj": mesh = try OBJReader.read(url: url).mesh
+        case "obj":
+            let obj = try OBJReader.read(url: url, includeTexturing: ownColors)
+            mesh = obj.mesh
+            if ownColors { painted = obj }
         default: throw ShapeError("only .stl (binary) and .obj can be imported")
         }
         guard mesh.triangleCount >= 4, mesh.triangleCount <= 5_000_000 else { throw ShapeError("that mesh has \(mesh.triangleCount) triangles") }
@@ -386,11 +392,13 @@ public enum ModelWorkshop {
         guard let data = try? Data(contentsOf: folder.posesURL), let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) else { throw ReconError.missingPoses }
         let comparison = MeshDistanceField(repaired.mesh).flatMap { try? compare($0, folder: folder, frame: frame).0 }
         let n = ExactModel.numbers(frame)
-        let exact = ExactModel(id: ExactModel.nextID(folder), date: Date(), model: nil, importedFrom: url.lastPathComponent, rotation: n.rotation,
+        var exact = ExactModel(id: ExactModel.nextID(folder), date: Date(), model: nil, importedFrom: url.lastPathComponent, rotation: n.rotation,
                                scale: frame.scale, translation: n.translation, anchors: anchors(poses), sigmas: [:],
                                medianError: comparison?.stats.median, scanError: nil, fittedAt: nil)
+        let colors = try painted.map { try ImportedColors.save($0, id: exact.id, folder: folder, frame: frame) }
+        exact.colors = colors?.folder
         try exact.save(folder, mesh: repaired.mesh)
-        return (exact, repaired.mesh, comparison)
+        return (exact, repaired.mesh, comparison, colors.map(\.note) ?? "It is seen with the colors of the photos.")
     }
 
     static func weldedSTL(_ url: URL) throws -> TriangleMesh {

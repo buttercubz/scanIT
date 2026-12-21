@@ -314,6 +314,8 @@ public enum PhotoTools {
         public var area: Double
         /// If it is a circle: center, radius and how far it deviates (mm).
         public var circle: (center: SIMD2<Double>, radius: Double, error: Double)?
+        /// If it has curves: the few points that describe it with `smooth`.
+        public var curve: ShapeCurve.Fit?
     }
 
     /// Section of a mesh by the plane `at` of the `frame` system, in that plane.
@@ -357,7 +359,10 @@ public enum PhotoTools {
             guard points.count >= 3 else { continue }
             let area = abs(Polygon2.area(points))
             guard area > 0.2 else { continue }
-            loops.append(Loop(points: Polygon2.simplify(points, tolerance), closed: closed, area: area, circle: Polygon2.circle(points)))
+            var loop = Loop(points: Polygon2.simplify(points, tolerance), closed: closed, area: area, circle: Polygon2.circle(points))
+            // Only worth it if it says the same with far fewer points than the straight segments.
+            if closed, loop.circle == nil, loop.points.count >= 10, let fit = ShapeCurve.fit(points, tolerance: tolerance), fit.points.count * 5 <= loop.points.count * 3 { loop.curve = fit }
+            loops.append(loop)
         }
         return loops.sorted { $0.area > $1.area }
     }

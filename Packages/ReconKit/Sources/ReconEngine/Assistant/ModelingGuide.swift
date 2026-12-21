@@ -30,11 +30,12 @@ extension AssistantToolbox {
     - sphere: center, r.
     - cylinder: from, to, r, r2 (cone if r2 ≠ r), round.
     - prism: plane (xy, xz, yz), range [n0, n1] along the normal, profile, round (end edges), taper {"scale": [su, sv], "shift": [du, dv], "center": [u, v]} (far end relative to the near one). The most useful shape.
-    - revolve: axis (x, y, z), center, closed outline [[radius, height], …]. Bottles, bushings, knobs.
+    - revolve: axis (x, y, z), center, closed outline [[radius, height], …], with smooth if it has curves. Bottles, bushings, knobs.
     - hull: loops [{"plane": "yz", "at": 20, "profile": …}, …]: joins convex sections (rect, circle, polygon) with a straight skin: octagon-to-circle cones, transitions.
     - engrave / emboss: sinks or raises a drawing on the existing surface: plane, profile, depth (mm) and range [n0, n1] to choose the side (e.g. plane "xz", range [0, 50] = only the +y face). For lines, logos, text and grilles (with repeat, in the plane of the drawing).
     - group: its own parts, to subtract or repeat a set.
     profile (one): polygon [[u, v], …] with round (corner radius) · rect [cu, cv, width, height] with round and angle · circle [cu, cv, r] · slot [u0, v0, u1, v1, width] · path [[u, v], …] or paths [[…], …] with width (and closed) · text with at [u, v], height (capitals), angle, font and flip (true if read from the negative side of the normal: otherwise it comes out mirrored).
+    CURVES (polygon, path and the outline of revolve): "smooth" says which points are passed smoothly instead of as a corner: true (all) or their positions from 0. Corner, smooth, corner = the arc through the three points; points taken from a circle = the circle; the rest, a free curve. E.g. a lever: {"polygon": [[0, 0], [60, 4], [84, 14], [60, 16], [0, 12]], "smooth": [1, 2, 3]}. Put few points (one every 20–40° of turn): section_part gives them already chosen (CURVE). Their numbers can be parameters, and fit_model moves them. A corner with its own radius between two straight sides: [u, v, r]. Neither combines with round of the profile.
     repeat: {"count": [5], "step": [[3, 0, 0]]} · grid {"count": [9, 9], "step": [[1.6, 0, 0], [0.8, 1.39, 0]], "max_radius": 7} (centered) · in a circle {"count": [6], "polar": "z", "center": [0, 0, 0]}.
     u and v are the plane's axes: xy → (x, y), normal z; xz → (x, z), normal y; yz → (y, z), normal x.
 

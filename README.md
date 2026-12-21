@@ -448,6 +448,10 @@ and text, joined, cut or repeated, with **named dimensions** and expressions:
   {"id": "hole", "op": "cut", "shape": "cylinder", "from": [0, 0, -1], "to": [0, 0, 20], "r": "bore/2"}]}
 ```
 
+Outlines can be curved: `"smooth"` says which points are passed smoothly. Corner, smooth, corner is the arc through the three points; several
+smooth points in a row make a free curve, and each corner can have its own radius (`[u, v, r]`). `section_part` measures the scan and returns
+the few points of the curve ready to copy, so the shape of a lever is a dozen points instead of hundreds.
+
 `fit_model` then moves all the dimensions at once, and each camera slightly, until the outline of the model falls on the real edge of the part
 in every photo. That edge is located to sub-pixel precision in the full-resolution photo, not in the mask. Every dimension comes back with
 its uncertainty, or with a warning that the photos do not determine it. Afterwards you can change any of them in ReconStudio by typing a
@@ -463,7 +467,7 @@ number.
 | **Look** | `get_part_photos` (background dimmed, or outlined) · `get_photos` · `view_part` (any angle; thickness, fidelity or feature map) · `render_view` · `render_region` |
 | **Measure** | `section_part` (cut, with its outline in mm) · `face_photo` (a face seen head-on, with a ruler) · `zoom_photo` · `locate_points` (3D points from two photos) · `measure_features` |
 | **Check** | `compare_with_photos` (mm against the real outline) · `compare_with_depth` (second opinion from the sensor) · `inspect_topology` · `inspect_print_mesh` · `find_defects` · `check_known_dimensions` |
-| **Rebuild** | `build_model` · `edit_model` · `fit_model` · `get_model` · `apply_model` · `use_model` · `import_model` (a mesh made in OpenSCAD, Blender…) |
+| **Rebuild** | `build_model` · `edit_model` · `fit_model` · `get_model` · `apply_model` · `use_model` · `import_model` (a mesh made in OpenSCAD, Blender…, with its textures or colors if it is an OBJ) |
 | **Touch up** | `clean_remnants` · `edit_mesh` (flatten, smooth, round, fill holes) · `perfect_shape` · `apply_print_fix` · `set_crop` |
 | **Size** | `set_scale` · `add_known_dimension` · `ask_measurement` (asks you) |
 | **Work with you** | `request_photos` (to your iPhone) · `request_processing` · `processing_status` · `list_edits` · `undo_edit` · `report_findings` · `export_part` |
@@ -564,8 +568,7 @@ Averaged over a whole scan, TrueDepth itself is off by 0.5–0.7 mm, which is wh
   with neither, only a ruler can tell.
 - **The base** is only seen if you flip the part, and paper tends to stick to it in the model.
 - **The iPhone gets hot** in long scans.
-- **Exact models** do not have free curves (splines) yet, so shapes like the lever are better imported or touched up.
-- `import_model` brings in the shape, not the color.
+- **Exact models** have curved outlines, but not surfaces curved in every direction: those are better imported or touched up.
 - The interface of the two apps has few automatic tests; it is checked by hand and in the simulator.
 - Connecting an AI has been tried with Claude Code. Codex and Gemini should work the same way, but have not been tried on real parts.
 - CaptureApp is for iPhone only.

@@ -148,7 +148,7 @@ public enum ViewerLayers {
     }
 
     public static func printedViews(folder: SessionFolder, texture: Bool = true) -> PrintedViews? {
-        guard let prepared = try? PrintPart.prepare(folder: folder), prepared.part.cropReport != nil, !Task.isCancelled else { return nil }
+        guard let prepared = try? PrintPart.prepare(folder: folder), prepared.part.cropReport != nil || prepared.report.exactModel != nil, !Task.isCancelled else { return nil }
         let frame = prepared.part.frame, shift = SIMD3<Double>(0, 0, prepared.bedShift)
         // In mm, where it was before resting it on the bed (the same place as the reconstruction).
         let printed = prepared.part.mesh.positions.map { SIMD3<Double>($0) + shift }

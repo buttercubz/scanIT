@@ -5,6 +5,8 @@ import simd
 public struct OBJMaterial: Sendable, Equatable {
     public var name: String
     public var diffuseTexture: URL?
+    /// Plain color (`Kd`), 0…1.
+    public var diffuseColor: SIMD3<Float>?
 }
 
 /// Read OBJ: geometry welded by vertex (for STL and rays) and, optionally, UVs and materials (for the viewer).
@@ -16,6 +18,8 @@ public struct OBJModel: Sendable {
     /// Material index per triangle.
     public var triangleMaterials: [UInt16]
     public var materials: [OBJMaterial]
+    /// Color of each vertex (`v x y z r g b`), 0…1; empty if the file has none.
+    public var vertexColors: [SIMD3<Float>] = []
 
     public init(mesh: TriangleMesh, uvs: [SIMD2<Float>], cornerUVIndices: [UInt32], triangleMaterials: [UInt16], materials: [OBJMaterial]) {
         (self.mesh, self.uvs, self.cornerUVIndices, self.triangleMaterials, self.materials) = (mesh, uvs, cornerUVIndices, triangleMaterials, materials)
@@ -58,6 +62,7 @@ public enum OBJReader {
     private static func parse(_ p: UnsafePointer<UInt8>, count n: Int, includeTexturing: Bool) throws -> OBJModel {
         let cbase = UnsafeRawPointer(p).assumingMemoryBound(to: CChar.self)
         var positions: [SIMD3<Float>] = []
+        var colors: [SIMD3<Float>] = []
         var uvs: [SIMD2<Float>] = []
         var indices: [UInt32] = []
         var cornerUV: [UInt32] = []
@@ -88,6 +93,18 @@ public enum OBJReader {
                 let y = strtof(cbase + i, &end); i = offset(end)
                 let z = strtof(cbase + i, &end); i = offset(end)
                 positions.append(SIMD3(x, y, z))
+                if includeTexturing {
+                    var rest: [Float] = []
+                    while rest.count < 4 {
+                        while i < n, isBlank(p[i]) { i += 1 }
+                        guard i < n, p[i] != newline, p[i] != cr, p[i] != hash else { break }
+                        let value = strtof(cbase + i, &end)
+                        guard offset(end) > i else { break }
+                        i = offset(end)
+                        rest.append(value)
+                    }
+                    if rest.count >= 3 { colors.append(SIMD3(rest[0], rest[1], rest[2])) }
+                }
             } else if c0 == chV, c1 == chT, includeTexturing, i + 2 < n, isBlank(p[i + 2]) {
                 let u = strtof(cbase + i + 2, &end); i = offset(end)
                 let v = strtof(cbase + i, &end); i = offset(end)
@@ -154,13 +171,15 @@ public enum OBJReader {
         if includeTexturing, let bad = cornerUV.first(where: { $0 != .max && Int($0) >= uvs.count }) {
             throw ScanCoreError.malformedMesh("UV index \(bad) out of range")
         }
-        return OBJModel(
+        var model = OBJModel(
             mesh: TriangleMesh(positions: positions, indices: indices),
             uvs: uvs,
             cornerUVIndices: cornerUV,
             triangleMaterials: triMaterial,
             materials: materials
         )
+        if colors.count == positions.count, let top = colors.map({ $0.max() }).max() { model.vertexColors = top > 1 ? colors.map { $0 / 255 } : colors }
+        return model
     }
 
     // MARK: - Materials (.mtl)
@@ -181,7 +200,7 @@ public enum OBJReader {
 
     private static func resolveMaterials(_ materials: [OBJMaterial], objURL: URL, mtlLibs: [String]) -> [OBJMaterial] {
         let dir = objURL.deletingLastPathComponent()
-        var textures: [String: URL] = [:]
+        var textures: [String: URL] = [:], plain: [String: SIMD3<Float>] = [:]
         for lib in mtlLibs {
             guard let text = try? String(contentsOf: dir.appending(path: lib), encoding: .utf8) else { continue }
             var current: String?
@@ -190,13 +209,20 @@ public enum OBJReader {
                 if line.hasPrefix("newmtl") {
                     current = String(line.dropFirst("newmtl".count)).trimmingCharacters(in: .whitespaces)
                 } else if line.hasPrefix("map_Kd"), let current {
-                    // The file name is the last token (there may be options such as -s before it).
-                    if let file = line.split(separator: " ").last {
-                        textures[current] = dir.appending(path: String(file))
+                    // The file name is the last token (there may be options such as -s before it), unless it has spaces.
+                    func place(_ file: String) -> URL { file.hasPrefix("/") ? URL(fileURLWithPath: file) : dir.appending(path: file) }
+                    let whole = String(line.dropFirst("map_Kd".count)).trimmingCharacters(in: .whitespaces)
+                    if FileManager.default.fileExists(atPath: place(whole).path) {
+                        textures[current] = place(whole)
+                    } else if let file = line.split(separator: " ").last {
+                        textures[current] = place(String(file))
                     }
+                } else if line.hasPrefix("Kd "), let current {
+                    let v = line.split(separator: " ").dropFirst().compactMap { Float($0) }
+                    if v.count >= 3 { plain[current] = SIMD3(v[0], v[1], v[2]) }
                 }
             }
         }
-        return materials.map { OBJMaterial(name: $0.name, diffuseTexture: textures[$0.name]) }
+        return materials.map { OBJMaterial(name: $0.name, diffuseTexture: textures[$0.name], diffuseColor: plain[$0.name]) }
     }
 }

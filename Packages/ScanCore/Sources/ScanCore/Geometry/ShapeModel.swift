@@ -118,7 +118,7 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         }
     }
 
-    /// 2D outline. Only one of: polygon, rect [cu, cv, width, height], circle [cu, cv, r], slot [u0, v0, u1, v1, width],
+    /// 2D outline. A polygon or path point can be [u, v, r], a corner with its own radius. Only one of: polygon, rect [cu, cv, width, height], circle [cu, cv, r], slot [u0, v0, u1, v1, width],
     /// path (line `width` wide; `paths` for several) or text.
     public struct Profile: Codable, Sendable, Equatable {
         public var polygon: [[ShapeNumber]]?
@@ -129,6 +129,8 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         public var paths: [[[ShapeNumber]]]?
         public var width: ShapeNumber?
         public var closed: Bool?
+        /// Points of the polygon or line that are passed with a smooth curve.
+        public var smooth: ShapeSmooth?
         /// Corner radius (polygon and rect).
         public var round: ShapeNumber?
         /// Rotation of rect and text (degrees).
@@ -143,7 +145,9 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         public init(polygon: [[ShapeNumber]]? = nil, rect: [ShapeNumber]? = nil, circle: [ShapeNumber]? = nil, slot: [ShapeNumber]? = nil,
                     path: [[ShapeNumber]]? = nil, paths: [[[ShapeNumber]]]? = nil, width: ShapeNumber? = nil, closed: Bool? = nil,
                     round: ShapeNumber? = nil, angle: ShapeNumber? = nil, text: String? = nil, at: [ShapeNumber]? = nil,
-                    height: ShapeNumber? = nil, font: String? = nil, flip: Bool? = nil) {
+                    height: ShapeNumber? = nil, font: String? = nil, flip: Bool? = nil,
+                    smooth: ShapeSmooth? = nil) {
+            self.smooth = smooth
             self.polygon = polygon; self.rect = rect; self.circle = circle; self.slot = slot; self.path = path; self.paths = paths
             self.width = width; self.closed = closed; self.round = round; self.angle = angle; self.text = text; self.at = at
             self.height = height; self.font = font; self.flip = flip
@@ -223,6 +227,8 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         public var taper: Taper?
         /// `revolve`: outline [[radius, height]…] around `axis` through `center`.
         public var outline: [[ShapeNumber]]?
+        /// Points of `outline` that are passed with a smooth curve.
+        public var smooth: ShapeSmooth?
         public var axis: String?
         public var loops: [Loop]?
         /// `engrave`: depth below the surface; `emboss`: height above it.

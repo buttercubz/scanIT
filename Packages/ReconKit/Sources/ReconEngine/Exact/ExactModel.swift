@@ -43,7 +43,7 @@ public struct ExactModel: Codable, Sendable, Equatable {
     static func meshURL(_ folder: SessionFolder, _ id: String, _ shelf: Shelf = .exact) -> URL { directory(folder, shelf).appending(path: "\(id).mesh") }
 
     static func remove(_ folder: SessionFolder, id: String, in shelf: Shelf) {
-        for u in [url(folder, id, shelf), meshURL(folder, id, shelf)] { try? FileManager.default.removeItem(at: u) }
+        for u in [url(folder, id, shelf), meshURL(folder, id, shelf), directory(folder, shelf).appending(path: "\(id).colors")] { try? FileManager.default.removeItem(at: u) }
     }
 
     public static func load(_ folder: SessionFolder, id: String, in shelf: Shelf = .exact) -> ExactModel? {
