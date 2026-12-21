@@ -47,6 +47,12 @@ public enum PhotoRequests {
         return Array(out.prefix(PhotoRequest.maximumViews))
     }
 
+    /// The face the part rested on.
+    public static func underside(_ report: DiagnosticsReport) -> Spot {
+        let lo = report.mesh.boundsMin.simd, hi = report.mesh.boundsMax.simd
+        return Spot(title: "The bottom", center: SIMD3((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z), normal: SIMD3(0, 0, -1))
+    }
+
     static func spot(_ z: CoverageReport.Region) -> Spot { Spot(title: "Zone \(z.direction)", center: z.centroid.simd, normal: z.normal.simd) }
 
     public static func views(for spots: [Spot]) -> [PhotoRequest.View] {

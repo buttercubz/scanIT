@@ -182,12 +182,12 @@ public enum LivePreview {
     /// iPhone measured. The quick mesh leaves the paper several millimeters above where it is; losing a bit of base does
     /// not matter in a passing view.
     static func table(manifest: SessionManifest, sheet: MarkerScaleEstimate?, poses: PoseFile?) -> (normal: SIMD3<Double>, offset: Double)? {
-        if let sheet, let (n, offsetMM, k) = CropVolume.sheetPlane(sheet) { return (n, (offsetMM + 5) / k) }
+        if let sheet, let (n, offsetMM, k) = CropVolume.sheetPlane(sheet) { return (n, (offsetMM + 5 + (manifest.raisedMillimeters ?? 0)) / k) }
         guard let guided = manifest.guided, let pass = guided.passes.first(where: { !$0.flipped }) ?? guided.passes.first, let height = pass.tableHeight,
               let poses, let result = try? ARKitScale.estimate(manifest: manifest, poses: poses),
               let a = ARKitAlignmentFile(passes: result.alignments, posesFingerprint: "", estimatedAt: Date()).alignment(pass: pass.id) else { return nil }
         let n = a.upInModel
-        return (n, simd_dot(n, a.toModel(SIMD3(pass.center.x, height, pass.center.z))) + 0.005 * a.scale)
+        return (n, simd_dot(n, a.toModel(SIMD3(pass.center.x, height, pass.center.z))) + (0.005 + (manifest.raisedMillimeters ?? 0) / 1000) * a.scale)
     }
 
     /// The point all the cameras aim at: that is where the part is, whether or not the iPhone located it correctly.

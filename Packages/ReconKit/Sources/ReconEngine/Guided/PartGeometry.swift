@@ -48,14 +48,15 @@ public enum PartGeometry {
                                    rawMesh: TriangleMesh? = nil) -> CropVolume? {
         let saved = CropVolume.load(folder)
         let paper = manifest?.markerScale == nil ? nil : SurfaceBias.measure(folder: folder, rawMesh: rawMesh)
+        let underside = manifest.map { Underside.evidence(folder: folder, manifest: $0, alignment: alignment).isSeen } ?? false
+        let raised = manifest?.raisedMillimeters ?? 0
         var made: CropVolume?
         if let guided = manifest?.guided, let alignment {
-            made = CropVolume.make(guided: guided, alignments: alignment, sheet: manifest?.markerScale, paper: paper)
+            made = CropVolume.make(guided: guided, alignments: alignment, sheet: manifest?.markerScale, paper: paper, underside: underside, raised: raised)
         } else if manifest?.guided == nil, let manifest, let sheet = manifest.markerScale,
                   let mesh = rawMesh ?? ReconOutputs.objURL(for: folder).flatMap({ try? OBJReader.read(url: $0).mesh }) {
             // Manual mode with the sheet: the sheet's plane acts as the table.
-            made = CropVolume.make(sheet: sheet, mesh: mesh, paper: paper,
-                                   multiPass: manifest.activeShots.contains { $0.ring == .flipped })
+            made = CropVolume.make(sheet: sheet, mesh: mesh, paper: paper, multiPass: underside, raised: raised)
         }
         guard var fresh = made else { return nil }
         // It is redone if something it depends on changed (alignment, sheet measured later…), not only by date; the user's

@@ -232,6 +232,24 @@ final class CaptureModel {
         didSet { UserDefaults.standard.set(sheetPaper.rawValue, forKey: "sheetPaper") }
     }
 
+    /// The part goes on risers: the Mac cuts at their height instead of on the paper.
+    var usesRisers = UserDefaults.standard.bool(forKey: "usesRisers") {
+        didSet { UserDefaults.standard.set(usesRisers, forKey: "usesRisers"); updateRisers() }
+    }
+    var riserHeight = UserDefaults.standard.object(forKey: "riserHeight") as? Double ?? Risers.suggestedHeight {
+        didSet { UserDefaults.standard.set(riserHeight, forKey: "riserHeight"); updateRisers() }
+    }
+    private var raisedMillimeters: Double? { usesRisers && requestCapture == nil ? riserHeight : nil }
+
+    /// Also for the scan that is open.
+    private func updateRisers() {
+        guard let folder, var manifest, manifest.raisedMillimeters != raisedMillimeters else { return }
+        manifest.raisedMillimeters = raisedMillimeters
+        try? folder.writeManifest(manifest)
+        store(manifest)
+        requestSync()
+    }
+
     private static func loadSheetProfile() -> CalibrationSheetInfo? {
         UserDefaults.standard.data(forKey: "sheetProfile").flatMap { try? JSONDecoder().decode(CalibrationSheetInfo.self, from: $0) }
     }
@@ -639,6 +657,7 @@ final class CaptureModel {
         if !guided, isLocked, let lockedParameters { manifest.camera = lockedParameters }
         // With the sheet measured, the Mac uses these measurements for the scale (±0.2%) without having to type them there.
         if let sheetProfile, sheetReady { manifest.calibrationSheet = sheetProfile }
+        manifest.raisedMillimeters = raisedMillimeters
         let root = Self.sessionsRoot.appending(path: manifest.sessionID.uuidString, directoryHint: .isDirectory)
         folder = try SessionFolder.create(at: root, manifest: manifest)
         store(manifest)

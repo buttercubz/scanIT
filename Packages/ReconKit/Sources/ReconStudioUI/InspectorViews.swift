@@ -487,6 +487,38 @@ struct SheetSection: View {
 
 // MARK: - Export
 
+/// The face the part rested on: whether it is known, and the risers that lifted it off the paper.
+struct UndersideRows: View {
+    @Environment(StudioModel.self) private var model
+    let item: StudioModel.SessionItem
+
+    var body: some View {
+        if let crop = model.cropVolume(for: item), crop.enabled, !crop.planes.isEmpty {
+            if crop.planes.contains(where: \.capsBase) {
+                let photographed = item.manifest.activeShots.filter { $0.ring == .flipped }.count
+                let waiting = model.photoRequests[item.id]?.status == .waiting
+                VStack(alignment: .leading, spacing: 6) {
+                    Label(photographed == 0 ? "The bottom is assumed flat: no photo shows it."
+                          : "The bottom is assumed flat: its \(photographed) photos didn't fit with the rest (smooth or dark part). The AI can look at them.",
+                          systemImage: "square.bottomhalf.filled")
+                        .font(.callout)
+                    if photographed == 0 {
+                        Button(waiting ? "Requested from the iPhone" : "Ask the iPhone for the bottom") { model.requestPhotos(item, zones: nil) }
+                            .controlSize(.small)
+                            .disabled(waiting || model.preparingPhotoRequest || model.isQueuedOrProcessing(item.id) || !item.hasModel)
+                    }
+                }
+            }
+            Toggle("It was on risers", isOn: Binding(get: { item.manifest.raisedMillimeters != nil },
+                                                    set: { model.setRaised($0 ? Risers.suggestedHeight : nil) }))
+                .help("The part was lifted off the sheet or the table on three posts of the same height: the cut is made at that height")
+            if let height = item.manifest.raisedMillimeters {
+                TextField("Riser height (mm)", value: Binding(get: { height }, set: { model.setRaised($0) }), format: .number.precision(.fractionLength(0...2)))
+            }
+        }
+    }
+}
+
 struct ExportPane: View {
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
@@ -509,6 +541,7 @@ struct ExportPane: View {
                          : "Reconstruct (or process) to compute the part's volume.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                UndersideRows(item: item)
                 if manifest.markerScale != nil {
                     Toggle("Rest it as it stood on the sheet", isOn: Binding(get: { manifest.alignToSheet ?? true },
                                                                            set: { model.setAlignToSheet($0) }))

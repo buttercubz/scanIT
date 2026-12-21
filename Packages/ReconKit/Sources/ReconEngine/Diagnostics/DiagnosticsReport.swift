@@ -360,7 +360,7 @@ public enum Diagnostics {
                     String(format: "Zone %@ poorly seen: %.1f cm² (%.0f%% of the surface), max. %d cameras.", z.direction,
                            z.areaSquareCentimeters, share * 100, z.maxViews),
                     [z.id],
-                    isBase ? "Do a pass with the part flipped (“Flipped” ring) to capture the underside."
+                    isBase ? "No photo shows the underside: it is left flat. If it isn't, do a pass with the part flipped (“Flipped” ring), or ask the iPhone for the bottom in Export."
                         : "Add shots looking at that zone (\(z.direction)) from the low or detail ring, with ≥ 70% overlap.")
             }
             if cov.fractionWellSeen < 0.6 {

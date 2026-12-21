@@ -307,7 +307,7 @@ struct GuidedScreen: View {
             if event.phase == .ended { Task { await model.captureFromHardwareButton() } }
         }
         .confirmationDialog("Discard this scan?", isPresented: $confirmCancel, titleVisibility: .visible) {
-            Button("Discard \(model.shotCount) photos", role: .destructive) { g.cancel() }
+            Button("Discard \(model.shotCount) photo\(model.shotCount == 1 ? "" : "s")", role: .destructive) { g.cancel() }
         } message: {
             Text("They're deleted from the iPhone and, if the Mac already has them, go to its Trash.")
         }
@@ -394,7 +394,7 @@ struct GuidedScreen: View {
                     : g.canRotateForSkipped
                     ? "\(model.shotCount) photos; you skipped \(g.skipped.count) points. Turn the part half a turn without moving it from its spot (if it's on the sheet, turn the sheet with it) and photograph them from here."
                     : "\(model.shotCount) photos, all sharp. "
-                        + (g.frontReason.map { "\($0): continue with TrueDepth without moving the part." } ?? "If the bottom matters, flip the part and do one more pass."),
+                        + (g.frontReason.map { "\($0): continue with TrueDepth without moving the part." } ?? g.undersideAdvice),
                 symbol: g.domeReview.isClean ? "checkmark.seal.fill" : "exclamationmark.triangle.fill",
                 lead: {
                     if !g.blurryTargets.isEmpty {
@@ -415,12 +415,8 @@ struct GuidedScreen: View {
                     }
                 }
             ) {
-                if !g.flipped {
-                    Button { g.flipPart() } label: { Label("Flip", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") }
-                        .buttonStyle(.glass)
-                }
-                Button { g.finish() } label: { Label("Finish", systemImage: "checkmark").frame(maxWidth: .infinity) }
-                    .buttonStyle(.glassProminent)
+                if !g.flipped { CardButton(title: "Flip", symbol: "arrow.trianglehead.2.clockwise.rotate.90", prominent: g.flipIsNext) { g.flipPart() } }
+                CardButton(title: "Finish", symbol: "checkmark", prominent: g.flipped) { g.finish() }
             }
         case .turnPhone:
             CompletionCard(title: "Turn the phone around",
@@ -442,7 +438,7 @@ struct GuidedScreen: View {
         case .review:
             CompletionCard(title: g.finalReview.isClean && g.frontError == nil ? "All set" : "Before you pick up the part",
                            detail: g.frontError.map { $0 + ". You can try again or finish like this: the \(model.shotCount) dome photos are saved." } ?? (g.finalReview.isClean
-                               ? "\(model.shotCount) photos in a single scan. You can pick up the part now, or flip it to photograph the bottom."
+                               ? "\(model.shotCount) photos in a single scan. You can pick up the part now." + (g.flipped ? "" : " " + g.undersideAdvice)
                                : g.finalReview.issues.map(\.text).joined(separator: "\n")),
                            symbol: g.frontError != nil ? "exclamationmark.triangle.fill" : g.finalReview.isClean ? "checkmark.seal.fill" : "checklist",
                            lead: {
@@ -450,12 +446,8 @@ struct GuidedScreen: View {
                                    FrontPassButton(recommended: g.frontReason != nil, resuming: g.frontStarted) { g.prepareFrontPass() }
                                }
                            }) {
-                if !g.flipped {
-                    Button { g.flipPart() } label: { Label("Flip", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") }
-                        .buttonStyle(.glass)
-                }
-                Button { g.finish() } label: { Label("Finish", systemImage: "checkmark").frame(maxWidth: .infinity) }
-                    .buttonStyle(.glassProminent)
+                if !g.flipped { CardButton(title: "Flip", symbol: "arrow.trianglehead.2.clockwise.rotate.90", prominent: g.flipIsNext) { g.flipPart() } }
+                CardButton(title: "Finish", symbol: "checkmark", prominent: g.flipped) { g.finish() }
             }
         case .finished:
             CompletionCard(title: "Scan finished", detail: finishedDetail, symbol: "shippingbox.fill") {
@@ -527,7 +519,8 @@ struct SheetStatusChip: View {
                 .buttonStyle(.plain)
                 .accessibilityHint("Open the assistant to measure the sheet; without this the whole scan comes out at a different size")
             } else if model.sheetReady {
-                chip("Calibration sheet detected · scale ±\(ScalePrecision.percent(model.sheetProfile?.relativeUncertainty ?? 0.012))", symbol: "checkmark.seal.fill", tint: .green)
+                chip("Calibration sheet detected · scale ±\(ScalePrecision.percent(model.sheetProfile?.relativeUncertainty ?? 0.012))"
+                     + (model.usesRisers ? String(format: " · on %.0f mm risers", model.riserHeight) : ""), symbol: "checkmark.seal.fill", tint: .green)
             } else {
                 Button(action: openWizard) {
                     chip("Unmeasured sheet detected · Measure now", symbol: "ruler", tint: .orange)
@@ -740,6 +733,19 @@ struct BandProgress: View {
                 .glassEffect(current ? .regular.tint(.yellow.opacity(0.25)) : .regular, in: .capsule)
             }
         }
+    }
+}
+
+/// A button of the card, as its main action (only one at a time) or as a second one.
+struct CardButton: View {
+    var title: LocalizedStringKey
+    var symbol: String
+    var prominent: Bool
+    var action: () -> Void
+
+    var body: some View {
+        let button = Button(action: action) { Label(title, systemImage: symbol).frame(maxWidth: .infinity) }
+        if prominent { button.buttonStyle(.glassProminent) } else { button.buttonStyle(.glass) }
     }
 }
 
@@ -979,6 +985,7 @@ struct ManualScreen: View {
     @Environment(CaptureModel.self) private var model
     @Binding var sheet: AppSheet?
     @State private var confirmCancel = false
+    @State private var missingUnderside = false
 
     var body: some View {
         ZStack {
@@ -1015,9 +1022,18 @@ struct ManualScreen: View {
             .padding(.vertical, 8)
         }
         .confirmationDialog("Discard this scan?", isPresented: $confirmCancel, titleVisibility: .visible) {
-            Button("Discard \(model.shotCount) photos", role: .destructive) { model.cancelScan() }
+            Button("Discard \(model.shotCount) photo\(model.shotCount == 1 ? "" : "s")", role: .destructive) { model.cancelScan() }
         } message: {
             Text("They're deleted from the iPhone and, if the Mac already has them, go to its Trash.")
+        }
+        .confirmationDialog("The bottom isn't in any photo", isPresented: $missingUnderside, titleVisibility: .visible) {
+            Button("Photograph the bottom") {
+                model.ring = .flipped
+                model.say("Flip the part, without the sheet, and photograph the bottom")
+            }
+            Button("Finish: it will be flat") { model.finishScan() }
+        } message: {
+            Text("With 3 or 4 photos the AI sees what it's like. With a dozen, on a part with texture, it also comes out in 3D.")
         }
         // Volume up or down (or Camera Control) shoots, as in the Camera app: without touching the screen, which with
         // TrueDepth you cannot even see. The photo is taken when the button is released and with the phone already still;
@@ -1114,7 +1130,7 @@ struct ManualScreen: View {
                             Button { confirmCancel = true } label: { Image(systemName: "xmark") }
                                 .buttonStyle(.glass).buttonBorderShape(.circle)
                                 .accessibilityLabel("Cancel scan")
-                            Button { model.finishScan() } label: { Image(systemName: "checkmark") }
+                            Button { if model.count(.flipped) == 0 { missingUnderside = true } else { model.finishScan() } } label: { Image(systemName: "checkmark") }
                                 .buttonStyle(.glassProminent).buttonBorderShape(.circle)
                                 .disabled(model.scanFinished)
                                 .accessibilityLabel("Finish")
@@ -1347,6 +1363,8 @@ struct SettingsView: View {
                 } footer: {
                     Text("Print the sheet, measure A–B and C–D once and put the part on it when scanning: scale within ±0.2%, on any iPhone.")
                 }
+
+                Section { RisersControl() }
 
                 Section("Mac") {
                     NavigationLink { MacLinkForm() } label: {

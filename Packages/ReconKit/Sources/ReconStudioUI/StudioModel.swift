@@ -1720,6 +1720,22 @@ public final class StudioModel {
         }
     }
 
+    /// Saves the three risers to print them.
+    public func saveRisersSTL() {
+        let panel = NSSavePanel()
+        panel.title = "Risers"
+        panel.nameFieldStringValue = String(format: "scanIT-risers-%.0fmm.stl", Risers.suggestedHeight)
+        panel.allowedContentTypes = [UTType(filenameExtension: "stl") ?? .data]
+        panel.message = "Three posts that lift the part off the sheet, so the paper doesn't stick to its base in the model. Print them in white."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try Risers.writeSTL(to: url)
+            say("Risers saved: when scanning, turn on “The part goes on risers” on the iPhone", actionTitle: "Show", action: .reveal(url))
+        } catch {
+            say("Could not save the STL: \(error.localizedDescription)")
+        }
+    }
+
     public func referenceCheck(for item: SessionItem) -> ReferencePart.Report? {
         referenceChecks[item.id] ?? ReferencePart.load(item.folder)
     }
@@ -1800,6 +1816,17 @@ public final class StudioModel {
         guard mutateSelected(invalidating: true, { $0.alignToSheet = align }),
               let item = selected else { return }
         rebuildSTL(item, because: align ? "the part resting as on the sheet" : "the model orientation")
+    }
+
+    /// Height of the risers the part was on; `nil` if it rested on the sheet.
+    public func setRaised(_ millimeters: Double?) {
+        if let millimeters, !Risers.allowedHeights.contains(millimeters) {
+            say("Risers between \(Int(Risers.allowedHeights.lowerBound)) and \(Int(Risers.allowedHeights.upperBound)) mm")
+            return
+        }
+        guard mutateSelected(invalidating: true, { $0.raisedMillimeters = millimeters }), let item = selected else { return }
+        cropRevision += 1
+        rebuildSTL(item, because: millimeters.map { String(format: "the part on %.1f mm risers", $0) } ?? "the part resting on the sheet")
     }
 
     // MARK: - Printing: format, material and settings

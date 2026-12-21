@@ -40,6 +40,7 @@ public struct ReconStudioScene: SwiftUI.Scene {
                     Button("Save calibration sheet in \(paper.displayName)…") { model.saveSheetPDF(paper: paper) }
                 }
                 Button("Save reference part to print…") { model.saveReferenceSTL() }
+                Button("Save risers to print…") { model.saveRisersSTL() }
             }
             CommandMenu("Session") {
                 Button("Process") { model.process() }

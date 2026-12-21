@@ -98,7 +98,7 @@ The same turn on both sides, recorded with ReconStudio's demo video. Only the sh
   <img src="docs/images/lever-turn.gif" width="840" alt="A brake lever turning, twice: the reconstruction, dented and with a strip of paper stuck to it, and the rebuilt lever with smooth curves and a round tip">
 </p>
 
-Full videos (20 s, also from above; the blower and the can, in color too): [blower](docs/videos/blower.mp4) ·
+Full videos to download (20 s, also from above; the blower and the can, in color too): [blower](docs/videos/blower.mp4) ·
 [aerosol can](docs/videos/can.mp4) · [brake lever](docs/videos/lever.mp4). The blower is at the top of this page.
 
 ### Side by side
@@ -248,7 +248,8 @@ MCP tool use it, so a coordinate read in one place is valid in the others.
    the point turns green.
 4. **No room to walk around?** Choose *Half turn* or *Front only*: you photograph what is in front of you, turn the part in place and carry on.
    The sheet turning with the part tells the app how much it moved.
-5. **Flip** (optional): a second, smaller dome with the part upside down, for the base.
+5. **Flip**: a second, smaller dome with the part upside down. Without it no photo shows the base and the Mac leaves it flat, so the app says
+   so before finishing.
 6. **Finish.** The app reviews the scan and tells you what is worth repeating before you put the object away.
 
 Photos are ARKit's high-resolution frames with their pose and intrinsics. The pose gives a scale on any iPhone and the volume of the
@@ -526,6 +527,7 @@ swift build -c release
 .build/release/scanit auto ~/Sessions/part                     # the whole process, up to the STL
 .build/release/scanit sheet sheet.pdf --paper a4               # calibration sheet
 .build/release/scanit markers ~/Sessions/part --sheet-h 139.6 --sheet-v 140.2
+.build/release/scanit risers --height 12 --out risers.stl       # three posts to lift the part off the sheet
 .build/release/scanit diagnose ~/Sessions/part
 .build/release/scanit mcp ~/Sessions                           # MCP server without the app
 ```
@@ -584,7 +586,9 @@ Averaged over a whole scan, TrueDepth itself is off by 0.5–0.7 mm, which is wh
 - **A badly printed sheet is the easiest way to get a wrong size.** The three examples above were scanned on an A4 sheet printed on Letter
   paper, where 140 mm came out as about 129. The apps notice when there is a depth sensor or a guided capture to compare with; in manual mode
   with neither, only a ruler can tell.
-- **The base** is only seen if you flip the part, and paper tends to stick to it in the model.
+- **The base** is only seen if you flip the part, and on smooth or dark parts those photos rarely fit with the rest: then it is assumed flat and
+  the AI looks at them. Paper tends to stick to it in the model: lifting the part on three risers (`scanit risers`, or *File › Save risers to
+  print…*) avoids it. So far this has only been tried on synthetic scenes.
 - **The iPhone gets hot** in long scans.
 - **Exact models** have curved outlines, but not surfaces curved in every direction: those are better imported or touched up.
 - The interface of the two apps has few automatic tests; it is checked by hand and in the simulator.

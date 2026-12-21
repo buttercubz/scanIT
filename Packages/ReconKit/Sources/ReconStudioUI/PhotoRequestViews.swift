@@ -7,15 +7,16 @@ import SwiftUI
 // they are added to the scan.
 
 extension StudioModel {
-    /// Asks the iPhone for what the diagnosis finds missing.
-    func requestPhotos(_ item: SessionItem, zones: [PhotoRequests.Spot]) {
-        guard !zones.isEmpty, !preparingPhotoRequest else { return }
+    /// Asks the iPhone for what the diagnosis finds missing, or for the face the part rested on (`nil`).
+    func requestPhotos(_ item: SessionItem, zones: [PhotoRequests.Spot]?) {
+        guard zones?.isEmpty != true, !preparingPhotoRequest else { return }
         preparingPhotoRequest = true
         let folder = item.folder
         Task {
             do {
                 let request = try await Task.detached(priority: .userInitiated) {
                     let context = try Diagnostics.run(folder: folder, renderImages: false)
+                    let zones = zones ?? [PhotoRequests.underside(context.report)]
                     let views = PhotoRequests.views(for: zones)
                     let marks = Dictionary(uniqueKeysWithValues: zip(views, zones).map { ($0.id, $1.center) })
                     return try PhotoRequests.create(context: context, views: views, marks: marks, author: "", reason: "Not clearly visible in the existing photos")

@@ -1388,3 +1388,19 @@ paper size from its edges in the photos was considered and left out: it only rec
 
 Two tests failed about once in fifteen runs because their noise was different every time. Now `TestNoise` gives always the same one, and
 `SCANIT_TEST_SEED=n` tries another: with 24 seeds (ScanCore) and 16 (ReconKit) no geometry test fails.
+
+## The base of the part: risers, and photos that do not fit
+
+- **A tag is not evidence** (`Underside`). In manual mode, photos tagged "Flipped" were enough to consider the base photographed: it was cut 1 mm
+  below the sheet and left open, even if none of them had been located, and the paper stayed on the part. Now at least three have to be in
+  `poses.json`, seen from below. Otherwise the base is assumed flat, and Export, the report and the AI say so.
+- Without masks, the photos in which the part had moved do not go into the retry: they contradict the table and the sheet.
+- **Risers** (`Risers`, `raisedMillimeters`): three posts of the same height; the cut is made there instead of on the paper. In a synthetic scene
+  where the part stands 25.8 mm above its support, it comes out at 25.6–25.8 mm on 12 mm risers and at 26.8–26.9 mm on the sheet
+  (three runs each): that millimeter was paper and the swelling next to it.
+- **Forgetting the switch** would slice 12 mm off the next part. `RiserCheck` looks at the first mesh: on risers the surface goes in under the
+  part (64% of the outline in the synthetic scene; 0% when resting on the sheet, and in the real blower and can). Below 30% the risers are
+  ignored, with a warning. An arched part cannot be told apart, so there the user is believed. It is only done the first time: after that,
+  what is set in Export stands, and sending the scan again from the iPhone does not change it.
+
+Not tried yet with a real part on risers.

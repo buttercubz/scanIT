@@ -156,6 +156,9 @@ struct SheetWizardView: View {
                     .padding(14)
                     .glassEffect(in: RoundedRectangle(cornerRadius: 20))
                     Tip(symbol: "rectangle.dashed", text: "Put the part **inside the dotted box**, without covering the codes in the corners.")
+                    RisersControl()
+                        .padding(14)
+                        .glassEffect(in: RoundedRectangle(cornerRadius: 20))
                     Tip(symbol: "viewfinder", text: "When you aim, the app recognizes the sheet and confirms it before starting.")
                     Tip(symbol: "arrow.trianglehead.2.clockwise.rotate.90", text: "If you flip the part to get the base, remove the sheet: it would no longer be fixed relative to the part.")
                 } else {
@@ -244,6 +247,26 @@ struct SheetWizardView: View {
 }
 
 /// The drawn sheet, with A–B and C–D marked when it is time to measure.
+/// Whether the part goes on risers, and how high they are.
+struct RisersControl: View {
+    @Environment(CaptureModel.self) private var model
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(alignment: .leading, spacing: 16) {
+            Toggle(isOn: $model.usesRisers) { Label("The part goes on risers", systemImage: "square.3.layers.3d.down.left") }
+            if model.usesRisers {
+                // Steps of 0.2: a standard brick is 9.6 mm.
+                Stepper(value: $model.riserHeight, in: Risers.allowedHeights, step: 0.2) {
+                    LabeledContent("Height", value: String(format: "%.1f mm", model.riserHeight))
+                }
+            }
+            Text("Three equal posts under it (printed, or three equal bricks) keep the paper from sticking to the base in the model. On the Mac: File › Save risers to print…")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct SheetIllustration: View {
     let paper: CalibrationSheet.Paper
     var highlight: Bool

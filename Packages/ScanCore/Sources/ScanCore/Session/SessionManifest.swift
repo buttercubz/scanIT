@@ -450,6 +450,9 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     /// Orient the part as it stood on the calibration sheet (`nil` = yes, if there is a sheet scale). It is saved here so
     /// that the exported STL and the diagnosis always use the same coordinate system.
     public var alignToSheet: Bool?
+    /// The part was lifted off the sheet (or the table) on `Risers` of this height, in millimeters: its base is there and
+    /// not on the paper.
+    public var raisedMillimeters: Double?
     public var notes: String?
     /// Guided capture with ARKit: passes, center and volume of the part.
     public var guided: GuidedCaptureInfo?
@@ -499,7 +502,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, sessionID, name, createdAt, captureMode, depthSource, depthStrategy, camera, shots, calibration, depthScale, markerScale, calibrationSheet, knownDimensions, preferredScaleSource, alignToSheet, notes, source
-        case guided, captureFinishedAt, arkitScale, printPrep, stereoScale, usage, complements, photoRequest
+        case guided, captureFinishedAt, arkitScale, printPrep, stereoScale, usage, complements, photoRequest, raisedMillimeters
     }
 
     public init(from decoder: any Decoder) throws {
@@ -535,6 +538,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         usage = (try? c.decodeIfPresent(CaptureUsage.self, forKey: .usage)) ?? nil
         complements = (try? c.decodeIfPresent(UUID.self, forKey: .complements)) ?? nil
         photoRequest = (try? c.decodeIfPresent(UUID.self, forKey: .photoRequest)) ?? nil
+        raisedMillimeters = ((try? c.decodeIfPresent(Double.self, forKey: .raisedMillimeters)) ?? nil).flatMap { Risers.allowedHeights.contains($0) ? $0 : nil }
     }
 
     public var activeShots: [ShotRecord] { shots.filter { !$0.excluded } }
@@ -627,6 +631,9 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         if !knownDimensions.isEmpty { out.knownDimensions = knownDimensions }
         out.preferredScaleSource = preferredScaleSource ?? remote.preferredScaleSource
         out.alignToSheet = alignToSheet ?? remote.alignToSheet
+        // Risers: while scanning, what the iPhone says; once finished, what the Mac checked or the user corrected there (also
+        // "there were none").
+        if captureFinishedAt != nil { out.raisedMillimeters = raisedMillimeters }
         out.notes = notes ?? remote.notes
         let mine = Dictionary(shots.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
         for i in out.shots.indices {

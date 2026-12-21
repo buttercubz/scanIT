@@ -194,7 +194,7 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         let k = manifest.markerScale.map { 1000 * $0.factor }
             ?? primary.flatMap { alignment?.alignment(pass: $0.id) }.map { 1000 / $0.scale }
         let (extent, basePlane) = partBounds(votes: votes, mesh: mesh, crop: estimated, millimetersPerUnit: k,
-                                             singlePass: manifest.guided?.passes.contains(where: \.flipped) != true, options: options)
+                                             singlePass: !Underside.evidence(folder: folder, manifest: manifest, alignment: alignment).isSeen, options: options)
         let crop = estimated.extended(extent: extent, basePlane: basePlane)
         // Only removed next to a base cut by a plane with scale (that is where the remnants are; see
         // `MeshCrop.removeSkirt`).

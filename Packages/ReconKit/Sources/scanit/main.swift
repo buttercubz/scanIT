@@ -22,6 +22,7 @@ USAGE
   scanit calibrate <session> --a x,y,z --b x,y,z --mm 50.0
   scanit stl <session> [--factor F] [--no-align] [--keep-yup] [--no-bed] [--out file.stl]
   scanit bench <session> --presets full,raw,custom [--masks on,off] [options]
+  scanit risers [--height 12] [--out risers.stl]   three posts to print that lift the part off the sheet
   scanit reference [--out part.stl] | <session>   reference part: STL to print, or compare its scan with the design
   scanit bias <session>                       swollen surface measured on the sheet (read-only)
   scanit masks <session> [--no-mesh] [--vision] [--out <folder>]
@@ -89,7 +90,7 @@ struct Args {
                                       "max-side", "sensitivity", "ordering", "a", "b", "mm", "factor", "presets", "masks", "views",
                                       "paper", "sheet-h", "sheet-v", "print-scale",
                                       "kind", "nominal", "tol", "at", "axis",                                       "max-shots", "code", "port", "host", "mac", "interval", "arkit-scale-error", "photos", "corner-weight",
-                                      "width", "height", "fov", "depth-source"]
+                                      "width", "height", "fov", "depth-source", "raised"]
 
     func url(_ n: Int) throws -> URL {
         guard positional.count > n else { throw CLIError.usage }
@@ -498,6 +499,11 @@ func main() async throws {
         if let f = rest.options["fov"].flatMap(Float.init) { o.verticalFOVDegrees = f }
         if let src = rest.options["depth-source"].flatMap(DepthSource.init(rawValue:)) { o.depthSource = src }
         if rest.flags.contains("sheet") { o.withSheet = true }
+        if rest.flags.contains("raised") { throw CLIError.invalid("--raised needs a height in mm") }
+        if let r = rest.options["raised"] {
+            guard let v = Double(r), Risers.allowedHeights.contains(v) else { throw CLIError.invalid("invalid --raised: \(r) (4 to 60 mm)") }
+            (o.withSheet, o.raised) = (true, v)
+        }
         if let m = rest.options["masks"] {
             guard let kind = Synth.MaskKind(rawValue: m) else { throw CLIError.invalid("--masks part|sheet") }
             o.masks = kind
@@ -654,6 +660,13 @@ func main() async throws {
                            d.toleranceMillimeters, d.anchors.count, d.axis.map { " · axis \($0)" } ?? ""))
             }
         }
+
+    case "risers":
+        let height = rest.options["height"].flatMap(Double.init) ?? Risers.suggestedHeight
+        guard Risers.allowedHeights.contains(height) else { throw CLIError.invalid("--height between \(Int(Risers.allowedHeights.lowerBound)) and \(Int(Risers.allowedHeights.upperBound)) mm") }
+        let url = rest.options["out"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) } ?? URL(fileURLWithPath: "scanit-risers.stl")
+        try Risers.writeSTL(to: url, height: height)
+        say(String(format: "Three risers of %.1f mm: %@", height, url.path))
 
     case "reference":
         // Without a session: writes the STL to print. With a session: compares the scan with the design.

@@ -64,12 +64,15 @@ public struct CropVolume: Codable, Sendable, Equatable {
     ///   never measured the table (smooth part or low light). Without it, the whole sheet ended up inside the STL.
     /// - Parameter paper: height of the reconstructed paper above the plane of the codes (`SurfaceBias`). RealityKit leaves
     ///   a sheet layer somewhat above the real paper (+1 mm in low-light captures): without this the cut left it whole.
+    /// - Parameter underside: whether the photos of the flipped part fit with the rest (`Underside`); `nil` = if its pass
+    ///   was aligned.
+    /// - Parameter raised: height of the risers under the part, in millimeters.
     public static func make(guided: GuidedCaptureInfo, alignments: ARKitAlignmentFile, sheet: MarkerScaleEstimate? = nil,
-                            paper: SurfaceBias.Measurement? = nil) -> CropVolume? {
+                            paper: SurfaceBias.Measurement? = nil, underside: Bool? = nil, raised: Double = 0) -> CropVolume? {
         guard let primary = guided.passes.first(where: { !$0.flipped }) ?? guided.passes.first,
               let a = alignments.alignment(pass: primary.id) else { return nil }
         let s = a.scale // model units per meter
-        let multiPass = guided.passes.contains { $0.flipped && alignments.alignment(pass: $0.id) != nil }
+        let multiPass = underside ?? guided.passes.contains { $0.flipped && alignments.alignment(pass: $0.id) != nil }
         let center = primary.center.simd
         let up = a.upInModel
         // Generous margins: the iPhone's radius and height are approximate (mask + ARKit points).
@@ -86,7 +89,8 @@ public struct CropVolume: Codable, Sendable, Equatable {
             if sheetPlane != nil, !pass.flipped { continue }
             guard let table = pass.tableHeight, let ap = alignments.alignment(pass: pass.id) else { continue }
             let n = ap.upInModel
-            let onTable = ap.toModel(SIMD3(pass.center.x, table, pass.center.z))
+            // The risers were under the part in its position; flipped, it is assumed to rest on the table.
+            let onTable = ap.toModel(SIMD3(pass.center.x, table + (pass.flipped ? 0 : raised / 1000), pass.center.z))
             // With a single pass the base was not photographed: it is cut just above the table and capped flat. With a
             // flipped part, the face that touched the table is there: it is cut slightly below to keep it.
             let epsilon = (multiPass ? -0.001 : 0.0006) * s
@@ -96,7 +100,7 @@ public struct CropVolume: Codable, Sendable, Equatable {
         let p = a.toModel(center)
         var bottomOnAxis = bottom, topOnAxis = top
         if let (n, offsetMM, k) = sheetPlane {
-            planes.append(sheetBase(normal: n, offsetMillimeters: offsetMM, millimetersPerUnit: k, paper: paper,
+            planes.append(sheetBase(normal: n, offsetMillimeters: offsetMM, millimetersPerUnit: k, paper: paper, raised: raised,
                                     multiPass: multiPass, pass: guided.passes.first { !$0.flipped }?.id ?? primary.id))
             // The cylinder starts at the sheet (if the iPhone placed the part by eye, its assumed "table" could end up
             // above the real base and cut it off).
@@ -114,7 +118,13 @@ public struct CropVolume: Codable, Sendable, Equatable {
     /// Cut by the sheet plane. Same criterion as with the table: a single pass → cut above the sheet layer and cap; with
     /// the part flipped → 1 mm below to keep the supporting face, which was photographed.
     static func sheetBase(normal n: SIMD3<Double>, offsetMillimeters offsetMM: Double, millimetersPerUnit k: Double,
-                          paper: SurfaceBias.Measurement?, multiPass: Bool, pass: Int) -> Plane {
+                          paper: SurfaceBias.Measurement?, raised: Double = 0, multiPass: Bool, pass: Int) -> Plane {
+        if raised > 0 {
+            // On risers there is no paper next to the base: cut just above their tips and base at their height.
+            let margin = 0.5
+            return Plane(pass: pass, normal: [n.x, n.y, n.z], offset: (offsetMM + raised + (multiPass ? -margin : margin)) / k,
+                         capsBase: !multiPass, baseDrop: multiPass ? nil : margin / k, millimetersPerUnit: multiPass ? nil : k)
+        }
         var epsilon = (multiPass ? -1.0 : 0.6) / k
         var drop: Double?
         if !multiPass, let paper, paper.spreadMillimeters < 0.6, abs(paper.millimeters) < 3 {
@@ -139,11 +149,11 @@ public struct CropVolume: Codable, Sendable, Equatable {
     /// sheet (or a piece of it under the part) ended up in the STL.
     /// - Parameter multiPass: there are photos of the flipped part (its base was photographed: it is not capped).
     public static func make(sheet: MarkerScaleEstimate, mesh: TriangleMesh, paper: SurfaceBias.Measurement?,
-                            multiPass: Bool) -> CropVolume? {
+                            multiPass: Bool, raised: Double = 0) -> CropVolume? {
         guard let (n, offsetMM, k) = sheetPlane(sheet) else { return nil }
         let plane = offsetMM / k
-        // What is more than 1.5 mm above the sheet.
-        let above = mesh.positions.map(SIMD3<Double>.init).filter { (simd_dot(n, $0) - plane) * k > 1.5 }
+        // What is more than 1.5 mm above the sheet (or above the risers).
+        let above = mesh.positions.map(SIMD3<Double>.init).filter { (simd_dot(n, $0) - plane) * k > 1.5 + raised }
         guard above.count >= 100 else { return nil }
         // Axis through the center of the footprint (median per coordinate: a few remnants do not shift it).
         let onPlane = above.map { $0 - (simd_dot(n, $0) - plane) * n }
@@ -151,7 +161,7 @@ public struct CropVolume: Codable, Sendable, Equatable {
         let center = SIMD3(median(onPlane.map(\.x)), median(onPlane.map(\.y)), median(onPlane.map(\.z)))
         let radius = onPlane.map { simd_distance($0, center) }.max()! * 1.02 + 2 / k
         let top = above.map { simd_dot(n, $0) - plane }.max()! * 1.02 + 2 / k
-        let base = sheetBase(normal: n, offsetMillimeters: offsetMM, millimetersPerUnit: k, paper: paper, multiPass: multiPass, pass: 0)
+        let base = sheetBase(normal: n, offsetMillimeters: offsetMM, millimetersPerUnit: k, paper: paper, raised: raised, multiPass: multiPass, pass: 0)
         return CropVolume(enabled: true, axisPoint: [center.x, center.y, center.z], axisDirection: [n.x, n.y, n.z],
                           radius: radius, bottom: -5 / k, top: top, planes: [base], builtAt: Date())
     }

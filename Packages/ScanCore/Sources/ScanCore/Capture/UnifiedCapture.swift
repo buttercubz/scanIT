@@ -197,6 +197,15 @@ public struct PartAppearance: Sendable, Equatable {
         return nil
     }
 
+    /// What to say about the face the part rests on, when no photo shows it. The photos of a flipped part are placed by
+    /// matching the part itself: on a smooth or dark one there is nothing to match, and a whole pass would be wasted.
+    public static func undersideAdvice(_ part: PartAppearance?) -> String {
+        guard let part, part.isPlain || part.isDark else {
+            return "The bottom isn't in any photo: the Mac will leave it flat. If it isn't, flip the part and do one more pass."
+        }
+        return "The bottom isn't in any photo: the Mac will leave it flat. If it isn't, flip the part and take 3 or 4: on one this \(part.isPlain ? "smooth" : "dark") they rarely give shape, but the AI sees what it's like."
+    }
+
     public var advice: String? {
         isPlain ? "\(isDark ? "Dark, smooth" : "Smooth") part: a few bits of patterned tape, or matte spray, improve the model a lot"
             : isDark ? "Dark part: give it more light" : nil

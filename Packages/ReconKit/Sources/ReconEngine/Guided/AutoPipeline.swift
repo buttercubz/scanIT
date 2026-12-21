@@ -373,6 +373,8 @@ public enum AutoPipeline {
             // not get there.
             let before = AutoPipeline.loadReport(folder), backupURL = AutoPipeline.previousReportURL(folder)
             let meshBefore = AssistantEditLog.reconstructionStamp(folder)
+            // Risers: what the iPhone said is checked the first time; from then on it is whatever the user leaves in Export.
+            let checksRisers = before?.succeeded != true
             report.attempts = before.map { $0.finishedAt == nil ? ($0.attempts ?? 1) + 1 : 1 } ?? 1
             if let before, before.succeeded { try? ScanJSON.encoder().encode(before).write(to: backupURL, options: .atomic) }
             defer { try? FileManager.default.removeItem(at: backupURL) }
@@ -452,7 +454,10 @@ public enum AutoPipeline {
                     var withoutMasks = false
                     while true {
                         try attempt.save(to: settingsURL)
-                        let runner = ReconRunner(folder: folder, settings: attempt, label: manifest.name)
+                        // Without the masks the photos are placed by the sheet and the table: those where the part was
+                        // in another position on them would put it in two places at once.
+                        let fixed = withoutMasks ? Underside.fixedShots((try? folder.readManifest()) ?? manifest) : nil
+                        let runner = ReconRunner(folder: folder, settings: attempt, label: manifest.name, shotIndices: fixed)
                         if !attempt.objectMasking, AutoPipeline.shouldBoundReconstruction((try? folder.readManifest()) ?? manifest) {
                             let sessionFolder = folder
                             runner.partVolume = { posesURL, points in
@@ -582,7 +587,16 @@ public enum AutoPipeline {
                 }
 
                 try await step(.crop) {
-                    let m = try folder.readManifest()
+                    var m = try folder.readManifest()
+                    if checksRisers, let height = m.raisedMillimeters, RiserCheck.missing(folder: folder, manifest: m) {
+                        try folder.updateManifest { $0.raisedMillimeters = nil }
+                        m = try folder.readManifest()
+                        report.warnings.append(String(format: "The scan says the part was on %.0f mm risers, but its surface goes straight down to the sheet: "
+                                                      + "it is processed as resting on it. If there were risers, turn them on in Export.", height))
+                    }
+                    if case .apart(let n) = Underside.evidence(folder: folder, manifest: m, alignment: ARKitAlignmentFile.load(folder)) {
+                        report.warnings.append("The \(n) photos of the bottom did not fit with the rest: the base is assumed flat. The AI can still look at them.")
+                    }
                     guard m.guided != nil || m.markerScale != nil else { throw Skip(reason: "manual capture without a calibration sheet") }
                     guard let crop = PartGeometry.currentCrop(folder: folder, manifest: m, alignment: ARKitAlignmentFile.load(folder)) else {
                         throw Skip(reason: m.guided == nil ? "the part could not be located on the sheet" : "no ARKit alignment")

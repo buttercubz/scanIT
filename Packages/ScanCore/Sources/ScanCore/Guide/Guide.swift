@@ -57,6 +57,7 @@ public enum Guide {
                     "Small or smooth parts: manual mode at 48 MP (Settings) gets more detail than guided capture (12 MP).",
                     "For maximum accuracy (±0.2%), rest it on the calibration sheet: Settings › Calibration sheet guides you to print it and measure A–B and C–D with calipers, or with a ruler (only once).",
                     "If the printer fitted the sheet to the page and it came out smaller, there is no need to reprint it: what matters is typing what A–B and C–D really measure. The app warns if its own calculation does not match.",
+                    "If the base matters, lift the part off the paper on three equal risers and turn on “The part goes on risers” (Settings, or the end of the sheet assistant): the Mac cuts at their height and no paper sticks to the part. Print them from the Mac (File › **Save risers to print…**), in white so they blend into the paper, or use three equal bricks (a standard one is 9.6 mm).",
                 ]),
             GuideStep(
                 id: "link", symbol: "desktopcomputer", title: "Pair with the Mac",
@@ -92,11 +93,13 @@ public enum Guide {
                     "**Layers** (top) shows or hides the outline, the dome and the map. ❚❚ pauses the scan.",
                 ]),
             GuideStep(
-                id: "flip", symbol: "arrow.trianglehead.2.clockwise.rotate.90", title: "The base (optional)",
-                text: "When you complete the dome you can also photograph the underside.",
+                id: "flip", symbol: "arrow.trianglehead.2.clockwise.rotate.90", title: "The base",
+                text: "The face the part rests on isn't in any photo of the dome: without more photos, the Mac leaves it flat. If it isn't flat, photograph it.",
                 points: [
                     "Tap **Flip**, turn the part over (remove the calibration sheet first), aim and tap **Continue**.",
                     "It is a smaller dome, just the low and middle rings.",
+                    "Smooth or dark parts: there is little to join those photos to the rest with, so they rarely give shape. Three or four are enough: the Mac still assumes a flat base, but your AI can look at them.",
+                    "In manual mode, choose **Flipped**. If you finish without any, the app asks.",
                 ]),
             GuideStep(
                 id: "alerts", symbol: "eye", title: "Watch what the Mac says",
@@ -200,6 +203,7 @@ public enum Guide {
             points: [
                 "**Record demo video** (the viewer's camera, or ⇧⌘D): the part turning, or how it has evolved, in 10, 20 or 30 seconds. You watch it looping before saving or sharing it.",
                 "Inspector › Export: “Isolate the part” and “Rest it as it stood on the sheet” (flat on the printer bed). When you change them, the STL is remade on its own.",
+                "There it also says whether the bottom is assumed flat, with a button to ask the iPhone for it, and whether the part **was on risers**, with their height.",
                 "“Part accuracy”: repair the mesh, compensate the surface, fit to your caliper dimensions, straighten flat faces and holes, “Fit to the silhouettes” (compares the part with its silhouette in each photo: fills the smooth dents in shiny areas and pulls in whatever sticks out of the real part; on by default) and “Part of revolution” (cans, bottles, bushings: removes the dents photogrammetry leaves in smooth areas; on automatic only if the part is one). It is saved in the scan and goes into the STL, the 3MF and the estimate.",
                 "The automatic process also leaves a copy in the session's exports folder (“Show the STL”).",
             ]),

@@ -25,6 +25,8 @@ enum Synth {
         var withSheet = false
         /// Actual printer scale (horizontal, vertical) to simulate a badly printed sheet.
         var printScale: SIMD2<Double> = [1, 1]
+        /// Part lifted on three risers of this height (mm), with the sheet.
+        var raised = 0.0
         /// Simulated guided capture: ARKit-like poses (world with arbitrary heading and origin, Y along gravity), with an
         /// IMU scale error and noise, and the part data the iPhone would measure.
         var arkit = false
@@ -97,6 +99,7 @@ enum Synth {
         sceneOptions.radius = o.radius
         sceneOptions.withSheet = o.withSheet
         sceneOptions.printScale = o.printScale
+        sceneOptions.raisedMillimeters = o.raised
         sceneOptions.verticalFOVDegrees = o.verticalFOVDegrees
         let scene = try SyntheticScene(options: sceneOptions)
         let mesh = scene.mesh
@@ -105,6 +108,7 @@ enum Synth {
                                            + "\(o.withDepth ? " + LiDAR" : "")\(o.withSheet ? " + sheet" : "")",
                                        captureMode: .heif48, depthSource: o.withDepth ? o.depthSource : .none,
                                        depthStrategy: o.withDepth ? .perPhoto : nil, source: "synth")
+        if o.withSheet, o.raised > 0 { manifest.raisedMillimeters = o.raised }
         let folder = try SessionFolder.create(at: root, manifest: manifest)
         let intrinsics = scene.intrinsics(width: o.width, height: o.height)
         let f35 = scene.focalLength35mm(width: o.width, height: o.height)

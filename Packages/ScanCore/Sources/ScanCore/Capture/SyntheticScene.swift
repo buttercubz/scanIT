@@ -33,6 +33,8 @@ public final class SyntheticScene: @unchecked Sendable {
         /// Real printer scale (horizontal, vertical) to simulate a badly printed sheet.
         public var printScale: SIMD2<Double> = [1, 1]
         public var verticalFOVDegrees: Float = 45
+        /// With the sheet: part lifted on three risers of this height (mm).
+        public var raisedMillimeters = 0.0
 
         public init() {}
     }
@@ -60,12 +62,13 @@ public final class SyntheticScene: @unchecked Sendable {
         let mesh: TriangleMesh
         let geometry: SCNGeometry
         let texture: CGImage
+        let raised = o.withSheet ? Float(o.raisedMillimeters / 1000) : 0
         switch o.part {
         case .rock:
             var rock = Self.rock(radius: o.withSheet ? 0.045 : o.radius)
             if o.withSheet {
                 let minY = rock.bounds.min.y
-                rock.positions = rock.positions.map { $0 - SIMD3(0, minY, 0) }
+                rock.positions = rock.positions.map { $0 - SIMD3(0, minY - raised, 0) }
             }
             mesh = rock
             orbitDistance = o.withSheet ? 0.33 : o.radius * 4.2
@@ -76,7 +79,7 @@ public final class SyntheticScene: @unchecked Sendable {
             // rock) and centered like the rock; without the sheet, centered at the origin. It used to float 0.2 mm above
             // the paper and the base of the STL, placed on the reconstructed paper, came out 0.2 mm "low" relative to the
             // truth.
-            let surface = o.bracket.surface(bottomY: o.withSheet ? Double(Self.sheetY) * 1000 : -o.bracket.totalHeight / 2)
+            let surface = o.bracket.surface(bottomY: o.withSheet ? Double(Self.sheetY + raised) * 1000 : -o.bracket.totalHeight / 2)
             mesh = surface.closedMesh
             // With the sheet, the same orbit as the rock (the one that sees the markers); without the sheet, closer: it is
             // smaller.
@@ -85,7 +88,11 @@ public final class SyntheticScene: @unchecked Sendable {
             texture = Self.makeDenseTexture(size: surface.atlasSide, rng: &rng)
         }
         self.mesh = mesh
-        rays = RayMesh(mesh: mesh)
+        // The risers are seen in the photos, in the depth and, as a segmenter would do, in the masks.
+        let posts = raised > 0 ? Self.posts(under: mesh, height: o.raisedMillimeters) : []
+        rays = RayMesh(mesh: posts.reduce(mesh) { all, p in
+            TriangleMesh(positions: all.positions + p.positions, indices: all.indices + p.indices.map { $0 + UInt32(all.positions.count) })
+        })
         target = o.withSheet ? SIMD3<Float>(0, mesh.bounds.max.y * 0.35, 0) : .zero
 
         // Unlit material: identical color from every view.
@@ -120,6 +127,16 @@ public final class SyntheticScene: @unchecked Sendable {
         material.isDoubleSided = true
         geometry.materials = [material]
         scene.rootNode.addChildNode(SCNNode(geometry: geometry))
+        for post in posts {
+            let g = SCNGeometry(sources: [SCNGeometrySource(vertices: post.positions.map { SCNVector3($0.x, $0.y, $0.z) })],
+                                elements: [SCNGeometryElement(indices: post.indices, primitiveType: .triangles)])
+            let white = SCNMaterial()
+            white.diffuse.contents = CGColor(gray: 0.86, alpha: 1)
+            white.lightingModel = .constant
+            white.isDoubleSided = true
+            g.materials = [white]
+            scene.rootNode.addChildNode(SCNNode(geometry: g))
+        }
         if o.withSheet {
             let paper = CalibrationSheet.Paper.a4.sizeMillimeters
             let plane = SCNPlane(width: paper.width * o.printScale.x / 1000, height: paper.height * o.printScale.y / 1000)
@@ -144,6 +161,16 @@ public final class SyntheticScene: @unchecked Sendable {
         renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = scene
         renderer.pointOfView = cameraNode
+    }
+
+    /// Three risers inside the footprint of the part (m, Y up).
+    private static func posts(under mesh: TriangleMesh, height: Double) -> [TriangleMesh] {
+        let b = mesh.bounds, c = (b.min + b.max) / 2, half = (b.max - b.min) / 2
+        return [SIMD2<Float>(-0.6, -0.5), [0.6, -0.5], [0, 0.6]].map { at in
+            var p = Risers.post(height: height)
+            p.positions = p.positions.map { SIMD3(c.x + at.x * half.x + $0.x / 1000, sheetY + $0.z / 1000, c.z + at.y * half.z - $0.y / 1000) }
+            return p
+        }
     }
 
     // MARK: - Camera

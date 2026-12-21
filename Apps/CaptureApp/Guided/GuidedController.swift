@@ -98,6 +98,11 @@ final class GuidedController {
     }
     var canUseFront: Bool { model?.hasTrueDepth == true }
     var frontReason: String? { canUseFront ? PartAppearance.frontPassReason(appearance, hasSheet: sheetSeen) : nil }
+    var undersideAdvice: String { PartAppearance.undersideAdvice(appearance) }
+    /// Flipping is the next step: the bottom is missing and nothing has to be done first with the part in place.
+    var flipIsNext: Bool {
+        !flipped && blurryTargets.isEmpty && !canRotateForSkipped && (frontReason == nil || frontGuide.isComplete)
+    }
     /// What is worth retaking from the dome, with the part still in place.
     var domeReview: CaptureReview { CaptureReview(blurry: Array(blurryTargets), shift: sheetShift) }
     var finalReview: CaptureReview {

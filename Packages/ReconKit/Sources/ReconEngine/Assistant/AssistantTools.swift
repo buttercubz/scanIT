@@ -453,6 +453,14 @@ extension AssistantToolbox {
         if let crop = CropVolume.load(folder) {
             let cut = crop.planes.isEmpty ? "none (there is no table or sheet: the base is not cut)" : "\(crop.planes.count) support plane(s)"
             lines.append("\n## Part crop\n- \(crop.enabled ? "Enabled" : "Disabled by the user") · base cut: \(cut)")
+            switch Underside.evidence(folder: folder, manifest: m, alignment: ARKitAlignmentFile.load(folder)) {
+            case .seen(let n): lines.append("- Underside: \(n) photos look at it from below, located with the rest")
+            case .apart(let n):
+                let list = m.activeShots.filter { $0.ring == .flipped }.map { String($0.index) }.joined(separator: ", ")
+                lines.append("- Underside: ASSUMED FLAT. \(n) photos show it (\(list)) but could not be located with the rest: look at them with get_photos to see what it is like, do not measure in them")
+            case .unseen: lines.append("- Underside: ASSUMED FLAT, no photo shows it. Say so in report_findings; if it matters, ask for it with request_photos")
+            }
+            if let h = m.raisedMillimeters { lines.append(String(format: "- The part was on %.1f mm risers: the base is cut at that height", h)) }
         }
         if let data = try? Data(contentsOf: folder.exportsDirectory.appending(path: "print_check.json")),
            let check = try? ScanJSON.decoder().decode(MeshRepair.PrintCheck.self, from: data) {
