@@ -67,7 +67,7 @@ struct EngineReviewFixesTests {
     @Test func thinPlateSeenFromAboveHasAnUnseenUnderside() throws {
         // Plate of 100 × 80 × 2 mm seen only from above. Propagating by distance in space, half of the bottom face
         // inherited the value of the top one ("seen") and the unseen area split into pieces.
-        var rng = SystemRandomNumberGenerator()
+        var rng = TestNoise()
         let plate = MeshFixtures.gridBox(size: [100, 80, 2], cell: 1, rng: &rng)
         var cameras: [PartCamera] = []
         for x in stride(from: -60.0, through: 60, by: 30) { for y in stride(from: -40.0, through: 40, by: 40) { cameras.append(cameraAbove(x, y)) } }
@@ -183,7 +183,7 @@ struct EngineReviewFixesTests {
 
 /// Test meshes (minimal copy of the ones in ScanCoreTests, which cannot be imported from here).
 enum MeshFixtures {
-    static func gridBox(size: SIMD3<Double>, cell: Double, rng: inout SystemRandomNumberGenerator) -> TriangleMesh {
+    static func gridBox(size: SIMD3<Double>, cell: Double, rng: inout TestNoise) -> TriangleMesh {
         var positions: [SIMD3<Float>] = []
         var indices: [UInt32] = []
         let h = size / 2

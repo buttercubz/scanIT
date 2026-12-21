@@ -77,8 +77,8 @@ struct CalibrationSheetTests {
     /// Synthetic scene: the sheet seen from cameras above it, in a model system with arbitrary scale, turn and translation.
     static func scene(trueFactor: Double, focal fn: Double = 0.78, noisePx: Double = 0.4, outliers: Int = 0,
                       printScale: SIMD2<Double> = [1, 1], views: Int = 36, displaced: [Int: SIMD3<Double>] = [:],
-                      cornerNoisePx: Double? = nil) -> [MarkerObservation] {
-        var rng = SystemRandomNumberGenerator()
+                      cornerNoisePx: Double? = nil, noise: Int = 0) -> [MarkerObservation] {
+        var rng = TestNoise(noise)
         // model → sheet: sheet = R·(s·model) + t
         let r = simd_quatd(angle: 0.7, axis: simd_normalize(SIMD3(0.2, 1, 0.4)))
         let s = 1000 * trueFactor
@@ -105,7 +105,7 @@ struct CalibrationSheetTests {
                 return px.x > 0 && px.y > 0 && px.x < 3024 && px.y < 4032 ? px : nil
             }
             let h = CalibrationSheet.markerSide / 2
-            for (id, p) in markers {
+            for (id, p) in markers.sorted(by: { $0.0 < $1.0 }) {
                 guard var px = project(p) else { continue }
                 if let cn = cornerNoisePx {
                     // Like Vision: corners with noise and the center, the crossing of their diagonals.
@@ -122,7 +122,7 @@ struct CalibrationSheetTests {
                 px += SIMD2(Double.random(in: -noisePx...noisePx, using: &rng), Double.random(in: -noisePx...noisePx, using: &rng))
                 centers[id] = px
             }
-            if i < outliers, let k = centers.keys.first { centers[k]! += SIMD2(40, -25) }
+            if i < outliers, let k = centers.keys.min() { centers[k]! += SIMD2(40, -25) }
             let q = simd_quatd(camInModel)
             let pose = CameraPose(translation: SIMD3<Float>(toModel(eye)),
                                   rotation: simd_quatf(ix: Float(q.imag.x), iy: Float(q.imag.y), iz: Float(q.imag.z), r: Float(q.real)))
@@ -178,8 +178,8 @@ struct CalibrationSheetTests {
         // With the focal length unknown (iPhone without LiDAR), noisy corners like Vision's.
         let sheet = CalibrationSheetInfo(measuredHorizontalMillimeters: 140, measuredVerticalMillimeters: 140)
         var errors: [(Double, Double, Double, Double)] = []
-        for _ in 0..<8 {
-            let obs = Self.scene(trueFactor: 0.2063, views: 24, cornerNoisePx: 2.5)
+        for k in 0..<8 {
+            let obs = Self.scene(trueFactor: 0.2063, views: 24, cornerNoisePx: 2.5, noise: k)
             var off = MarkerScaleEstimator.Options()
             off.cornerWeight = 0
             let a = try MarkerScaleEstimator.estimate(observations: obs, sheet: sheet, options: off).estimate

@@ -8,7 +8,7 @@ struct MeshDiagnosticsTests {
     // MARK: - Test meshes
 
     /// Box subdivided into cells of `cell` (mm), normals outward.
-    static func gridBox(size: SIMD3<Double>, cell: Double = 2, noise: Double = 0, rng: inout SystemRandomNumberGenerator) -> TriangleMesh {
+    static func gridBox(size: SIMD3<Double>, cell: Double = 2, noise: Double = 0, rng: inout TestNoise) -> TriangleMesh {
         var positions: [SIMD3<Float>] = []
         var indices: [UInt32] = []
         let h = size / 2
@@ -44,7 +44,7 @@ struct MeshDiagnosticsTests {
 
     /// Cylindrical surface with z axis. `inward = true` → normals toward the axis (wall of a hole).
     static func cylinder(center: SIMD2<Double>, radius: Double, z0: Double, z1: Double, segments: Int = 48, rings: Int = 10,
-                         inward: Bool, noise: Double = 0, rng: inout SystemRandomNumberGenerator) -> TriangleMesh {
+                         inward: Bool, noise: Double = 0, rng: inout TestNoise) -> TriangleMesh {
         var positions: [SIMD3<Float>] = []
         var indices: [UInt32] = []
         for r in 0...rings {
@@ -126,7 +126,7 @@ struct MeshDiagnosticsTests {
     // MARK: - Features
 
     @Test func detectsBoxFacesHoleAndBossWithNoise() {
-        var rng = SystemRandomNumberGenerator()
+        var rng = TestNoise()
         let box = Self.gridBox(size: [40, 30, 20], noise: 0.03, rng: &rng)
         let hole = Self.cylinder(center: [-8, 0], radius: 4, z0: -10, z1: 10, inward: true, noise: 0.03, rng: &rng)
         let boss = Self.cylinder(center: [10, 4], radius: 6, z0: 10, z1: 22, inward: false, noise: 0.03, rng: &rng)
@@ -153,7 +153,7 @@ struct MeshDiagnosticsTests {
     }
 
     @Test func idsAreStableAcrossRuns() {
-        var rng = SystemRandomNumberGenerator()
+        var rng = TestNoise()
         let mesh = Self.merge([Self.gridBox(size: [40, 30, 20], rng: &rng),
                                Self.cylinder(center: [0, 0], radius: 4, z0: -10, z1: 10, inward: true, rng: &rng)])
         let a = FeatureExtractor.extract(mesh), b = FeatureExtractor.extract(mesh)

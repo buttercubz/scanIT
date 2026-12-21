@@ -159,7 +159,7 @@ private func parseModel(_ data: Data) -> ModelXMLProbe? {
 struct ThreeMFTests {
     @Test func crcMatchesTheStandardCheckValue() {
         #expect(CRC32.checksum(Data("123456789".utf8)) == 0xCBF4_3926)
-        var g = SystemRandomNumberGenerator()
+        var g = TestNoise()
         let random = Data((0..<1037).map { _ in UInt8.random(in: 0...255, using: &g) })
         #expect(CRC32.checksum(random) == referenceCRC32(random))
         #expect(CRC32.checksum(Data()) == 0)

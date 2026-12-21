@@ -24,7 +24,7 @@ struct DepthFidelityTests {
     /// Views from above with the depth of the REAL surface (ray tracing), with noise and a different scale.
     static func views(of real: (points: [SIMD3<Double>], indices: [UInt32]), scale: Double, noise: Double) -> [DepthFidelity.DepthView] {
         let mesh = RayMesh(mesh: TriangleMesh(positions: real.points.map { SIMD3<Float>($0) }, indices: real.indices))
-        var g = SystemRandomNumberGenerator()
+        var g = TestNoise()
         return (0..<12).map { k in
             let a = Double(k) / 12 * 2 * .pi, center = SIMD3(cos(a) * 60, sin(a) * 60, 200)
             let z = simd_normalize(center), x = simd_normalize(simd_cross([0, 1, 0], z)), y = simd_cross(z, x)

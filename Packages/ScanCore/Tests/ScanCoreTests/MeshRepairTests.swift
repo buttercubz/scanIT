@@ -16,7 +16,7 @@ struct MeshRepairTests {
 
     /// Subdivided box (each face with its own vertices: the edges have to be welded).
     static func gridBox(_ size: SIMD3<Double>, cell: Double = 2) -> TriangleMesh {
-        var rng = SystemRandomNumberGenerator()
+        var rng = TestNoise()
         return MeshDiagnosticsTests.gridBox(size: size, cell: cell, rng: &rng)
     }
 

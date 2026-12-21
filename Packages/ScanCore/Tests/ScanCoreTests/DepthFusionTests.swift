@@ -15,7 +15,7 @@ struct DepthFusionTests {
         let width = 64, height = 48
         let k = CameraIntrinsics(fx: 60, fy: 60, cx: 32, cy: 24, referenceSize: .init(width: width, height: height))
         var observations: [DepthObservation] = []
-        var rng = SystemRandomNumberGenerator()
+        var rng = TestNoise()
         for i in 0..<8 {
             let angle = Float(i) * .pi / 4
             let eyeModel = SIMD3<Float>(cos(angle) * 0.2, 0.08 * Float(i % 3 - 1), sin(angle) * 0.2)

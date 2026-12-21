@@ -38,7 +38,7 @@ struct UnifiedCaptureTests {
     @Test func shrunkSheetIsNoticed() {
         func verdict(printed: Double, measured: Double, noise: Double = 0.003) -> SheetSizeCheck.Verdict {
             var c = SheetSizeCheck()
-            var g = SystemRandomNumberGenerator()
+            var g = TestNoise()
             let real = CalibrationSheet.centers(measuredHorizontal: 140 * printed, measuredVertical: 140 * printed)
             let told = CalibrationSheet.centers(measuredHorizontal: measured, measuredVertical: measured)
             #expect(c.verdict == .measuring)

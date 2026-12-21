@@ -34,7 +34,7 @@ struct ExactModelTests {
     /// Exact outline of a part in a camera: in each direction from the center, the last pixel that touches it.
     static func contour(_ solid: ShapeSolid, _ camera: PartCamera, noise: Double = 0, count: Int = 160) throws -> PhotoContour {
         let c = try #require(camera.pixel(solid.center))
-        var g = SystemRandomNumberGenerator()
+        var g = TestNoise(camera.shotIndex)
         let points = (0..<count).map { i -> PhotoContour.Point in
             let t = Double(i) / Double(count) * 2 * .pi, d = SIMD2(cos(t), sin(t))
             // From outside in: the first pixel that touches it is the true outline.
@@ -58,7 +58,7 @@ struct ExactModelTests {
         for k in [3, 11] { for i in 0..<30 { contours[k].points[i].pixel += contours[k].points[i].normal * 150 } }
         // The cameras given by the reconstruction: each one ~1 mm and ~0.3° from its place, and the optical center
         // uncorrected.
-        var g = SystemRandomNumberGenerator()
+        var g = TestNoise()
         let given = clean.map { c -> PartCamera in
             var c = c
             func r(_ s: Double) -> SIMD3<Double> { SIMD3(.random(in: -s...s, using: &g), .random(in: -s...s, using: &g), .random(in: -s...s, using: &g)) }
@@ -258,7 +258,7 @@ struct ExactModelTests {
     @Test("The edge is found to a fraction of a pixel in the photo, and none is made up where there is none")
     func subpixelEdge() {
         // Dark part on the left, edge at x = 60.3, blurred and noisy.
-        var g = SystemRandomNumberGenerator()
+        var g = TestNoise()
         var values = [UInt8](repeating: 0, count: 120 * 80)
         for y in 0..<80 { for x in 0..<120 {
             let t = (Double(x) + 0.5 - 60.3) / 3
@@ -413,7 +413,7 @@ struct MeshDistanceFieldTests {
     @Test func matchesTheExactShape() throws {
         let m = try ShapeModel.parse(Data(#"{"parts":[{"shape":"box","center":[0,0,10],"size":[40,30,20]},{"op":"cut","shape":"cylinder","from":[0,0,-30],"to":[0,0,50],"r":6}]}"#.utf8))
         let solid = try ShapeSolid(m), field = try #require(MeshDistanceField(try m.printMesh(finest: 0.8)))
-        var g = SystemRandomNumberGenerator(), worst = 0.0
+        var g = TestNoise(), worst = 0.0
         for _ in 0..<4000 {
             let p = SIMD3(Double.random(in: -24...24, using: &g), Double.random(in: -19...19, using: &g), Double.random(in: -4...24, using: &g))
             let d = solid.value(p)

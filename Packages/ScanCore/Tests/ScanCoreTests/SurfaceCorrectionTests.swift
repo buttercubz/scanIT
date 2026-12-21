@@ -14,7 +14,7 @@ struct SurfaceCorrectionTests {
 
     /// Subdivided box with the vertices repeated on each face (like an STL not indexed at the edges).
     static func rawGridBox(_ size: SIMD3<Double>, cell: Double = 2) -> TriangleMesh {
-        var rng = SystemRandomNumberGenerator() // no noise: not really used
+        var rng = TestNoise() // no noise: not really used
         return MeshDiagnosticsTests.gridBox(size: size, cell: cell, rng: &rng)
     }
 

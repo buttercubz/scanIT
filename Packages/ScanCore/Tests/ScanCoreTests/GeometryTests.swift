@@ -100,7 +100,7 @@ struct GeometryTests {
     @Test func bvhAgreesWithBruteForce() {
         let mesh = TestSupport.sphere(radius: 1, segments: 24, rings: 12)
         let ray = RayMesh(mesh: mesh)
-        var rng = SystemRandomNumberGenerator()
+        var rng = TestNoise()
         for _ in 0..<300 {
             let origin = simd_normalize(SIMD3<Float>(.random(in: -1...1, using: &rng), .random(in: -1...1, using: &rng),
                                                      .random(in: -1...1, using: &rng))) * 3

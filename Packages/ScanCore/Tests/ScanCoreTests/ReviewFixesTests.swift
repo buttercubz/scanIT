@@ -216,7 +216,7 @@ struct ReviewFixesTests {
     }
 
     @Test func coarseCylinderReportsItsFullArc() {
-        var rng = SystemRandomNumberGenerator()
+        var rng = TestNoise()
         // 12 facets: counting only centroids the arc came out 0.67 and a small hole could go unrecognized.
         let hole = MeshDiagnosticsTests.cylinder(center: [0, 0], radius: 4, z0: 0, z1: 12, segments: 12, rings: 6, inward: true, rng: &rng)
         let features = FeatureExtractor.extract(hole)

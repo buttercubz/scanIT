@@ -37,7 +37,7 @@ struct ClosestPointTests {
     /// The grid gives the same result as checking all triangles, also from far away, from inside and with huge or tiny
     /// triangles.
     @Test func sameAsLookingAtEveryTriangle() {
-        var g = SystemRandomNumberGenerator()
+        var g = TestNoise()
         func r(_ s: Double) -> SIMD3<Double> { SIMD3(.random(in: -s...s, using: &g), .random(in: -s...s, using: &g), .random(in: -s...s, using: &g)) }
         for (count, size) in [(1, 5.0), (40, 60.0), (900, 1.5), (300, 12.0)] {
             var positions: [SIMD3<Double>] = []
