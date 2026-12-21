@@ -160,7 +160,7 @@ gemini mcp add --scope user scanit "/Applications/ReconStudio.app/Contents/MacOS
 - **Retocar la malla**: `clean_remnants`, `edit_mesh`, `perfect_shape`, `apply_print_fix`. **Escala**: `set_scale`. **Traer una malla hecha
   fuera** (OpenSCAD, Blender…): `import_model`. **Entregar**: `export_part`, `report_findings`.
 - En la app, panel *IA*: lo que hace en vivo (con el borrador en el visor), qué revisar, las medidas para corregirlas con un número y
-  una línea de tiempo con cada cambio, para ver la pieza en cualquier punto y volver a él.
+  una línea de tiempo con cada cambio y cada borrador, para recorrer en el visor cómo evoluciona la pieza y volver a cualquier punto.
 
 ## Sin Xcode (solo Command Line Tools)
 

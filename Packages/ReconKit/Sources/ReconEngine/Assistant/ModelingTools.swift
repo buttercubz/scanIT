@@ -185,7 +185,10 @@ extension AssistantToolbox {
             var model = try ShapeModel.parse(raw.string.map { Data($0.utf8) } ?? raw.data())
             // Sus coordenadas son las de ahora mismo, salvo que venga de get_model con su base puesta.
             if let base = model.base, base.isIdentity { model.base = nil }
-            return try await present(try ModelWorkshop.setDraft(model, folder: folder), args)
+            let first = ExactModel.load(folder, id: ExactModel.draftID) == nil
+            let out = try await present(try ModelWorkshop.setDraft(model, folder: folder), args)
+            keepStep((first ? "Primer modelo" : "Modelo rehecho") + " (\(model.parts.count == 1 ? "1 parte" : "\(model.parts.count) partes"))", name, folder: folder)
+            return out
 
         case "edit_model":
             guard let exact = try ModelWorkshop.current(folder: folder), let model = exact.model else { throw ToolError.badArguments("no hay borrador: usa build_model") }
@@ -213,7 +216,9 @@ extension AssistantToolbox {
             // Añadir detalles no deshace el ajuste.
             saved.exact.fittedAt = saved.exact.sigmas.isEmpty ? nil : exact.fittedAt
             try saved.exact.save(folder, mesh: saved.mesh)
-            return try await present(saved, args)
+            let out = try await present(saved, args)
+            keepStep(saved.exact.model.map { Self.summary(from: model, to: $0) } ?? "Retoque del modelo", name, folder: folder)
+            return out
 
         case "get_model":
             let which = args["which"]?.string ?? ExactModel.draftID
@@ -231,6 +236,7 @@ extension AssistantToolbox {
                 onProgress?(String(format: "Vuelta %d: error %.2f mm", i, stats.median))
             }
             tell(String(format: "Encaja con las fotos a %.2f mm", report.result.after.median))
+            keepStep("Medidas ajustadas a \(report.result.after.photos) fotos", name, folder: folder)
             var text = String(format: "Ajustado en %.1f s con %d fotos y las cámaras recolocadas.\n", report.seconds, report.result.after.photos)
             text += (report.previousError.map { String(format: "Antes: error típico %.2f mm. ", $0) } ?? "") + "Ahora: " + Self.statsText(report.result.after) + scanReference(folder) + "\n"
             for (i, n) in report.names.enumerated() {
@@ -344,14 +350,40 @@ extension AssistantToolbox {
     }
 
     private func scanReference(_ folder: SessionFolder) -> String {
+        scanError(folder).map { String(format: " (la malla escaneada: %.2f mm)", $0) } ?? ""
+    }
+    private func scanError(_ folder: SessionFolder) -> Double? {
         let key = (AssistantEditLog.reconstructionStamp(folder) ?? "")
         if let hit = Self.scanLock.withLock({ Self.scanCache[folder.root.path + key] }) { return hit }
-        guard let c = try? ModelWorkshop.compareScan(folder: folder) else { return "" }
-        let text = String(format: " (la malla escaneada: %.2f mm)", c.stats.median)
-        Self.scanLock.withLock { Self.scanCache[folder.root.path + key] = text }
-        return text
+        guard let c = try? ModelWorkshop.compareScan(folder: folder) else { return nil }
+        Self.scanLock.withLock { Self.scanCache[folder.root.path + key] = c.stats.median }
+        return c.stats.median
     }
-    nonisolated(unsafe) private static var scanCache: [String: String] = [:]
+
+    /// El borrador, tal como ha quedado, es un paso más en la evolución que enseña la app.
+    private func keepStep(_ title: String, _ tool: String, folder: SessionFolder) {
+        Evolution.keepDraft(folder, title: title, tool: tool, author: author, scanError: scanError(folder))
+    }
+
+    /// Qué cambia de un modelo a otro, para el título de su paso.
+    static func summary(from old: ShapeModel, to new: ShapeModel) -> String {
+        func names(_ v: [String]) -> String { v.count <= 3 ? v.formatted(.list(type: .and).locale(Locale(identifier: "es"))) : v.prefix(2).joined(separator: ", ") + " y \(v.count - 2) más" }
+        func label(_ p: ShapeModel.Node, _ i: Int) -> String { p.id?.replacingOccurrences(of: "_", with: " ") ?? "\(p.shape.rawValue) \(i + 1)" }
+        let before = Dictionary(old.parts.enumerated().map { (label($1, $0), $1) }, uniquingKeysWith: { a, _ in a })
+        let after = new.parts.enumerated().map { (label($1, $0), $1) }, kept = Set(after.map(\.0))
+        var out: [String] = []
+        let added = after.filter { before[$0.0] == nil }.map(\.0), changed = after.filter { a in before[a.0].map { $0 != a.1 } ?? false }.map(\.0)
+        let gone = old.parts.enumerated().map { label($1, $0) }.filter { !kept.contains($0) }
+        if !added.isEmpty { out.append("añade " + names(added)) }
+        if !changed.isEmpty { out.append("rehace " + names(changed)) }
+        if !gone.isEmpty { out.append("quita " + names(gone)) }
+        let moved = new.params.keys.sorted().filter { k in old.params[k].map { $0.value != new.params[k]!.value } == true }
+        if out.isEmpty, !moved.isEmpty { out.append("cambia " + names(moved.map { new.params[$0]!.note ?? $0 })) }
+        let text = out.joined(separator: "; ")
+        return text.isEmpty ? "Retoque del modelo" : text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    nonisolated(unsafe) private static var scanCache: [String: Double] = [:]
     private static let scanLock = NSLock()
 
     private func draftImage(_ mesh: TriangleMesh, _ args: JSONValue) throws -> [ContentPart] {
@@ -377,7 +409,7 @@ extension AssistantToolbox {
     // MARK: Aplicar
 
     private func applyModel(_ name: String, _ args: JSONValue, folder: SessionFolder) throws -> [ContentPart] {
-        AssistantEditLog.keepOriginal(folder)
+        AssistantEditLog.keepBefore(folder)
         let old = try folder.readManifest().printPrep ?? PrintPrep()
         let (before, _) = try AssistantEditLog.snapshot(folder: folder)
         var prep = old, notes: [String] = [], title = args["title"]?.string ?? name
@@ -439,7 +471,7 @@ extension AssistantToolbox {
     }
 
     private func setScale(_ args: JSONValue, folder: SessionFolder) async throws -> [ContentPart] {
-        AssistantEditLog.keepOriginal(folder)
+        AssistantEditLog.keepBefore(folder)
         let manifest = try folder.readManifest(), old = manifest.effectiveScale
         let (before, _) = try AssistantEditLog.snapshot(folder: folder)
         let saved = AssistantEdit.ScaleState(manifest)

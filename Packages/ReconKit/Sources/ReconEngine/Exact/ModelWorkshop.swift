@@ -329,7 +329,7 @@ public enum ModelWorkshop {
         guard let id = old.exactModel, var exact = try current(id, folder: folder), var model = exact.model else {
             throw ShapeError("la pieza que se imprime no tiene medidas que cambiar")
         }
-        AssistantEditLog.keepOriginal(folder)
+        AssistantEditLog.keepBefore(folder)
         let (before, _) = try AssistantEditLog.snapshot(folder: folder)
         var notes: [String] = []
         for (name, value) in changes.sorted(by: { $0.key < $1.key }) {

@@ -219,7 +219,7 @@ public enum Guide {
                 "**En vivo**: con la app abierta ves qué hace, qué foto está mirando y el borrador de la pieza cambiando en el visor.",
                 "**Qué revisar**: lo que la IA dio por supuesto, lo que no se ve en las fotos y lo que conviene comprobar en la pieza real. «Ver» lo señala en el visor.",
                 "**Medidas de la pieza**: para corregirla, escribe el número bueno y pulsa «Aplicar». Las medidas que pongas tú, la IA no las vuelve a mover.",
-                "**Línea de tiempo**: cada cambio, quién lo hizo, por qué y cómo quedó. «Ver así» enseña la pieza en ese momento; «Volver aquí…» deshace lo posterior. La malla escaneada no se toca nunca.",
+                "**Línea de tiempo**: cada cambio, quién lo hizo, por qué y cómo quedó. «Ver cómo ha evolucionado» (o el botón Evolución del visor) la recorre paso a paso, del escaneo a la de ahora, con los borradores del modelo; «Qué cambió» pinta en naranja lo añadido y en azul lo quitado. «Volver aquí…» deshace lo posterior. La malla escaneada no se toca nunca.",
                 "El tamaño depende de la escala: si puedes, mide A–B y C–D de la hoja, o cualquier medida de la pieza, y díselo a la IA.",
             ],
             note: "En «Permisos» decides si puede cambiar la pieza y ver las fotos. Lo que mire se envía al servicio de la IA que uses, con tu cuenta."),

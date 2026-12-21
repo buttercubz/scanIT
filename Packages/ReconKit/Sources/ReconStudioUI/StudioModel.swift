@@ -242,22 +242,58 @@ public final class StudioModel {
 
     /// Otra cosa que enseñar en el visor en lugar de la pieza actual: el borrador de la IA o la pieza en otro momento.
     public struct StagePreview: Equatable, Sendable {
-        public enum Source: Hashable, Sendable { case draft, history(String) }
+        public enum Source: Hashable, Sendable {
+            case draft, history(String)
+            /// La pieza en un momento, pintada según cuánto cambió desde otro.
+            case change(from: String, to: String)
+        }
         public var session: URL
         public var source: Source
         public var title: String
     }
-    /// Momento de la línea de tiempo que el usuario está mirando.
-    public var timelinePreview: StagePreview?
+    /// Recorrido por los momentos de la pieza en el visor (nil: se ve la de ahora).
+    public struct EvolutionView: Equatable, Sendable {
+        public enum Mode: String, CaseIterable, Sendable { case shape, change, total }
+        public var session: URL
+        public var step: String
+        public var mode: Mode = .shape
+        public var playing = false
+    }
+    public var evolution: EvolutionView?
+
+    /// Los momentos del escaneo que se ve.
+    public var evolutionSteps: [EvolutionStep] { ai.folder == selected?.folder ? ai.steps : [] }
+
+    /// Abre el recorrido en un momento (o desde el principio, andando).
+    public func showEvolution(at step: String? = nil) {
+        guard let id = selectedID, let first = evolutionSteps.first else { return }
+        detailMode = .model
+        evolution = .init(session: id, step: step ?? first.id, mode: evolution?.mode ?? .shape, playing: step == nil && evolutionSteps.count > 1)
+    }
+
+    /// Adelante o atrás; al llegar al final se para.
+    public func moveEvolution(_ n: Int) {
+        let steps = evolutionSteps
+        guard let now = evolution, let i = steps.firstIndex(where: { $0.id == now.step }) else { return }
+        let next = min(max(i + n, 0), steps.count - 1)
+        evolution?.step = steps[next].id
+        if next == steps.count - 1 { evolution?.playing = false }
+    }
     /// Punto señalado en el visor (mm, sistema del STL).
     public var stageMark: SIMD3<Double>?
 
     /// Lo que manda en el visor: lo que eligió el usuario o, si la IA está dibujando, su borrador.
     public var stagePreview: StagePreview? {
-        if let t = timelinePreview, t.session == selectedID { return t }
+        if let e = evolution, e.session == selectedID, let i = evolutionSteps.firstIndex(where: { $0.id == e.step }) {
+            let steps = evolutionSteps
+            // El primero no tiene con qué compararse.
+            let source: StagePreview.Source = e.mode == .shape || i == 0 ? .history(e.step) : .change(from: steps[e.mode == .change ? i - 1 : 0].id, to: e.step)
+            return StagePreview(session: e.session, source: source, title: steps[i].title)
+        }
         guard followAI, let id = selectedID, ai.isLive, ai.draftStamp != nil,
               let last = ai.activity?.steps.last(where: { ["build_model", "edit_model", "fit_model", "apply_model", "use_model", "import_model", "undo_edit", "edit_mesh", "clean_remnants", "apply_print_fix", "perfect_shape"].contains($0.tool) }),
-              ["build_model", "edit_model", "fit_model"].contains(last.tool) else { return nil }
+              // Mientras se aplica (unos segundos) sigue el borrador: es lo que va a quedar.
+              ["build_model", "edit_model", "fit_model"].contains(last.tool) || (last.tool == "apply_model" && last.finishedAt == nil) else { return nil }
         return StagePreview(session: id, source: .draft, title: "Borrador de \(ai.activity?.clientName ?? "la IA")")
     }
 
@@ -554,7 +590,7 @@ public final class StudioModel {
         guard id != selectedID else { return }
         selectedID = id
         pickedPoints = []
-        timelinePreview = nil
+        evolution = nil
         stageMark = nil
         if let folder = selected?.folder { ai.load(folder: folder) }
         loadCachedQuality()

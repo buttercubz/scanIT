@@ -99,10 +99,11 @@ public enum AssistantEditLog {
         for old in edits.dropLast(40) { ExactModel.remove(folder, id: old.id, in: .history) }
     }
 
-    /// Antes del primer cambio, la pieza tal como la dejó el escaneo.
-    public static func keepOriginal(_ folder: SessionFolder) {
-        guard load(folder).allSatisfy(\.undone), ExactModel.load(folder, id: "E0", in: .history) == nil else { return }
-        keep("E0", folder: folder)
+    /// La pieza tal como está antes de cambiarla ("E0", el escaneo, si aún no la ha cambiado nadie), si no se guardó ya.
+    public static func keepBefore(_ folder: SessionFolder) {
+        let id = load(folder).last { !$0.undone }?.id ?? "E0"
+        guard ExactModel.load(folder, id: id, in: .history) == nil else { return }
+        keep(id, folder: folder)
     }
 
     /// La pieza que se imprime ahora, guardada con su sitio (sigue valiendo si se vuelve a procesar).
@@ -333,7 +334,7 @@ extension AssistantToolbox {
     }
 
     private func applyEdit(_ name: String, _ args: JSONValue, folder: SessionFolder) async throws -> [ContentPart] {
-        AssistantEditLog.keepOriginal(folder)
+        AssistantEditLog.keepBefore(folder)
         let manifest = try folder.readManifest()
         let (before, _) = try AssistantEditLog.snapshot(folder: folder)
         // Retoque local: desviación máxima en la zona antes (y después, al final).

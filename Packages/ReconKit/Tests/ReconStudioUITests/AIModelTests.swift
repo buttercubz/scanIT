@@ -44,6 +44,38 @@ struct AIModelTests {
         #expect(model.activity?.steps.count == 1 && model.notes?.summary == "Lista.")
     }
 
+    /// El recorrido por los momentos de la pieza: adelante, atrás, qué se compara con qué y qué pasa al llegar al final.
+    @Test func theEvolutionPlayerStepsThroughWhatWasKept() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "scanit-evo-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = try makeFolder("A", root: root), shelf = folder.exportsDirectory.appending(path: "ai_history")
+        try FileManager.default.createDirectory(at: shelf, withIntermediateDirectories: true)
+        for id in ["E0", "D1", "D2"] { try Data().write(to: shelf.appending(path: "\(id).mesh")) }
+        let day = Date(timeIntervalSince1970: 1_800_000_000)
+        try ScanJSON.encoder().encode([1, 2, 3].map { EvolutionStep(id: "D\($0)", date: day.addingTimeInterval(Double($0)), title: "Paso \($0)", author: "Claude", tool: "edit_model", photoError: 0.3 - 0.05 * Double($0)) })
+            .write(to: Evolution.draftsURL(folder))
+        let studio = StudioModel(sessionsRoot: root)
+        studio.select(try #require(studio.sessions.first?.id))
+        studio.ai.reload()
+        #expect(studio.evolutionSteps.map(\.id) == ["E0", "D1", "D2"]) // D3 no guardó su forma: no se ofrece
+        #expect(studio.stagePreview == nil)
+
+        studio.showEvolution()
+        #expect(studio.evolution?.playing == true && studio.stagePreview?.source == .history("E0"))
+        studio.evolution?.mode = .change
+        #expect(studio.stagePreview?.source == .history("E0")) // el primero no tiene con qué compararse
+        studio.moveEvolution(1)
+        studio.moveEvolution(1)
+        #expect(studio.stagePreview?.source == .change(from: "D1", to: "D2") && studio.evolution?.playing == false)
+        studio.evolution?.mode = .total
+        #expect(studio.stagePreview?.source == .change(from: "E0", to: "D2"))
+        studio.moveEvolution(5)
+        #expect(studio.evolution?.step == "D2")
+        #expect(EvolutionBar.detail(studio.evolutionSteps, 2).contains("0.25 → 0.20 mm") || EvolutionBar.detail(studio.evolutionSteps, 2).contains("0,25 → 0,20 mm"))
+        studio.evolution = nil
+        #expect(studio.stagePreview == nil)
+    }
+
     @Test func goingBackCountsWhatIsUndone() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "scanit-ia-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

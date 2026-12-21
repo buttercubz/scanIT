@@ -16,6 +16,10 @@ public struct OBJModel: Sendable {
     /// Índice de material por triángulo.
     public var triangleMaterials: [UInt16]
     public var materials: [OBJMaterial]
+
+    public init(mesh: TriangleMesh, uvs: [SIMD2<Float>], cornerUVIndices: [UInt32], triangleMaterials: [UInt16], materials: [OBJMaterial]) {
+        (self.mesh, self.uvs, self.cornerUVIndices, self.triangleMaterials, self.materials) = (mesh, uvs, cornerUVIndices, triangleMaterials, materials)
+    }
 }
 
 /// Lector de OBJ por bytes (sin `String.split`): las mallas `.raw` de RealityKit pueden tener millones de caras.

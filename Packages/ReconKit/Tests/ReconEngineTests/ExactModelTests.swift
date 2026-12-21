@@ -177,6 +177,70 @@ struct ExactModelTests {
         #expect(try folder.readManifest().printPrep?.exactModel == "M1")
     }
 
+    @Test("Cada borrador y cada cambio queda como un momento que se puede ver, en orden y sin lo deshecho")
+    func evolution() async throws {
+        let folder = try Self.session()
+        defer { try? FileManager.default.removeItem(at: folder.root) }
+        let box = AssistantToolbox(context: try Diagnostics.run(folder: folder, renderImages: false), photosAllowed: true)
+        box.author = "Claude"
+        func call(_ name: String, _ json: String) async { _ = await box.execute(ToolCall(id: "1", name: name, argumentsJSON: Data(json.utf8))) }
+        func steps() -> [EvolutionStep] { Evolution.steps(folder, edits: AssistantEditLog.load(folder)) }
+        #expect(steps().isEmpty)
+        await call("build_model", #"{"view":"none","model":{"params":{"d":{"value":12,"note":"diámetro"}},"parts":[{"id":"cuerpo","shape":"cylinder","from":[0,0,0],"to":[0,0,24],"r":"d/2"}]}}"#)
+        await call("edit_model", #"{"view":"none","set_parts":[{"id":"tapa_superior","shape":"cylinder","from":[0,0,23],"to":[0,0,30],"r":4}]}"#)
+        await call("edit_model", #"{"view":"none","set_params":{"d":14}}"#)
+        await call("apply_model", #"{"title":"Bote exacto","reason":"r"}"#)
+        await call("edit_model", #"{"view":"none","remove_parts":["tapa_superior"]}"#)
+        await call("apply_model", #"{"title":"Sin tapa","reason":"r"}"#)
+        #expect(steps().map(\.id) == ["E0", "D1", "D2", "D3", "E1", "D4", "E2"])
+        #expect(steps().map(\.title) == ["Escaneo original", "Primer modelo (1 parte)", "Añade tapa superior", "Cambia diámetro", "Bote exacto", "Quita tapa superior", "Sin tapa"])
+        #expect(steps()[2].author == "Claude" && steps()[2].isDraft && steps()[2].sizeMillimeters.map { abs($0[2] - 30) < 0.05 } == true)
+
+        // De un momento a otro: la tapa es nueva, y el resto sigue igual.
+        let d = try #require(Evolution.difference(folder, from: "D1", to: "D2"))
+        #expect(d.distances.count == d.mesh.triangleCount && d.changedFraction > 0.1 && d.changedFraction < 0.35 && abs(d.largest - 6) < 0.3)
+        #expect(d.distances.allSatisfy { $0 > -0.15 }) // nada quitado
+        let back = try #require(Evolution.difference(folder, from: "D3", to: "D2"))
+        #expect(back.distances.contains { abs($0 + 1) < 0.1 } && !back.distances.contains { $0 > 0.15 }) // 1 mm menos de radio
+        #expect(try #require(Evolution.difference(folder, from: "D2", to: "D2")).changedFraction == 0)
+
+        // Lo deshecho deja de ser parte del camino, y el siguiente cambio sale de donde se volvió.
+        await call("undo_edit", #"{"id":"last"}"#)
+        #expect(steps().map(\.id) == ["E0", "D1", "D2", "D3", "E1", "D4"])
+    }
+
+    @Test("Un modelo exacto se pinta con los colores del escaneo, sin huecos ni triángulos que crucen de un recorte a otro")
+    func paintsTheExactMesh() throws {
+        // Escaneo: un plano de 20 × 20 mm en dos recortes de la textura (x < 10 y x > 10), algo ondulado.
+        var scan = TriangleMesh(positions: [], indices: []), uvs: [SIMD2<Float>] = []
+        func image(_ x: Double, _ y: Double, _ right: Bool) -> SIMD2<Float> { SIMD2(Float((right ? 0.6 : 0) + (x - (right ? 10 : 0)) / 10 * 0.4), Float(y / 20)) }
+        for i in 0..<20 { for j in 0..<20 {
+            let right = i >= 10, base = UInt32(scan.positions.count)
+            for (x, y) in [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)] {
+                scan.positions.append([Float(x), Float(y), 0.2 * Float(sin(Double(x + y)))])
+                uvs.append(image(Double(x), Double(y), right))
+            }
+            scan.indices += [0, 1, 2, 0, 2, 3].map { base + $0 }
+        } }
+        let obj = OBJModel(mesh: scan, uvs: uvs, cornerUVIndices: scan.indices, triangleMaterials: Array(repeating: 0, count: scan.triangleCount), materials: [])
+        // Modelo: dos triángulos enormes, y otro lejos que no sale en ninguna foto.
+        let exact: [SIMD3<Double>] = [[0, 0, 0.1], [20, 0, 0.1], [20, 20, 0.1], [0, 20, 0.1], [50, 0, 0], [60, 0, 0], [50, 10, 0]]
+        let frame = PartFrame(rotation: simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), scale: 1, translation: .zero, factor: 1, source: .markers, alignedToSheet: true)
+        let painted = try #require(ViewerLayers.painted(exact, [0, 1, 2, 0, 2, 3, 4, 5, 6], with: obj, at: scan.positions.map { SIMD3<Double>($0) }, frame: frame))
+        var area = 0.0, wrong = 0.0
+        for t in 0..<painted.mesh.triangleCount {
+            let (a, b, c) = painted.mesh.triangle(t), size = Double(simd_length(simd_cross(b - a, c - a))) / 2
+            area += size
+            #expect(max(a.x, b.x, c.x) <= 20)
+            let u = (0..<3).map { painted.uvs[Int(painted.cornerUVIndices[3 * t + $0])] }
+            #expect(max(simd_distance(u[0], u[1]), simd_distance(u[1], u[2]), simd_distance(u[2], u[0])) < 0.1) // ninguno cruza la imagen
+            let m = (a + b + c) / 3, expected = image(Double(m.x), Double(m.y), m.x > 10)
+            if simd_distance((u[0] + u[1] + u[2]) / 3, expected) > 0.01 { wrong += size }
+        }
+        #expect(abs(area - 400) < 0.5) // la cara entera, sin huecos
+        #expect(wrong < 4, "\(wrong) mm² con otro color") // solo pegado a la costura
+    }
+
     @Test("Dice dónde falta algo que se ve en las fotos y el modelo no tiene")
     func missingPartIsReported() throws {
         let real = try ShapeSolid(Self.model(Self.truth, extra: #",{"id":"asa","shape":"box","center":[-34,0,9],"size":[12,8,8]}"#)), cameras = Self.cameras()

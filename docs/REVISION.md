@@ -1091,3 +1091,22 @@ fotos, 97 % de acuerdo con el TrueDepth, 68 llamadas) y apuntó lo que le estorb
 
 Pendiente: no se ha repetido la prueba a ciegas con estos cambios ni se ha probado con Codex o Gemini. Un test del enlace en vivo
 (`previewStateIncrementalSyncAndFeedback`) falló una vez con el Mac compilando y no se ha podido reproducir en 14 repeticiones.
+
+
+## Ver cómo evoluciona la pieza (petición del usuario)
+
+- La línea de tiempo era una lista. Ahora, además, **se recorre en el visor**: botón «Evolución» junto al encuadre, o «Ver cómo ha
+  evolucionado» en el panel IA. Barra con reproducir, adelante y atrás, los momentos en una línea que se arrastra, quién lo hizo, el
+  error frente a las fotos (antes → ahora) y el tamaño.
+- **También los borradores** (`Evolution`): antes, una pieza rehecha en veinte pasos salía como un solo cambio. Cada `build_model`,
+  `edit_model` y `fit_model` guarda su forma en `exports/ai_history/` (0,5–2 MB; los 40 últimos) con un título hecho a partir de lo que
+  cambió («Añade cubo y ranura alta»). En el panel van plegados bajo el cambio al que llevaron.
+- **Qué cambió**: la pieza pintada en naranja (añadido) y azul (quitado) respecto al paso anterior o al inicio, con la parte de la
+  superficie que se movió más de 0,15 mm.
+- Antes de cada cambio se guarda cómo estaba la pieza, también si venía de cambios anteriores a esta función. De los cambios viejos
+  solo hay texto: se dice.
+- Encontrado al verlo en pantalla: con «Textura», un modelo exacto salía negro con los bordes blancos (la malla del escaneo pegada
+  encima no sigue las aristas vivas). Ahora se pinta el propio modelo con los colores del escaneo (`ViewerLayers.painted`).
+- «Aplicar el cambio» salía en Medidas sin haber tocado nada, por el redondeo del campo. Mientras se aplica un modelo se sigue
+  viendo el borrador, no el escaneo de antes.
+- Comprobado en pantalla con la app y copias de dos escaneos (soplador y bote): modo en vivo, recorrido, diferencias y textura.

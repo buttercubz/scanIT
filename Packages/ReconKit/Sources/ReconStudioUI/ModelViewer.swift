@@ -119,6 +119,24 @@ enum MeshEntityBuilder {
         return ModelEntity(mesh: try await MeshResource(from: [d]), materials: [material])
     }
 
+    /// La pieza pintada según lo que cambió: naranja, añadido; azul, quitado; gris, igual.
+    @MainActor
+    static func change(_ d: Evolution.Difference) async throws -> ModelEntity {
+        let (split, faces) = await Task.detached(priority: .userInitiated) { () -> ((positions: [SIMD3<Float>], normals: [SIMD3<Float>], indices: [UInt32]), [UInt32]) in
+            let steps: [Float] = [-1, -0.4, -0.15, 0.15, 0.4, 1]
+            return (creased(d.mesh), d.distances.map { v in UInt32(steps.firstIndex { v < $0 } ?? steps.count) })
+        }.value
+        var m = MeshDescriptor(name: "change")
+        m.positions = MeshBuffers.Positions(split.positions)
+        m.normals = MeshBuffers.Normals(split.normals)
+        m.primitives = .triangles(split.indices)
+        m.materials = .perFace(faces)
+        let colors: [NSColor] = [.init(red: 0.05, green: 0.25, blue: 0.85, alpha: 1), .init(red: 0.25, green: 0.5, blue: 1, alpha: 1), .init(red: 0.6, green: 0.75, blue: 1, alpha: 1),
+                                 .init(white: 0.8, alpha: 1),
+                                 .init(red: 1, green: 0.8, blue: 0.5, alpha: 1), .init(red: 1, green: 0.6, blue: 0.15, alpha: 1), .init(red: 0.95, green: 0.35, blue: 0, alpha: 1)]
+        return ModelEntity(mesh: try await MeshResource(from: [m]), materials: colors.map { SimpleMaterial(color: $0, roughness: 0.6, isMetallic: false) })
+    }
+
     /// Normales suaves en las curvas y separadas en las aristas vivas (más de 35°): suavizándolas todas, una pieza de caras planas
     /// con pocos triángulos salía con sombras raras, como de goma.
     nonisolated static func creased(_ mesh: TriangleMesh, degrees: Float = 35) -> (positions: [SIMD3<Float>], normals: [SIMD3<Float>], indices: [UInt32]) {

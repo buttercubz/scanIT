@@ -177,7 +177,8 @@ struct MeasuresSection: View {
         return text.prefix(1).uppercased() + text.dropFirst()
     }
 
-    var changed: [String: Double] { draft.filter { exact.model?.params[$0.key]?.value != $0.value } }
+    /// Solo lo que se nota en el campo: al pasar por él se redondea a dos decimales, y eso no es un cambio.
+    var changed: [String: Double] { draft.filter { k, v in exact.model?.params[k].map { abs($0.value - v) >= 0.0051 } ?? false } }
 
     var body: some View {
         if let shape = exact.model {
@@ -246,25 +247,39 @@ struct AITimelineSection: View {
     @ViewState private var confirmBack: String?
 
     var body: some View {
-        let edits = model.ai.edits, now = edits.last { !$0.undone }?.id ?? "E0"
+        let edits = model.ai.edits, now = edits.last { !$0.undone }?.id ?? "E0", steps = model.evolutionSteps
         Section {
-            if edits.isEmpty {
-                Text("Aún no hay cambios. Cada mejora de la IA (y cada medida que corrijas) quedará aquí, con su antes y su después.")
+            if edits.isEmpty, steps.isEmpty {
+                Text("Aún no hay cambios. Cada paso de la IA (y cada medida que corrijas) quedará aquí, y podrás ver en el visor cómo evoluciona la pieza.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
-                ForEach(edits.reversed()) { edit in
+                if steps.count > 1 {
+                    Button { model.showEvolution() } label: {
+                        Label("Ver cómo ha evolucionado", systemImage: "play.fill").frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.large)
+                    .help("Recorre en el visor los \(steps.count) momentos de la pieza, del escaneo a la de ahora")
+                } else {
+                    Text("De estos cambios solo se guardó el texto. Desde el próximo cambio podrás ver en el visor cómo evoluciona la pieza.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                DraftsRow(title: "Borrador en curso", steps: drafts(steps, after: edits.last?.date, until: nil), viewing: model.evolution?.step) { model.showEvolution(at: $0) }
+                ForEach(Array(edits.enumerated().reversed()), id: \.element.id) { i, edit in
                     TimelineRow(title: edit.title, subtitle: "\(edit.author ?? "La IA") · \(edit.date.formatted(date: .abbreviated, time: .shortened))", reason: edit.reason,
                                 changes: Self.changes(edit), symbol: Self.symbol(edit.tool), isNow: edit.id == now, undone: edit.undone,
-                                viewing: viewing(edit.id), canView: hasMesh(edit.id), canGoBack: !edit.undone && edit.id != now,
-                                view: { toggle(edit.id, edit.title) }, back: { confirmBack = edit.id })
+                                viewing: viewing(edit.id), canView: steps.contains { $0.id == edit.id }, canGoBack: !edit.undone && edit.id != now,
+                                view: { toggle(edit.id) }, back: { confirmBack = edit.id })
+                    DraftsRow(title: "Pasos del modelo", steps: drafts(steps, after: i > 0 ? edits[i - 1].date : nil, until: edit.date), viewing: model.evolution?.step) {
+                        model.showEvolution(at: $0)
+                    }
                 }
                 TimelineRow(title: "Escaneo original", subtitle: "Antes de los cambios", reason: "", changes: edits.first?.before.map { Self.size($0) } ?? "",
-                            symbol: "camera.viewfinder", isNow: now == "E0", undone: false, viewing: viewing("E0"), canView: hasMesh("E0"), canGoBack: now != "E0",
-                            view: { toggle("E0", "Escaneo original") }, back: { confirmBack = "E0" })
+                            symbol: "camera.viewfinder", isNow: now == "E0", undone: false, viewing: viewing("E0"), canView: steps.first?.id == "E0", canGoBack: now != "E0",
+                            view: { toggle("E0") }, back: { confirmBack = "E0" })
             }
         } header: { Text("Línea de tiempo") }
         .confirmationDialog(backTitle, isPresented: Binding(get: { confirmBack != nil }, set: { if !$0 { confirmBack = nil } }), presenting: confirmBack) { id in
-            Button("Volver aquí", role: .destructive) { model.timelinePreview = nil; model.ai.goBack(to: id) }
+            Button("Volver aquí", role: .destructive) { model.evolution = nil; model.ai.goBack(to: id) }
             Button("Cancelar", role: .cancel) {}
         } message: { id in
             Text("Se deshacen: " + model.ai.editsAfter(id).map { "«\($0.title)»" }.joined(separator: ", ") + ". La malla escaneada no se toca.")
@@ -276,11 +291,12 @@ struct AITimelineSection: View {
         return n == 1 ? "¿Deshacer el último cambio?" : "¿Volver a este punto y deshacer \(n) cambios?"
     }
 
-    private func hasMesh(_ id: String) -> Bool { FileManager.default.fileExists(atPath: ExactModel.url(item.folder, id, .history).path) }
-    private func viewing(_ id: String) -> Bool { model.timelinePreview?.session == item.id && model.timelinePreview?.source == .history(id) }
-    private func toggle(_ id: String, _ title: String) {
-        model.timelinePreview = viewing(id) ? nil : .init(session: item.id, source: .history(id), title: title)
-        model.detailMode = .model
+    private func viewing(_ id: String) -> Bool { model.evolution?.step == id }
+    private func toggle(_ id: String) { if viewing(id) { model.evolution = nil } else { model.showEvolution(at: id) } }
+
+    /// Los borradores que hubo entre dos cambios.
+    private func drafts(_ steps: [EvolutionStep], after: Date?, until: Date?) -> [EvolutionStep] {
+        steps.filter { $0.isDraft && $0.date > (after ?? .distantPast) && $0.date <= (until ?? .distantFuture) }
     }
 
     static func symbol(_ tool: String) -> String {
@@ -306,6 +322,35 @@ struct AITimelineSection: View {
         }
         if let error = e.photoError { parts.append(String(format: "error en fotos %.2f mm", error)) }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+}
+
+/// Los borradores por los que pasó el modelo antes de un cambio, plegados: son muchos y pequeños.
+struct DraftsRow: View {
+    let title: String
+    let steps: [EvolutionStep]
+    let viewing: String?
+    let show: (String) -> Void
+
+    var body: some View {
+        if !steps.isEmpty {
+            DisclosureGroup {
+                ForEach(steps.reversed()) { s in
+                    Button { show(s.id) } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Image(systemName: viewing == s.id ? "eye.fill" : "circle.fill").font(.system(size: viewing == s.id ? 9 : 5)).frame(width: 12)
+                                .foregroundStyle(viewing == s.id ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                            Text(s.title).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                            if let e = s.photoError { Text(String(format: "%.2f mm", e)).monospacedDigit().foregroundStyle(.secondary) }
+                        }
+                        .font(.caption)
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Verlo en el visor")
+                }
+            } label: { Text("\(title) (\(steps.count))").font(.caption).foregroundStyle(.secondary) }
+        }
     }
 }
 

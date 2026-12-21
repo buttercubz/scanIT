@@ -76,6 +76,15 @@ struct ModelStage: View {
     @ViewState private var previewEntity: ModelEntityBox?
     @ViewState private var previewRays: RayMesh?
     @ViewState private var previewKey: PreviewKey?
+    @ViewState private var previewChange: Evolution.Difference?
+    /// Momentos ya preparados, para recorrerlos sin esperar (los últimos: cada uno son decenas de MB).
+    @ViewState private var previewCache: [(key: PreviewKey, shown: Prepared)] = []
+
+    struct Prepared {
+        var entity: ModelEntityBox
+        var rays: RayMesh
+        var change: Evolution.Difference?
+    }
     @ViewState private var mark: EntityBox?
 
     struct PreviewKey: Hashable {
@@ -89,7 +98,8 @@ struct ModelStage: View {
     /// Se está viendo otra cosa que la pieza actual (mientras se prepara la siguiente versión del borrador sigue la anterior).
     var showingPreview: Bool {
         guard let wanted = wantedPreview, let shown = previewKey, previewEntity != nil else { return false }
-        return shown.session == wanted.session && shown.source == wanted.source
+        // En el recorrido, mientras llega el momento siguiente sigue el anterior: sin esto asomaba la pieza de ahora entre uno y otro.
+        return shown.session == wanted.session && (shown.source == wanted.source || (model.evolution != nil && shown.source != .draft))
     }
 
     var surface: SurfaceLayer { SurfaceLayer(rawValue: surfaceRaw) ?? .texture }
@@ -172,19 +182,25 @@ struct ModelStage: View {
             if loaded != nil, !model.selectedIsReconstructing { layerControls.padding(14) }
         }
         .overlay(alignment: .bottomLeading) {
-            if loaded != nil, !model.selectedIsReconstructing { InfoCapsule(item: item, points: model.pickedPoints).padding(14) }
+            if loaded != nil, !model.selectedIsReconstructing, model.evolution == nil { InfoCapsule(item: item, points: model.pickedPoints).padding(14) }
         }
         .overlay(alignment: .bottomTrailing) {
             if loaded != nil, surface == .coverage, !model.selectedIsReconstructing { CoverageLegend(busy: coverageBusy).padding(14) }
         }
+        .overlay(alignment: .bottom) {
+            if loaded != nil, !model.selectedIsReconstructing, model.evolution != nil {
+                EvolutionBar(ready: showingPreview && previewKey == wantedPreview, change: previewChange).padding(14)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy, value: model.evolution == nil)
+        .task(id: model.evolution?.playing) { await playEvolution() }
         .overlay(alignment: .top) {
-            if loaded != nil, !model.selectedIsReconstructing, let preview = model.stagePreview, showingPreview {
+            if loaded != nil, !model.selectedIsReconstructing, let preview = model.stagePreview, preview.source == .draft, showingPreview {
                 HStack(spacing: 8) {
-                    Image(systemName: preview.source == .draft ? "sparkles" : "clock.arrow.circlepath").symbolEffect(.pulse, isActive: preview.source == .draft)
-                    Text(preview.source == .draft ? "\(preview.title), en vivo" : "Así quedó: \(preview.title)").lineLimit(1)
-                    Button("Ver la actual") {
-                        if preview.source == .draft { model.followAI = false } else { model.timelinePreview = nil }
-                    }
+                    Image(systemName: "sparkles").symbolEffect(.pulse)
+                    Text("\(preview.title), en vivo").lineLimit(1)
+                    Button("Ver la actual") { model.followAI = false }
                     .controlSize(.small)
                 }
                 .font(.callout)
@@ -275,9 +291,19 @@ struct ModelStage: View {
                 }
                 .padding(10)
                 .glassEffect(.regular, in: .rect(cornerRadius: 14))
-                Button { reframe += 1 } label: { Label("Encuadrar", systemImage: "scope").labelStyle(.iconOnly).frame(width: 22, height: 18) }
-                    .buttonStyle(.glass)
-                    .help("Volver a encuadrar la pieza")
+                HStack(spacing: 4) {
+                    Button { reframe += 1 } label: { Label("Encuadrar", systemImage: "scope").labelStyle(.iconOnly).frame(width: 22, height: 18) }
+                        .buttonStyle(.glass)
+                        .help("Volver a encuadrar la pieza")
+                    if model.evolutionSteps.count > 1 {
+                        Button { if model.evolution == nil { model.showEvolution() } else { model.evolution = nil } } label: {
+                            Label("Evolución", systemImage: "clock.arrow.circlepath").frame(height: 18)
+                        }
+                        .buttonStyle(.glass)
+                        .tint(model.evolution != nil ? .accentColor : nil)
+                        .help("Ver cómo ha ido cambiando la pieza, del escaneo a la de ahora")
+                    }
+                }
             }
         }
     }
@@ -355,19 +381,60 @@ struct ModelStage: View {
     }
 
     private func loadPreview() async {
-        guard let key = wantedPreview else { previewEntity = nil; previewRays = nil; previewKey = nil; return }
+        guard let key = wantedPreview else { previewEntity = nil; previewRays = nil; previewKey = nil; previewChange = nil; previewCache = []; return }
+        guard key.session == item.id else { return }
+        if let shown = await prepared(key), !Task.isCancelled {
+            previewEntity = shown.entity
+            previewRays = shown.rays
+            previewChange = shown.change
+            previewKey = key
+        }
+        // El siguiente, por adelantado.
+        if model.evolution != nil, let next = nextPreview(after: key), !Task.isCancelled { _ = await prepared(next) }
+    }
+
+    private func nextPreview(after key: PreviewKey) -> PreviewKey? {
+        let steps = model.evolutionSteps
+        guard let e = model.evolution, let i = steps.firstIndex(where: { $0.id == e.step }), i + 1 < steps.count else { return nil }
+        let to = steps[i + 1].id
+        return PreviewKey(session: key.session, source: e.mode == .shape ? .history(to) : .change(from: steps[e.mode == .change ? i : 0].id, to: to), stamp: nil)
+    }
+
+    private func prepared(_ key: PreviewKey) async -> Prepared? {
+        if let hit = previewCache.first(where: { $0.key == key })?.shown { return hit }
         let folder = item.folder, source = key.source
-        guard key.session == item.id,
-              let (mesh, rays) = await Task.detached(priority: .userInitiated, operation: { () -> (TriangleMesh, RayMesh)? in
-                  let m: TriangleMesh? = switch source {
-                  case .draft: ViewerLayers.previewMesh(folder: folder, id: ExactModel.draftID, shelf: .exact)
-                  case .history(let id): ViewerLayers.previewMesh(folder: folder, id: id, shelf: .history)
-                  }
-                  return m.map { ($0, RayMesh(mesh: $0)) }
-              }).value, !Task.isCancelled, let entity = try? await MeshEntityBuilder.isolated(mesh), !Task.isCancelled else { return }
-        previewEntity = ModelEntityBox(entity: entity)
-        previewRays = rays
-        previewKey = key
+        let made = await Task.detached(priority: .userInitiated) { () -> (TriangleMesh, RayMesh, Evolution.Difference?)? in
+            var change: Evolution.Difference?
+            let m: TriangleMesh?
+            switch source {
+            case .draft: m = ViewerLayers.previewMesh(folder: folder, id: ExactModel.draftID, shelf: .exact)
+            case .history(let id): m = ViewerLayers.previewMesh(folder: folder, id: id, shelf: .history)
+            case .change(let from, let to):
+                change = Evolution.difference(folder, from: from, to: to)
+                m = change?.mesh
+            }
+            return m.map { ($0, RayMesh(mesh: $0), change) }
+        }.value
+        guard let (mesh, rays, change) = made, !Task.isCancelled else { return nil }
+        let entity: ModelEntity? = if let change { try? await MeshEntityBuilder.change(change) } else { try? await MeshEntityBuilder.isolated(mesh) }
+        guard let entity, !Task.isCancelled else { return nil }
+        let shown = Prepared(entity: ModelEntityBox(entity: entity), rays: rays, change: change)
+        // El borrador en vivo cambia cada segundo: no se guarda.
+        if source != .draft {
+            previewCache.append((key, shown))
+            if previewCache.count > 8 { previewCache.removeFirst() }
+        }
+        return shown
+    }
+
+    /// Un momento cada segundo y pico, sin adelantarse a lo que ya se ve.
+    private func playEvolution() async {
+        while model.evolution?.playing == true, !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(1300))
+            while previewKey != wantedPreview, model.evolution?.playing == true, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(80)) }
+            guard !Task.isCancelled, model.evolution?.playing == true else { return }
+            model.moveEvolution(1)
+        }
     }
 
     private func loadMesh() async {

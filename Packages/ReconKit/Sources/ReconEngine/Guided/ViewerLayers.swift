@@ -172,6 +172,12 @@ public enum ViewerLayers {
             let pivot = SIMD3((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, lo.z)
             source = source.map { pivot + ($0 - pivot) * k }
         }
+        if prepared.report.exactModel != nil {
+            // Un modelo exacto tiene aristas y detalles que la malla del escaneo no sigue: pegada encima, asomaba lo de
+            // debajo por todas las aristas. Aquí se pinta el modelo con los colores del escaneo.
+            views.textured = painted(printed, indices, with: obj, at: source, frame: frame)
+            return views
+        }
         let grid = ClosestPointGrid(positions: printed, indices: indices)
         // Lo que la preparación movió más que esto ya no es la misma superficie (restos quitados, aleta aplanada): fuera.
         let maxDistance = max(3.0, 0.02 * simd_length(hi - lo))
@@ -202,6 +208,62 @@ public enum ViewerLayers {
         if hasMaterials { obj.triangleMaterials = keptMaterials }
         views.textured = obj
         return views
+    }
+
+    /// Una malla en mm pintada con la textura de otra casi igual: cada punto toma el color del punto más cercano.
+    static func painted(_ positions: [SIMD3<Double>], _ indices: [UInt32], with obj: OBJModel, at source: [SIMD3<Double>], frame: PartFrame,
+                        step: Double = 1.2, maxDistance: Double = 3) -> OBJModel? {
+        let n = obj.mesh.indices.count / 3
+        guard n > 0, obj.cornerUVIndices.count == 3 * n, obj.triangleMaterials.count == n, !obj.uvs.isEmpty else { return nil }
+        // Las caras planas son triángulos enormes: se parten hasta que cada uno cae en un trozo de foto.
+        let points = TriangleMesh(positions: positions.map { SIMD3<Float>($0) }, indices: indices).subdivided(longestEdge: step).positions.map { SIMD3<Double>($0) }
+        let grid = ClosestPointGrid(positions: source, indices: obj.mesh.indices), count = points.count / 3
+        /// Coordenadas de textura de `p` en el triángulo `t` del escaneo (fuera de él, siguiendo su plano).
+        @Sendable func uv(_ p: SIMD3<Double>, _ t: Int) -> SIMD2<Double>? {
+            let i = (0..<3).map { Int(obj.mesh.indices[3 * t + $0]) }, k = (0..<3).map { obj.cornerUVIndices[3 * t + $0] }
+            guard k.allSatisfy({ Int($0) < obj.uvs.count }) else { return nil }
+            let a = source[i[0]], e = source[i[1]] - a, f = source[i[2]] - a, q = p - a
+            let ee = simd_dot(e, e), ef = simd_dot(e, f), ff = simd_dot(f, f), qe = simd_dot(q, e), qf = simd_dot(q, f), d = ee * ff - ef * ef
+            guard d > 1e-14 else { return nil }
+            let v = min(3, max(-2, (ff * qe - ef * qf) / d)), w = min(3, max(-2, (ee * qf - ef * qe) / d))
+            let u0 = SIMD2<Double>(obj.uvs[Int(k[0])]), u1 = SIMD2<Double>(obj.uvs[Int(k[1])]), u2 = SIMD2<Double>(obj.uvs[Int(k[2])])
+            return u0 + (u1 - u0) * v + (u2 - u0) * w
+        }
+        let uvs = UnsafeMutableBufferPointer<SIMD2<Float>>.allocate(capacity: 3 * count), materials = UnsafeMutableBufferPointer<UInt16>.allocate(capacity: count)
+        uvs.initialize(repeating: .zero)
+        materials.initialize(repeating: .max) // sin color cerca
+        defer { uvs.deallocate(); materials.deallocate() }
+        nonisolated(unsafe) let outUV = uvs, outMaterial = materials
+        let all = points, chunk = 512
+        DispatchQueue.concurrentPerform(iterations: (count + chunk - 1) / chunk) { c in
+            for t in (c * chunk)..<min(count, (c + 1) * chunk) {
+                guard let hit = grid.closest(to: (all[3 * t] + all[3 * t + 1] + all[3 * t + 2]) / 3, maxDistance: maxDistance) else { continue }
+                var ok = true
+                for k in 0..<3 {
+                    let p = all[3 * t + k]
+                    guard let shared = uv(p, hit.triangle) else { ok = false; break }
+                    var best = shared
+                    // El punto más cercano a la propia esquina casa mejor con el triángulo de al lado, salvo si cae en otro
+                    // recorte de la textura: entonces el triángulo cruzaría la imagen entera.
+                    if let own = grid.closest(to: p, maxDistance: maxDistance), obj.triangleMaterials[own.triangle] == obj.triangleMaterials[hit.triangle],
+                       let u = uv(own.point, own.triangle), simd_distance(u, shared) < 0.006 { best = u }
+                    outUV[3 * t + k] = SIMD2<Float>(best)
+                }
+                if ok { outMaterial[t] = obj.triangleMaterials[hit.triangle] }
+            }
+        }
+        var out = OBJModel(mesh: TriangleMesh(positions: [], indices: []), uvs: [], cornerUVIndices: [], triangleMaterials: [], materials: obj.materials)
+        for t in 0..<count where materials[t] != .max {
+            for k in 0..<3 {
+                let i = UInt32(out.mesh.positions.count)
+                out.mesh.positions.append(SIMD3<Float>(frame.inverse(all[3 * t + k])))
+                out.uvs.append(uvs[3 * t + k])
+                out.mesh.indices.append(i)
+                out.cornerUVIndices.append(i)
+            }
+            out.triangleMaterials.append(materials[t])
+        }
+        return out.mesh.indices.isEmpty ? nil : out
     }
 
     static func vertexNormals(_ p: [SIMD3<Double>], _ indices: [UInt32]) -> [SIMD3<Double>] {

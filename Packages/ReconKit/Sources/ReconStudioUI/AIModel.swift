@@ -41,6 +41,8 @@ public final class AIModel {
     @ObservationIgnored private var lookImageName: String?
     /// Cambios de la pieza, del más antiguo al más nuevo.
     public private(set) var edits: [AssistantEdit] = []
+    /// Momentos de la pieza que se pueden ver: el escaneo, los borradores del modelo y los cambios.
+    public private(set) var steps: [EvolutionStep] = []
     /// Lo que dejó dicho para revisar.
     public private(set) var notes: AIReport?
     /// Versión exacta que se imprime, con sus medidas.
@@ -78,7 +80,7 @@ public final class AIModel {
     public func poll() {
         guard let folder else { return }
         let draft = ExactModel.directory(folder).appending(path: "\(ExactModel.draftID).mesh")
-        let now = [AIActivity.url(folder), AssistantEditLog.url(folder), AIReport.url(folder), folder.manifestURL, draft].map(Self.date)
+        let now = [AIActivity.url(folder), AssistantEditLog.url(folder), AIReport.url(folder), folder.manifestURL, draft, Evolution.draftsURL(folder)].map(Self.date)
         if now != stamps {
             let old = stamps.count == now.count ? stamps : [Date?](repeating: .distantPast, count: now.count)
             stamps = now
@@ -91,6 +93,7 @@ public final class AIModel {
                 if exact != version { exact = version }
             }
             if draftStamp != now[4] { draftStamp = now[4] }
+            if old[1] != now[1] || old[5] != now[5] { steps = Evolution.steps(folder, edits: edits) }
         }
         let live = activity?.isLive() ?? false
         if live != isLive { isLive = live }
