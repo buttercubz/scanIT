@@ -27,6 +27,10 @@ public struct ExactModel: Codable, Sendable, Equatable {
     public var medianError: Double?
     public var scanError: Double?
     public var fittedAt: Date?
+    /// Es la pieza que había antes de volver a procesar, conservada.
+    public var kept: Bool? = nil
+    /// Carpeta (dentro de `exports/`) con la malla de la que salió y su textura: de ahí toma los colores en el visor.
+    public var colors: String? = nil
 
     /// Dónde se guarda: las versiones de la pieza, o cómo quedó tras cada cambio (línea de tiempo).
     public enum Shelf: String, Sendable { case exact, history = "ai_history" }

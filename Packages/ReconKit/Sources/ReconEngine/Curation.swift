@@ -142,11 +142,11 @@ public enum Curation {
     public static func prune(shots allShots: [ShotRecord], quality: [Int: FrameQuality], options: Options = Options()) -> [Decision] {
         // Lo que el usuario excluyó a mano no compite: si ganara una ráfaga, se perderían las demás por una foto
         // que de todos modos no se va a usar.
-        func isManual(_ s: ShotRecord) -> Bool { s.excluded && s.exclusionReason == manualExclusionReason }
+        func isManual(_ s: ShotRecord) -> Bool { isDecided(s) }
         let shots = allShots.filter { !isManual($0) }
         var decisions: [Int: Decision] = Dictionary(shots.map { ($0.index, Decision(index: $0.index, keep: true, reason: nil)) },
                                                     uniquingKeysWith: { a, _ in a })
-        for s in allShots where isManual(s) { decisions[s.index] = Decision(index: s.index, keep: false, reason: manualExclusionReason) }
+        for s in allShots where isManual(s) { decisions[s.index] = Decision(index: s.index, keep: false, reason: s.exclusionReason) }
         let scored = shots.compactMap { quality[$0.index]?.laplacianVariance }.sorted()
         let median = scored.isEmpty ? 0 : scored[scored.count / 2]
 
@@ -219,13 +219,18 @@ public enum Curation {
     /// Motivo con el que la interfaz marca una foto excluida a mano.
     public static let manualExclusionReason = "Excluida a mano"
 
+    /// La descartó una persona: a mano en el Mac, o repitiéndola en el iPhone por salir movida.
+    static func isDecided(_ s: ShotRecord) -> Bool {
+        s.excluded && (s.exclusionReason == manualExclusionReason || s.exclusionReason == ShotRecord.repeatedReason)
+    }
+
     /// Aplica las decisiones al manifest. Las fotos que el usuario excluyó a mano siguen excluidas:
     /// la poda automática no deshace una decisión suya.
     public static func apply(_ decisions: [Decision], to manifest: inout SessionManifest) {
         let byIndex = Dictionary(decisions.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
         for i in manifest.shots.indices {
             guard let d = byIndex[manifest.shots[i].index] else { continue }
-            if manifest.shots[i].excluded, manifest.shots[i].exclusionReason == manualExclusionReason { continue }
+            if isDecided(manifest.shots[i]) { continue }
             manifest.shots[i].excluded = !d.keep
             manifest.shots[i].exclusionReason = d.keep ? nil : d.reason
         }

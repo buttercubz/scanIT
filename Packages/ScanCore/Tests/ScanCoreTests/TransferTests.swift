@@ -249,4 +249,29 @@ private final class ProgressBox: @unchecked Sendable {
         get { lock.lock(); defer { lock.unlock() }; return _value }
         set { lock.lock(); _value = newValue; lock.unlock() }
     }
+
+    /// El Mac rehace las máscaras: al volver a mandar el escaneo, el iPhone no pisa las suyas.
+    @Test func theMacKeepsItsOwnMasks() throws {
+        let root = try TestSupport.temporaryDirectory(), id = UUID()
+        var manifest = SessionManifest(name: "P", captureMode: .heif48)
+        manifest.sessionID = id
+        let folder = try SessionFolder.create(at: root.appending(path: id.uuidString), manifest: manifest)
+        let frame = Data([1, 2, 3]), mine = Data([7, 7]), theirs = Data([8, 8, 8]), path = "masks/0001_part.tif"
+        try frame.write(to: folder.resolve("frames/0001.heic"))
+        try mine.write(to: folder.resolve(path))
+        var shot = ShotRecord(index: 1, frameFile: "frames/0001.heic", sha256: FileHasher.sha256Hex(of: frame), byteCount: 3, maskFile: path, ring: .low)
+        shot.maskSHA256 = FileHasher.sha256Hex(of: mine)
+        manifest.shots = [shot]
+        try folder.writeManifest(manifest)
+
+        let r = TransferReceiver(sessionsRoot: root, serverName: "Mac")
+        _ = try r.handle(.hello(TransferHello(sessionID: id, sessionName: "P", deviceName: "iPhone", fileCount: 1, totalBytes: 3)), payload: Data())
+        let offer = TransferMessage.offer(path: path, size: 3, sha256: FileHasher.sha256Hex(of: theirs))
+        #expect(try r.handle(offer, payload: Data()) == [.offerReply(path: path, resumeFrom: 3)])
+        #expect(try r.handle(.complete(path: path), payload: Data()) == [.fileResult(path: path, ok: true, error: nil)])
+        #expect(try Data(contentsOf: folder.resolve(path)) == mine)
+        // Si la foto es otra (se repitió), su máscara sí se cambia.
+        try Data([4, 5, 6]).write(to: folder.resolve("frames/0001.heic"))
+        #expect(try r.handle(offer, payload: Data()) == [.offerReply(path: path, resumeFrom: 0)])
+    }
 }

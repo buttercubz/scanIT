@@ -15,16 +15,41 @@ public struct FrontPassGuide: Sendable, Equatable {
     public static let separationDegrees = 15.0
 
     /// Fotos que se piden a cada altura (según lo que se pueda rodear la pieza).
-    public let goals: [DomeBand: Int]
+    public private(set) var goals: [DomeBand: Int]
     public private(set) var counts: [DomeBand: Int] = [:]
     public private(set) var lastDistance: Double?
 
-    public init(reach: CaptureDome.Reach = .full) {
+    /// Por debajo de esta altura (m) una pieza no se puede mirar casi en horizontal: la cámara frontal está arriba del todo del
+    /// teléfono, a unos 15 cm de su borde, y apoyado en la mesa mira por encima de la pieza.
+    public static let lowestObject = 0.09
+    /// Más lejos que esto (m) no es la pieza: es la habitación, o la cara al girar el teléfono para mirar la pantalla.
+    public static let farthest = 0.5
+    /// Inclinación (grados) a partir de la cual la cámara mira hacia arriba: ahí tampoco está la pieza.
+    public static let highestLook = 12.0
+
+    public init(reach: CaptureDome.Reach = .full, objectHeight: Double? = nil) {
         goals = switch reach {
         case .full: [.low: 12, .mid: 12, .high: 6]
         case .half: [.low: 7, .mid: 7, .high: 4]
         case .front: [.low: 5, .mid: 5, .high: 3]
         }
+        if let objectHeight, objectHeight < Self.lowestObject { moveLowToMid() }
+    }
+
+    /// Las fotos bajas que faltan se piden a media altura (la mitad: ahí las vistas se solapan más).
+    private mutating func moveLowToMid() {
+        let missing = goals[.low, default: 0] - done(.low)
+        goals[.low] = done(.low)
+        goals[.mid, default: 0] += (missing + 1) / 2
+    }
+
+    /// Un rato sin conseguir ninguna foto baja: no se llega. Se sigue por la altura siguiente en vez de pedirlo para siempre.
+    /// Las otras alturas siempre se pueden alcanzar.
+    @discardableResult
+    public mutating func giveUpLow() -> Bool {
+        guard currentBand == .low else { return false }
+        moveLowToMid()
+        return true
     }
 
     /// Altura de una foto por la inclinación de la cámara (negativa = mirando hacia abajo).

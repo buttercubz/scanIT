@@ -130,6 +130,9 @@ public struct LiveFeedback: Codable, Sendable, Equatable {
     public var flaggedShots: [Int]
     /// Progreso (0…1) de la reconstrucción previa en curso.
     public var previewProgress: Double?
+    /// La carga lleva varias imágenes seguidas (la pieza con sus colores y el mapa de cobertura): lo que ocupa cada una. Un
+    /// iPhone anterior lee solo la primera.
+    public var imageSizes: [Int]?
 
     public init(sessionID: UUID? = nil, receivedShots: Int = 0, status: String? = nil, hints: [String] = [],
                 previewShots: Int? = nil, coverageWellSeen: Double? = nil, sizeMillimeters: [Double]? = nil,
@@ -143,6 +146,17 @@ public struct LiveFeedback: Codable, Sendable, Equatable {
         self.sizeMillimeters = sizeMillimeters
         self.flaggedShots = flaggedShots
         self.previewProgress = previewProgress
+    }
+}
+
+extension LiveFeedback {
+    /// Las imágenes de la carga, por separado.
+    public func images(in payload: Data) -> [Data] {
+        guard let sizes = imageSizes, !sizes.isEmpty, sizes.allSatisfy({ $0 > 0 }), sizes.reduce(0, { $0.addingReportingOverflow($1).partialValue }) == payload.count else {
+            return payload.isEmpty ? [] : [payload]
+        }
+        var at = payload.startIndex
+        return sizes.map { n in defer { at += n }; return payload.subdata(in: at..<(at + n)) }
     }
 }
 
@@ -322,6 +336,8 @@ public final class TransferReceiver {
     private var openHandles: [String: FileHandle] = [:]
     /// Archivos cuya escritura falló (p. ej. disco lleno) con el motivo que se devuelve en `fileResult`.
     private var failedFiles: [String: String] = [:]
+    /// Ofrecidos que no hacen falta: se conserva la versión de este Mac.
+    private var keptFiles: Set<String> = []
     private var directoriesReady = false
     private let verified: VerifiedFileCache
     private let onEvent: @Sendable (Event) -> Void
@@ -395,6 +411,12 @@ public final class TransferReceiver {
                 try? FileManager.default.removeItem(at: part)
                 return [.offerReply(path: path, resumeFrom: size)]
             }
+            // La máscara que rehízo el Mac vale más que la que llega (y sustituirla a mitad de una reconstrucción la estropea).
+            if keepsOwnMask(path, in: folder) {
+                keptFiles.insert(path)
+                try? FileManager.default.removeItem(at: part)
+                return [.offerReply(path: path, resumeFrom: size)]
+            }
             var resume: Int64 = 0
             if let attrs = try? FileManager.default.attributesOfItem(atPath: part.path),
                let partSize = (attrs[.size] as? NSNumber)?.int64Value, partSize <= size {
@@ -444,6 +466,7 @@ public final class TransferReceiver {
                 onEvent(.init(kind: .fileFailed(path: path, reason: reason)))
                 return [.fileResult(path: path, ok: false, error: reason)]
             }
+            if keptFiles.remove(path) != nil { return [.fileResult(path: path, ok: true, error: nil)] }
             if fm.fileExists(atPath: final.path), !fm.fileExists(atPath: part.path),
                (try? verified.sha256(of: final)) == offer.sha256 {
                 return [.fileResult(path: path, ok: true, error: nil)] // ya estaba (offerReply == size)
@@ -509,6 +532,14 @@ public final class TransferReceiver {
     }
 
     /// Bytes que faltan en el disco para recibir la sesión anunciada (descontando lo que ya esté recibido); `nil` si cabe.
+    /// `path` es la máscara de una foto que no ha cambiado, y la que hay aquí es la que dice el manifest del Mac.
+    private func keepsOwnMask(_ path: String, in folder: SessionFolder) -> Bool {
+        guard path.hasPrefix("masks/"), let shot = (try? folder.readManifest())?.shots.first(where: { $0.maskFile == path && $0.hasPartMask }),
+              let sha = shot.maskSHA256, let mask = try? folder.resolve(path), (try? verified.sha256(of: mask)) == sha,
+              let frame = try? folder.resolve(shot.frameFile), (try? verified.sha256(of: frame)) == shot.sha256 else { return false }
+        return true
+    }
+
     private func missingDiskSpace(for hello: TransferHello) -> Int64? {
         let fm = FileManager.default
         guard let values = try? sessionsRoot.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),

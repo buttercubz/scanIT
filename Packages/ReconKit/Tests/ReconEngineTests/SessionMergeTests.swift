@@ -39,13 +39,13 @@ struct SessionMergeTests {
         let report = try SessionMerge.merge(into: guided, from: front)
         #expect(report.added == 2 && report.withDepth == 2 && report.withMask == 2 && report.depthSources == [.truedepth])
         let m = try guided.readManifest()
-        #expect(m.shots.map(\.index) == [1, 2, 3, 4, 5])
+        #expect(m.shots.map(\.index) == [1, 2, 3, 1001, 1002])
         let added = m.shots.filter { $0.index > 3 }
         // Archivos copiados con su número nuevo, la fuente de cada profundidad y sin la pose de otro mundo de ARKit.
         #expect(added.allSatisfy { $0.depthSource == .truedepth && $0.arkit == nil && $0.hasPartMask })
         #expect(try String(contentsOf: guided.resolve(added[0].frameFile), encoding: .utf8) == "foto frontal 1")
         #expect(try String(contentsOf: guided.resolve(added[1].depthFile!), encoding: .utf8) == "profundidad 2")
-        #expect(m.hasDepth && m.shots.filter { m.hasMetricDepth($0) }.map(\.index) == [4, 5])
+        #expect(m.hasDepth && m.shots.filter { m.hasMetricDepth($0) }.map(\.index) == [1001, 1002])
         // La original no cambia; combinar dos veces lo mismo, o consigo mismo, no se puede.
         #expect(try front.readManifest().shots.count == 2)
         #expect(throws: SessionMerge.MergeError.alreadyMerged) { try SessionMerge.merge(into: guided, from: front) }

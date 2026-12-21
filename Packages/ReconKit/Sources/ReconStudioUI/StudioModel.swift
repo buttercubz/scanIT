@@ -78,6 +78,8 @@ public final class StudioModel {
         /// Atender la petición de volver a procesar que dejó la IA.
         case acceptProcessingRequest(URL)
         case process(URL)
+        /// Imprimir la reconstrucción nueva en lugar de la pieza que se conservó.
+        case useNewScan(URL)
     }
 
     /// Lo que se ve en el centro de la ventana para la sesión elegida.
@@ -175,6 +177,10 @@ public final class StudioModel {
 
     /// Mallas y capas que el visor ya cargó (ver `ViewerCache`).
     @ObservationIgnored let viewerCache = ViewerCache()
+    /// Conexión del enlace en vivo de ahora.
+    @ObservationIgnored private var livePeer: String?
+    /// Tarea del proceso automático (cancelarla para también los pasos que no son la reconstrucción).
+    @ObservationIgnored private var autoTask: Task<Void, Never>?
 
     public var live: LiveCapture? {
         didSet {
@@ -330,6 +336,8 @@ public final class StudioModel {
         return nil
     }
 
+    static let main = StudioModel()
+
     public init(sessionsRoot: URL? = nil) {
         let defaults = UserDefaults.standard
         let root = sessionsRoot
@@ -357,6 +365,21 @@ public final class StudioModel {
         Task.detached(priority: .utility) { ReconRunner.sweepStaleWorkFolders() }
         reload()
         watchExternalChanges()
+        resumeInterrupted()
+    }
+
+    /// La app se cerró a mitad de un proceso: se retoma. Antes el escaneo se quedaba en «Error» sin decir por qué.
+    private func resumeInterrupted() {
+        for item in sessions {
+            // Si no está terminado porque lo está haciendo otro (otra copia de la app, `scanit auto`), no es asunto nuestro.
+            guard let r = item.autoReport, r.finishedAt == nil, !AutoPipeline.isRunning(item.folder) else { continue }
+            if autoProcess, r.shouldResume, item.manifest.captureFinishedAt != nil || item.manifest.guided == nil {
+                enqueueAuto(item.id, announce: false)
+            } else {
+                AutoPipeline.restorePrevious(item.folder)
+                refresh(item.id)
+            }
+        }
     }
 
     // MARK: - Cambios desde fuera (la IA conectada por MCP, u otra copia de la app)
@@ -666,6 +689,7 @@ public final class StudioModel {
         case .openSession(let id): select(id)
         case .showLive: showLive = true
         case .reveal(let url): reveal(url)
+        case .useNewScan(let id): useNewScan(id)
         case .restoreFromTrash(let trashed, let original): restoreFromTrash(trashed, to: original)
         case .cancelProcessing(let id): cancelProcessing(id)
         case .acceptProcessingRequest(let id): acceptProcessingRequest(id, byUser: true)
@@ -744,10 +768,14 @@ public final class StudioModel {
     }
 
     /// Borra las carpetas de transferencias que se cortaron y nunca se completaron.
+    ///
+    /// La lista es de cuando se miró: desde entonces el iPhone puede haber seguido y terminado el envío, y entonces ya es un
+    /// escaneo entero. Se comprueba otra vez, y van a la Papelera.
     public func deleteIncompleteTransfers() {
-        let urls = incompleteTransfers.map(\.url)
+        let receiving = Set(fileLanes.keys.map(\.uuidString))
+        let urls = incompleteTransfers.map(\.url).filter { !SessionFolder(root: $0).hasManifest && !receiving.contains($0.lastPathComponent) }
         incompleteTransfers = []
-        Task.detached(priority: .utility) { for url in urls { try? FileManager.default.removeItem(at: url) } }
+        Task.detached(priority: .utility) { for url in urls { try? FileManager.default.trashItem(at: url, resultingItemURL: nil) } }
     }
 
     // MARK: - Receptor Wi‑Fi
@@ -832,6 +860,7 @@ public final class StudioModel {
             switch e.kind {
             case .accepted(let hello):
                 if hello.isLive {
+                    livePeer = peer
                     live = LiveCapture(deviceName: hello.deviceName)
                     appendTransfer("● En vivo: \(hello.deviceName)")
                     if !showLive { say("\(hello.deviceName) está capturando en vivo", actionTitle: "Ver", action: .showLive) }
@@ -866,6 +895,10 @@ public final class StudioModel {
             case .disconnected(let hello):
                 guard let hello else { break }
                 if hello.isLive {
+                    // Tras un corte breve el iPhone ya se ha vuelto a enlazar cuando el Mac da por muerto el enlace viejo: ese
+                    // aviso tardío daba la captura por terminada con el iPhone aún disparando.
+                    guard livePeer == nil || livePeer == peer else { break }
+                    livePeer = nil
                     appendTransfer("○ Fin del enlace en vivo con \(hello.deviceName)")
                     endLive()
                 } else if let lanes = fileLanes[hello.sessionID] {
@@ -880,14 +913,22 @@ public final class StudioModel {
         if transferLog.count > 50 { transferLog.removeLast() }
     }
 
+    private func needsProcessing(_ item: SessionItem) -> Bool {
+        guard let r = item.autoReport else { return true }
+        let now = AutoPipeline.fingerprint(item.manifest)
+        return r.shouldResume || (r.fingerprint != now && r.skippedFingerprint != now)
+    }
+
     /// Una sesión terminó de llegar (envío completo) o de sincronizar una tanda (captura en vivo).
     private func sessionSynced(_ folder: SessionFolder) {
         let isNew = !sessions.contains { $0.id == folder.root }
         refresh(folder.root)
         adoptSheetMeasurements(from: folder)
         // El iPhone dio la captura por terminada: de las fotos al STL sin que nadie toque nada.
+        // Solo si estas fotos no se han procesado ya: volver a mandar un escaneo no rehace lo que se canceló aquí ni pisa una
+        // reconstrucción hecha a mano.
         if autoProcess, let item = sessions.first(where: { $0.id == folder.root }), item.manifest.captureFinishedAt != nil,
-           !item.autoUpToDate, autoRunningID != item.id, !autoQueue.contains(item.id) {
+           needsProcessing(item), autoRunningID != item.id, !autoQueue.contains(item.id) {
             enqueueAuto(item.id, announce: false)
         }
         let name = sessions.first { $0.id == folder.root }?.manifest.name ?? folder.root.lastPathComponent
@@ -948,7 +989,7 @@ public final class StudioModel {
         live?.feedback = update.feedback
         live?.previewRunning = update.isRunning
         live?.sessionRoot = update.folder.root
-        if let data = update.image, let source = CGImageSourceCreateWithData(data as CFData, nil),
+        if let data = update.result?.coverageJPEG, let source = CGImageSourceCreateWithData(data as CFData, nil),
            let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
             live?.coverage = image
         }
@@ -1146,6 +1187,7 @@ public final class StudioModel {
         let id = queue.removeFirst()
         guard let item = sessions.first(where: { $0.id == id }) else { startNextIfIdle(); return }
         let settings = ReconSettings.load(from: item.folder.exportsDirectory.appending(path: "recon_settings.json")) ?? self.settings
+        makeRoomForReconstruction()
         let runner = ReconRunner(folder: item.folder, settings: settings, label: item.manifest.name)
         self.runner = runner
         runningSessionID = id
@@ -1174,6 +1216,12 @@ public final class StudioModel {
                     // competirían por memoria con la siguiente reconstrucción y se pisarían al guardar.
                     if ReconOutputs.objURL(for: item.folder) != nil, settings.outputs.poses {
                         stage = "Calculando la escala"
+                        if item.manifest.guided != nil {
+                            // La escala de ARKit y el recorte de la pieza salen de esta alineación.
+                            let folder = item.folder
+                            _ = await Task.detached(priority: .userInitiated) { try? ARKitScale.estimateAndStore(folder: folder) }.value
+                            refresh(id)
+                        }
                         if item.manifest.hasDepth { await estimateLiDARScale(for: item.folder, quiet: true) }
                         if await MarkerFusion.sessionHasSheet(folder: item.folder, manifest: item.manifest) {
                             await estimateMarkerScale(for: item.folder, quiet: true)
@@ -1276,6 +1324,23 @@ public final class StudioModel {
     /// Detalle de reconstrucción pedido para el próximo proceso de una sesión (p. ej. por la IA).
     private var detailOverride: [URL: ReconSettings.Detail] = [:]
 
+    /// Imprime la reconstrucción nueva en lugar de la pieza que se conservó al volver a procesar (se deshace en la línea de tiempo).
+    public func useNewScan(_ id: URL) {
+        guard let item = sessions.first(where: { $0.id == id }) else { return }
+        let folder = item.folder
+        evolution = nil
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { Result { try AssistantEditLog.useNewScan(folder, author: "Tú") } }.value
+            switch result {
+            case .success:
+                ai.invalidate(folder: folder)
+                ai.onModelEdited?(folder)
+                say("Se usa el escaneo nuevo. La pieza de antes sigue en la línea de tiempo")
+            case .failure(let error): say("No se pudo cambiar al escaneo nuevo: \(error.localizedDescription)")
+            }
+        }
+    }
+
     private func enqueueAuto(_ id: URL, announce: Bool) {
         guard sessions.contains(where: { $0.id == id }) else { return }
         if autoRunningID == id || autoQueue.contains(id) {
@@ -1295,6 +1360,14 @@ public final class StudioModel {
             return
         }
         autoRun?.cancel()
+        autoTask?.cancel()
+    }
+
+    /// RealityKit usa toda la memoria que encuentra, y con poca reduce las fotos (sale peor modelo): se suelta lo que solo es
+    /// para mirar y se para la vista previa en vivo, que es otra reconstrucción.
+    private func makeRoomForReconstruction() {
+        viewerCache.clear()
+        if let coordinator { Task { await coordinator.cancel() } }
     }
 
     public func isQueuedOrProcessing(_ id: URL) -> Bool { autoRunningID == id || autoQueue.contains(id) }
@@ -1306,6 +1379,7 @@ public final class StudioModel {
         var options = AutoPipeline.Options()
         if sheetInfo.isMeasured { options.sheet = sheetInfo }
         options.detail = detailOverride.removeValue(forKey: id)
+        makeRoomForReconstruction()
         let run = AutoPipeline.Run(folder: item.folder, options: options)
         autoRun = run
         autoRunningID = id
@@ -1320,7 +1394,7 @@ public final class StudioModel {
         lastFeedbackSent = nil
         log = [LogLine(kind: .info, text: "«\(item.manifest.name)»: proceso automático")]
         let sessionID = item.manifest.sessionID, shots = item.manifest.shots.count
-        Task {
+        autoTask = Task {
             var outcome: Result<AutoReport, any Error>
             do {
                 let report = try await run.run(progress: { p in
@@ -1360,6 +1434,7 @@ public final class StudioModel {
         ai.invalidate(folder: item.folder)
         refresh(id)
         if selectedID == id { pickedPoints = [] }
+        MemoryRelief.soon()
         let name = item.manifest.name
         switch outcome {
         case .success(let report):
@@ -1375,7 +1450,12 @@ public final class StudioModel {
                 log.append(LogLine(kind: .warning, text: "Las fuentes de escala difieren un \(ScalePrecision.percent(precision.disagreement ?? 0)), más de lo esperable: revisa la hoja o el calibre en Escala"))
             }
             for w in report.warnings { log.append(LogLine(kind: .warning, text: w)) }
-            say("«\(name)» lista para imprimir: \(size)", actionTitle: "Mostrar STL", action: .reveal(item.folder.scaledSTLURL))
+            if AssistantEditLog.newerScan(AssistantEditLog.load(item.folder)) {
+                log.append(LogLine(kind: .info, text: "Se conserva la pieza que ya estaba hecha, recolocada sobre la reconstrucción nueva"))
+                say("«\(name)» vuelta a procesar. Se conserva la pieza que ya estaba hecha", actionTitle: "Usar el escaneo nuevo", action: .useNewScan(id))
+            } else {
+                say("«\(name)» lista para imprimir: \(size)", actionTitle: "Mostrar STL", action: .reveal(item.folder.scaledSTLURL))
+            }
             notify(title: "STL listo", body: "«\(name)» · \(size)\(tolerance.isEmpty ? "" : " " + tolerance) · escala \(scale)")
             server?.sendFeedback(LiveFeedback(sessionID: item.manifest.sessionID, receivedShots: item.manifest.shots.count,
                                               status: "STL listo en el Mac · \(size)\(tolerance.isEmpty ? "" : " · " + tolerance)", hints: report.warnings,
@@ -1410,7 +1490,7 @@ public final class StudioModel {
     private func discardCancelled(sessionID: UUID, device: String?) {
         let url = sessionsRoot.appending(path: sessionID.uuidString, directoryHint: .isDirectory)
         let name = sessions.first { $0.id == url }?.manifest.name ?? "escaneo"
-        if autoRunningID == url { autoRun?.cancel() }
+        if autoRunningID == url { autoRun?.cancel(); autoTask?.cancel() }
         autoQueue.removeAll { $0 == url }
         queue.removeAll { $0 == url }
         if live?.sessionRoot == url { live?.sessionRoot = nil }
@@ -1445,8 +1525,10 @@ public final class StudioModel {
     /// Cambia cuando cambia el recorte (el visor recarga la capa de la pieza aislada).
     public var cropRevision = 0
 
+    /// Lo consulta la interfaz cada vez que se dibuja: el guardado, si es de esta malla (calcularlo puede leerla entera).
     public func cropVolume(for item: SessionItem) -> CropVolume? {
-        PartGeometry.currentCrop(folder: item.folder, manifest: item.manifest, alignment: ARKitAlignmentFile.load(item.folder))
+        if let saved = CropVolume.load(item.folder), let mesh = item.meshStamp, saved.builtAt >= mesh { return saved }
+        return PartGeometry.currentCrop(folder: item.folder, manifest: item.manifest, alignment: ARKitAlignmentFile.load(item.folder))
     }
 
     // MARK: - Escala y exportación

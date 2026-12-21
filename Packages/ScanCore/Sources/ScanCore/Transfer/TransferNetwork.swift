@@ -459,6 +459,9 @@ final class LatestFeedbackSender: @unchecked Sendable {
 
     func submit(_ feedback: LiveFeedback, payload: Data) {
         let start: Bool = lock.withLock {
+            var feedback = feedback
+            // La imagen que hereda lleva también cómo se reparte.
+            if payload.isEmpty, let old = pending, !old.1.isEmpty { feedback.imageSizes = old.0.imageSizes }
             pending = (feedback, payload.isEmpty ? (pending?.1 ?? Data()) : payload)
             if sending { return false }
             sending = true

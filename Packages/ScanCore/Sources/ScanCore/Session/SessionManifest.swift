@@ -250,9 +250,14 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
     /// Marcado en el Mac durante la curación; no se envía a reconstrucción.
     public var excluded: Bool
     public var exclusionReason: String?
+    /// Escaneo del que se trajo esta foto al combinar dos (`SessionMerge`).
+    public var mergedFrom: UUID?
 
     public var id: Int { index }
 
+    /// Motivo de las fotos que se repitieron en el iPhone por salir movidas: las descarta quien estaba delante de la pieza, y
+    /// ni la mezcla ni la poda del Mac las recuperan.
+    public static let repeatedReason = "Repetida en el iPhone"
 
     /// La foto es de la cámara frontal (TrueDepth), que mira por el lado de la pantalla.
     public var isFrontCamera: Bool { depthSource == .truedepth }
@@ -586,6 +591,10 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         out.depthScale = depthScale ?? remote.depthScale
         out.markerScale = markerScale ?? remote.markerScale
         out.arkitScale = arkitScale ?? remote.arkitScale
+        out.stereoScale = stereoScale ?? remote.stereoScale
+        // El modelo exacto, los retoques y cómo se imprime solo los sabe el Mac: sin esto, tocar «Nuevo escaneo» en el iPhone
+        // (que vuelve a mandar el anterior) devolvía la pieza a la malla escaneada.
+        out.printPrep = printPrep ?? remote.printPrep
         out.calibrationSheet = calibrationSheet ?? remote.calibrationSheet
         if !knownDimensions.isEmpty { out.knownDimensions = knownDimensions }
         out.preferredScaleSource = preferredScaleSource ?? remote.preferredScaleSource
@@ -595,9 +604,23 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         for i in out.shots.indices {
             // Mismo índice y mismo contenido: es la misma foto (el índice se reutiliza al deshacer una toma).
             guard let local = mine[out.shots[i].index], local.sha256 == out.shots[i].sha256 else { continue }
-            out.shots[i].excluded = local.excluded
-            out.shots[i].exclusionReason = local.exclusionReason
+            // Una foto que se repitió allí (salió movida) está descartada, opine lo que opine el Mac de su nitidez.
+            if !(out.shots[i].excluded && out.shots[i].exclusionReason == ShotRecord.repeatedReason) {
+                out.shots[i].excluded = local.excluded
+                out.shots[i].exclusionReason = local.exclusionReason
+            }
             out.shots[i].metaFile = local.metaFile ?? out.shots[i].metaFile
+            // El Mac rehace las máscaras con la foto entera: son mejores que las que llegan.
+            if local.maskSHA256 != nil, local.hasPartMask {
+                out.shots[i].maskFile = local.maskFile
+                out.shots[i].maskSHA256 = local.maskSHA256
+            }
+        }
+        // Las fotos añadidas aquí desde otro escaneo no las conoce el iPhone.
+        let theirs = Set(out.shots.map(\.index)), added = shots.filter { $0.mergedFrom != nil && !theirs.contains($0.index) }
+        if !added.isEmpty {
+            out.shots = (out.shots + added).sorted { $0.index < $1.index }
+            if out.depthSource == .none { out.depthSource = depthSource }
         }
         return out
     }

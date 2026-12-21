@@ -175,7 +175,12 @@ public enum ViewerLayers {
         if prepared.report.exactModel != nil {
             // Un modelo exacto tiene aristas y detalles que la malla del escaneo no sigue: pegada encima, asomaba lo de
             // debajo por todas las aristas. Aquí se pinta el modelo con los colores del escaneo.
-            views.textured = painted(printed, indices, with: obj, at: source, frame: frame)
+            if let own = AssistantEditLog.colors(of: prepared.report.exactModel, folder: folder),
+               let done = painted(printed, indices, with: own, at: own.mesh.positions.map { frame.apply($0) }, frame: frame) {
+                views.textured = done
+            } else {
+                views.textured = painted(printed, indices, with: obj, at: source, frame: frame)
+            }
             return views
         }
         let grid = ClosestPointGrid(positions: printed, indices: indices)

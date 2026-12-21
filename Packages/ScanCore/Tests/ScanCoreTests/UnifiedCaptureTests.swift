@@ -78,4 +78,24 @@ struct UnifiedCaptureTests {
         shutter.reopen([3])
         #expect(shutter.captured == [4])
     }
+
+    @Test("Una pieza baja no se pide casi en horizontal, y si no salen fotos bajas se sigue con las demás")
+    func lowRingThatCannotBeReached() {
+        let small = FrontPassGuide(objectHeight: 0.05), tall = FrontPassGuide(objectHeight: 0.2)
+        #expect(small.goals[.low] == 0 && small.currentBand == .mid && small.goals[.mid]! > tall.goals[.mid]!)
+        #expect(tall == FrontPassGuide())
+
+        var g = FrontPassGuide()
+        for _ in 0..<4 { g.record(elevationDegrees: -10, distance: 0.2) }
+        #expect(g.currentBand == .low)
+        let changed = g.giveUpLow()
+        #expect(changed)
+        #expect(g.currentBand == .mid && g.goals[.low] == 4 && g.goals[.mid] == 16) // las 8 que faltaban, la mitad
+        let again = g.giveUpLow()
+        #expect(!again) // media altura y desde arriba siempre se puede
+        #expect(!g.isComplete)
+        for _ in 0..<16 { g.record(elevationDegrees: -40, distance: 0.2) }
+        for _ in 0..<6 { g.record(elevationDegrees: -75, distance: 0.2) }
+        #expect(g.isComplete && g.completed == 26)
+    }
 }

@@ -249,11 +249,16 @@ public actor MCPServer {
         }
         let context = try Diagnostics.run(folder: folder, renderImages: false)
         let t = AssistantToolbox(context: context, photosAllowed: true, editsAllowed: true)
+        // Cada escaneo abierto son su malla y su diagnóstico: solo los dos últimos.
+        opened.removeAll { $0 == root }
+        opened.append(root)
+        while opened.count > 2 { let old = opened.removeFirst(); open[old] = nil; openStamps[old] = nil }
         open[root] = t
         openStamps[root] = stamp
         return t
     }
     var openStamps: [URL: String?] = [:]
+    private var opened: [URL] = []
 
     // MARK: - Volver a procesar (lo hace ReconStudio)
 
@@ -302,6 +307,9 @@ public actor MCPServer {
             }
         } else {
             lines.append("No hay peticiones de volver a procesar.")
+        }
+        if AssistantEditLog.newerScan(AssistantEditLog.load(folder)) {
+            lines.append("OJO: se conservó la pieza que ya estaba hecha (nada de lo tuyo se ha perdido) y es la que se imprime. Para trabajar sobre la reconstrucción nueva: use_model version=scan (se deshace con undo_edit).")
         }
         if let report {
             lines.append("Último proceso: " + (report.finishedAt.map { Self.dayTime.string(from: $0) } ?? "sin terminar")

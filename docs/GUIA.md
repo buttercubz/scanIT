@@ -67,8 +67,8 @@ Al completar la cúpula puedes fotografiar también la parte de abajo.
 
 Con el enlace activo, la tarjeta de abajo a la derecha muestra cuántas fotos tiene el Mac, cuánto de la pieza está bien visto y qué falta.
 
-- A partir de 12 fotos el Mac hace una vista previa 3D y la repite cada pocas fotos.
-- Tócala para ver el mapa de cobertura: verde es una zona bien vista; rojo, casi sin fotos.
+- A partir de 12 fotos el Mac hace una vista previa 3D de la pieza, con su textura, y la repite cada pocas fotos.
+- Tócala para verla en grande. En «Qué falta», verde es una zona bien vista; rojo, casi sin fotos.
 
 ### 8. Termina (o descarta)
 
@@ -118,6 +118,7 @@ Inspector › **Proceso** muestra cada paso con su tiempo: revisar fotos, recons
 - «Procesar solo al terminar la captura» lo activa o desactiva.
 - El proceso es automático y no usa ninguna IA ni conexión. Con la pieza ya procesada, puedes pedirle a tu IA que la mejore (ver «Conecta tu IA»).
 - Debajo están los ajustes de reconstrucción (detalle, máscaras…); «Volver a procesar» lo rehace con ellos.
+- **Volver a procesar no borra lo que hizo la IA** (ni lo que corregiste tú): la pieza se conserva, recolocada sobre la reconstrucción nueva, y es la que se imprime. Si prefieres la reconstrucción nueva, pulsa «Usar el escaneo nuevo» en el aviso o en la línea de tiempo del panel IA; «Volver aquí…» recupera la de antes.
 - Las máscaras de la pieza y su volumen dejan fuera la hoja, la mesa, el suelo y lo que haya alrededor.
 - En capturas sobre la hoja hechas con una versión anterior del iPhone, el proceso recalcula antes las máscaras de la pieza (las antiguas abrazaban la hoja entera).
 - Con esas máscaras, al aislar la pieza también quita los trozos de hoja que se quedan pegados a la base: lo que, en la mayoría de las fotos, cae fuera de la silueta de la pieza.

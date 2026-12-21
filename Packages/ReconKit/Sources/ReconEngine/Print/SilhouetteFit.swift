@@ -83,8 +83,22 @@ public enum SilhouetteFit {
     /// tapa) y se «rellenaba» hacia arriba.
     static let edgeOn = 0.3
 
-    nonisolated(unsafe) private static var cache: [String: [Silhouette]] = [:]
+    /// Las del último escaneo (100–300 MB): solo mientras se usan. Hacen falta varias veces seguidas al preparar una pieza y nada
+    /// después; rehacerlas cuesta menos de un segundo.
+    nonisolated(unsafe) private static var cache: (key: String, list: [Silhouette], used: Date)?
     private static let cacheLock = NSLock()
+    static let cacheSeconds = 45.0
+
+    private static func evictLater() {
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + cacheSeconds) {
+            let again = cacheLock.withLock { () -> Bool in
+                guard let c = cache else { return false }
+                if Date().timeIntervalSince(c.used) >= cacheSeconds - 1 { cache = nil; return false }
+                return true
+            }
+            if again { evictLater() } else { MemoryRelief.now() }
+        }
+    }
 
     /// Las siluetas de las fotos con máscara de la pieza (en caché mientras no cambien las máscaras ni las poses).
     static func silhouettes(folder: SessionFolder, frame: PartFrame, options: Options) -> [Silhouette]? {
@@ -95,13 +109,18 @@ public enum SilhouetteFit {
             try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate?.timeIntervalSince1970
         }
         let key = folder.root.path + "|" + stamp.map { String($0) }.joined(separator: ",") + "|\(frame.scale)|\(frame.translation)|\(options.maskLongSide)"
-        if let hit = cacheLock.withLock({ cache[key] }) { return hit }
+        if let hit = cacheLock.withLock({ () -> [Silhouette]? in
+            guard cache?.key == key else { return nil }
+            cache?.used = Date()
+            return cache?.list
+        }) { return hit }
         let (cameras, _) = Diagnostics.cameras(folder: folder, manifest: manifest, poses: poses, frame: frame)
         let ci = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
         let usable = cameras.filter { shots[$0.shotIndex]?.hasPartMask == true }
         let results = UnsafeMutableBufferPointer<Silhouette?>.allocate(capacity: usable.count)
         _ = results.initialize(from: repeatElement(nil, count: usable.count))
-        defer { results.deallocate() }
+        // Sin `deinitialize`, cada silueta (varios MB) se quedaba en memoria para siempre, cien por escaneo.
+        defer { results.deinitialize(); results.deallocate() }
         nonisolated(unsafe) let out = results
         DispatchQueue.concurrentPerform(iterations: usable.count) { i in
             let camera = usable[i]
@@ -111,10 +130,8 @@ public enum SilhouetteFit {
         }
         let list = results.compactMap { $0 }
         guard list.count >= 8 else { return nil }
-        cacheLock.withLock {
-            if cache.count > 4 { cache.removeAll() }
-            cache[key] = list
-        }
+        let first = cacheLock.withLock { () -> Bool in defer { cache = (key, list, Date()) }; return cache == nil }
+        if first { evictLater() }
         return list
     }
 

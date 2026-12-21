@@ -34,6 +34,8 @@ public enum SessionMerge {
         }
     }
 
+    static let firstMergedIndex = 1001
+
     /// Copia las fotos activas de `source` en `destination` (no toca `source`). El destino queda pendiente de procesar.
     @discardableResult
     public static func merge(into destination: SessionFolder, from source: SessionFolder) throws -> Report {
@@ -49,7 +51,8 @@ public enum SessionMerge {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
-        var next = dest.nextShotIndex
+        // Numeradas aparte: si el iPhone sigue añadiendo fotos a este escaneo, sus números no pisan estas.
+        var next = max(dest.nextShotIndex, firstMergedIndex)
         var added: [ShotRecord] = []
         var copied: [URL] = []
         do {
@@ -85,6 +88,7 @@ public enum SessionMerge {
                 // Su pose de ARKit es de otro mundo y su punto de la cúpula, de otra cúpula.
                 record.arkit = nil
                 record.domeTarget = nil
+                record.mergedFrom = src.sessionID
                 added.append(record)
             }
         } catch {

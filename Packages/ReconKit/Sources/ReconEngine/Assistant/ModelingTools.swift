@@ -224,10 +224,10 @@ extension AssistantToolbox {
             let which = args["which"]?.string ?? ExactModel.draftID
             let versions = ExactModel.versions(folder), using = (try? folder.readManifest())?.printPrep?.exactModel
             let list = "Versiones: " + (versions.isEmpty ? "ninguna" : versions.map { v in
-                v.id + (v.id == using ? " (en uso)" : "") + (v.importedFrom.map { " importada de \($0)" } ?? "") + (v.medianError.map { String(format: ", error %.2f mm", $0) } ?? "")
+                v.id + (v.id == using ? " (en uso)" : "") + (v.importedFrom.map { " importada de \($0)" } ?? "") + (v.kept == true ? " la pieza de antes de volver a procesar" : "") + (v.medianError.map { String(format: ", error %.2f mm", $0) } ?? "")
             }.joined(separator: " · ")) + (using == nil ? " · se imprime la malla escaneada" : "")
             guard let exact = try ModelWorkshop.current(["draft", ""].contains(which) ? ExactModel.draftID : which, folder: folder) else { return [.text("No hay \(which). " + list)] }
-            guard let model = exact.model else { return [.text("\(exact.id) es una malla importada (\(exact.importedFrom ?? "?")): no tiene medidas que cambiar. " + list)] }
+            guard let model = exact.model else { return [.text("\(exact.id) es \(exact.kept == true ? "la pieza de antes de volver a procesar" : "una malla importada (\(exact.importedFrom ?? "?"))"): no tiene medidas que cambiar. " + list)] }
             return [.text(list + Self.sigmaText(exact) + Self.baseText(model) + "\n" + String(decoding: try model.json(pretty: false), as: UTF8.self))]
 
         case "fit_model":
@@ -430,6 +430,8 @@ extension AssistantToolbox {
         default:
             let wanted = args["version"]?.string ?? ""
             if ["scan", "escaneo", ""].contains(wanted.lowercased()) {
+                // Conservada de antes de volver a procesar: sus ajustes no son los del escaneo.
+                if old.exactModel.flatMap({ ExactModel.load(folder, id: $0) })?.kept == true { prep = AssistantEditLog.scanPrep(folder) }
                 prep.exactModel = nil
                 title = "Volver a la malla escaneada"
             } else {

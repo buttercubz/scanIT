@@ -119,6 +119,9 @@ public enum SurfaceBias {
 
     // MARK: - Por sesión (con caché en exports/surface_bias.json)
 
+    nonisolated(unsafe) private static var withoutPaper: Set<String> = []
+    private static let withoutPaperLock = NSLock()
+
     public static func url(for folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "surface_bias.json") }
 
     /// La medida guardada si sigue valiendo para la malla y la escala de hoja actuales; si no, la recalcula.
@@ -133,9 +136,13 @@ public enum SurfaceBias {
            cached.meshModified == modified, cached.scaleFactor == estimate.factor {
             return cached
         }
+        // «No hay bastante hoja reconstruida» también se recuerda: si no, cada consulta volvía a leer la malla entera.
+        let key = "\(objURL.path)|\(modified?.timeIntervalSince1970 ?? 0)|\(estimate.factor)"
+        if withoutPaperLock.withLock({ withoutPaper.contains(key) }) { return nil }
         guard let mesh = rawMesh ?? (try? OBJReader.read(url: objURL, includeTexturing: false))?.mesh,
               var m = fromSheet(mesh: mesh, estimate: estimate) else {
             try? FileManager.default.removeItem(at: cacheURL)
+            withoutPaperLock.withLock { _ = withoutPaper.insert(key) }
             return nil
         }
         m.meshModified = modified

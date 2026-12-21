@@ -19,6 +19,7 @@ final class SimulatedGuidedSource: GuidedSource {
     var onPreview: ((CGImage) -> Void)?
     var onFrame: ((GuidedFrame) -> Void)?
     var onInterruption: (() -> Void)?
+    var onFailure: ((String) -> Void)?
     private(set) var photoSize: PixelSize? = SimulatedGuidedSource.photo
     var photoFocalPixels: Double? { scene?.intrinsics(width: Self.photo.width, height: Self.photo.height).fx }
 

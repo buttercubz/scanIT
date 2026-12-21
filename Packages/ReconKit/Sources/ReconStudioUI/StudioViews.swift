@@ -13,7 +13,9 @@ import UniformTypeIdentifiers
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 public struct ReconStudioScene: SwiftUI.Scene {
-    @ViewState private var model = StudioModel()
+    /// Uno para toda la app. `@State var model = StudioModel()` creaba otro cada vez que SwiftUI rehacía la escena, y aunque no se
+    /// usaran seguían vivos: vigilaban la biblioteca y retomaban procesos por su cuenta.
+    @ViewState private var model = StudioModel.main
 
     public init() {}
 

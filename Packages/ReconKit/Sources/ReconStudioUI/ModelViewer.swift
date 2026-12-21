@@ -13,6 +13,32 @@ struct LoadedModel: @unchecked Sendable {
     var radius: Float
 }
 
+/// Texturas del visor: la malla entera y la pieza aislada usan la misma, y a 4096 px como mucho. Una de 8192 ocupa 340 MB sin
+/// comprimir, y se cargaba dos veces por escaneo.
+@MainActor
+enum TextureStore {
+    nonisolated static let maxSide = 4096
+    private final class Weak { weak var texture: TextureResource?; init(_ t: TextureResource) { texture = t } }
+    private static var known: [String: Weak] = [:]
+
+    static func load(_ url: URL) async throws -> TextureResource {
+        let date = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        let key = "\(url.path)|\(date?.timeIntervalSince1970 ?? 0)"
+        if let hit = known[key]?.texture { return hit }
+        known = known.filter { $0.value.texture != nil }
+        let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                  let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                  max(p[kCGImagePropertyPixelWidth] as? Int ?? 0, p[kCGImagePropertyPixelHeight] as? Int ?? 0) > maxSide else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: maxSide,
+                                                                   kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        }.value
+        let texture: TextureResource = if let image { try await TextureResource(image: image, options: .init(semantic: .color)) } else { try await TextureResource(contentsOf: url) }
+        known[key] = Weak(texture)
+        return texture
+    }
+}
+
 enum MeshEntityBuilder {
     static func load(_ url: URL) async throws -> LoadedModel {
         try await Task.detached(priority: .userInitiated) {
@@ -58,7 +84,7 @@ enum MeshEntityBuilder {
         let usedMaterials = hasUV ? Set(obj.triangleMaterials) : []
         for (i, m) in obj.materials.enumerated() {
             if usedMaterials.contains(UInt16(i)), let url = m.diffuseTexture,
-               let texture = try? await TextureResource(contentsOf: url) {
+               let texture = try? await TextureStore.load(url) {
                 var unlit = UnlitMaterial()
                 unlit.color = .init(tint: .white, texture: .init(texture))
                 materials.append(unlit)

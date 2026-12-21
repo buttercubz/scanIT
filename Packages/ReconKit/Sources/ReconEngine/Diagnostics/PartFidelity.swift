@@ -218,7 +218,7 @@ public enum PartFidelity {
         }
         let results = UnsafeMutableBufferPointer<(PhotoFit, [Float])?>.allocate(capacity: cameras.count)
         _ = results.initialize(from: repeatElement(nil, count: cameras.count))
-        defer { results.deallocate() }
+        defer { results.deinitialize(); results.deallocate() }
         nonisolated(unsafe) let out = results
         DispatchQueue.concurrentPerform(iterations: cameras.count) { c in out[c] = evaluate(cameras[c]) }
 

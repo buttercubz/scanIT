@@ -305,6 +305,71 @@ struct LiveLinkTests {
         #expect(merged.preferredScaleSource == .caliper && merged.notes == "nota")
     }
 
+    /// «Nuevo escaneo» en el iPhone vuelve a mandar el anterior: lo que se hizo con él en el Mac no se puede perder.
+    @Test func resendingAScanKeepsWhatTheMacDidWithIt() {
+        var mac = SessionManifest(name: "Pieza", captureMode: .heif48)
+        mac.shots = [ShotRecord(index: 1, frameFile: "frames/0001.heic", sha256: "a", byteCount: 1, ring: .low),
+                     ShotRecord(index: 2, frameFile: "frames/0002.heic", sha256: "b", byteCount: 1, ring: .low)]
+        let phone = mac
+        mac.printPrep = PrintPrep()
+        mac.printPrep?.exactModel = "M2"
+        mac.shots[0].maskFile = "masks/0001_part.tif"
+        mac.shots[0].maskSHA256 = "del-mac"
+        var added = ShotRecord(index: 1001, frameFile: "frames/1001.heic", sha256: "c", byteCount: 1, depthFile: "depth/1001_depth.tif", ring: .mid)
+        added.mergedFrom = UUID()
+        mac.shots.append(added)
+        mac.depthSource = .truedepth
+
+        var again = phone
+        again.shots[0].maskFile = "masks/0001_part.tif"
+        again.shots[0].maskSHA256 = "del-iphone"
+        again.shots.append(ShotRecord(index: 3, frameFile: "frames/0003.heic", sha256: "d", byteCount: 1, ring: .low))
+        let merged = mac.mergingCapture(from: again)
+        #expect(merged.printPrep?.exactModel == "M2")
+        #expect(merged.shots.map(\.index) == [1, 2, 3, 1001] && merged.depthSource == .truedepth)
+        #expect(merged.shots[0].maskSHA256 == "del-mac")
+    }
+
+    /// Una foto repetida en el iPhone por salir movida queda fuera aunque el Mac la diera por buena.
+    @Test func photosRepeatedOnThePhoneStayOut() {
+        var mac = SessionManifest(name: "Pieza", captureMode: .heif48)
+        mac.shots = [ShotRecord(index: 1, frameFile: "frames/0001.heic", sha256: "a", byteCount: 1, ring: .low)]
+        var phone = mac
+        phone.shots[0].excluded = true
+        phone.shots[0].exclusionReason = ShotRecord.repeatedReason
+        let merged = mac.mergingCapture(from: phone)
+        #expect(merged.shots[0].excluded && merged.shots[0].exclusionReason == ShotRecord.repeatedReason)
+        #expect(merged.mergingCapture(from: phone).shots[0].excluded)
+    }
+
+    @Test func feedbackCarriesSeveralImages() throws {
+        let a = Data([0xFF, 0xD8, 1]), b = Data([0xFF, 0xD8, 2, 3]), both = a + b
+        var f = LiveFeedback(receivedShots: 3)
+        #expect(f.images(in: a) == [a] && f.images(in: Data()).isEmpty) // Mac anterior: una sola imagen
+        f.imageSizes = [3, 4]
+        #expect(f.images(in: both) == [a, b])
+        #expect(f.images(in: Data([9]) + both).count == 1) // tamaños que no cuadran: no se parte
+        f.imageSizes = [-1, 8]
+        #expect(f.images(in: both) == [both])
+        // Un Mac o un iPhone sin este campo se entienden igual.
+        let old = try JSONDecoder().decode(LiveFeedback.self, from: Data(#"{"receivedShots":2,"hints":[],"flaggedShots":[]}"#.utf8))
+        #expect(old.imageSizes == nil)
+    }
+
+    /// Dos procesos (la app y el servidor MCP) no se pisan `session.json`.
+    @Test func manifestUpdatesWaitForOtherProcesses() async throws {
+        let (folder, _) = try TestSupport.makeSession(at: TestSupport.temporaryDirectory(), count: 1, bytesPerFrame: 10)
+        let fd = open(folder.root.path, O_RDONLY) // otro que lo tiene cogido
+        #expect(flock(fd, LOCK_EX) == 0)
+        let done = Task.detached { try folder.updateManifest { $0.notes = "mío" }; return Date() }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(try folder.readManifest().notes == nil)
+        let released = Date()
+        flock(fd, LOCK_UN)
+        close(fd)
+        #expect(try await done.value >= released && folder.readManifest().notes == "mío")
+    }
+
     @Test func verifiedCacheNoticesChangedFiles() throws {
         let dir = try TestSupport.temporaryDirectory()
         let url = dir.appending(path: "a.bin")

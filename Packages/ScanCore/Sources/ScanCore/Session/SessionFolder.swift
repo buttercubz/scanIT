@@ -122,10 +122,23 @@ public struct SessionFolder: Sendable, Hashable {
     /// minutos antes borraría lo que otros hayan guardado mientras tanto. No anidar llamadas (el cerrojo no es recursivo).
     public func updateManifest(_ body: (inout SessionManifest) throws -> Void) throws {
         try Self.manifestLock.withLock {
-            var manifest = try readManifest()
-            try body(&manifest)
-            try writeManifest(manifest)
+            try Self.exclusively(root) {
+                var manifest = try readManifest()
+                try body(&manifest)
+                try writeManifest(manifest)
+            }
         }
+    }
+
+    /// Un solo proceso a la vez: la app del Mac y el servidor MCP de la IA cambian los mismos archivos, y un cerrojo en memoria no
+    /// ve al otro. El sistema lo suelta solo si el proceso muere. No anidar sobre la misma carpeta.
+    public static func exclusively<T>(_ directory: URL, _ body: () throws -> T) rethrows -> T {
+        let fd = open(directory.path, O_RDONLY)
+        guard fd >= 0 else { return try body() }
+        defer { close(fd) }
+        while flock(fd, LOCK_EX) != 0, errno == EINTR {}
+        defer { flock(fd, LOCK_UN) }
+        return try body()
     }
 
     // MARK: - Meta por foto

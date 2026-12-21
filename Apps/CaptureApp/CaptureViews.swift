@@ -235,7 +235,7 @@ struct GuidedScreen: View {
                 TopBar(sheet: $sheet) { LayersMenu(controller: g) }
                 HintCapsule(symbol: g.hintSymbol, text: g.hintText, progress: g.overlay.holdProgress,
                             warning: g.trackingProblem != nil)
-                if let message = model.message, g.phase == .scanning || g.phase == .aiming {
+                if let message = model.message, g.phase == .scanning || g.phase == .aiming || model.messageIsWarning && (g.phase == .turnPhone || g.phase == .front) {
                     Text(message)
                         .font(.footnote)
                         .foregroundStyle(model.messageIsWarning ? AnyShapeStyle(.yellow) : AnyShapeStyle(.secondary))
@@ -244,7 +244,11 @@ struct GuidedScreen: View {
                         .padding(.horizontal, 24)
                 }
                 if let error = g.errorText {
-                    Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.yellow)
+                    HStack(spacing: 10) {
+                        Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.yellow)
+                        Button("Reintentar") { g.retry() }.buttonStyle(.glass).controlSize(.small)
+                    }
+                    .padding(.horizontal, 16)
                 }
                 if g.phase == .aiming {
                     SheetStatusChip(controller: g) { sheet = .sheetWizard }
@@ -425,11 +429,11 @@ struct GuidedScreen: View {
                     .buttonStyle(.glassProminent).controlSize(.extraLarge)
             }
         case .review:
-            CompletionCard(title: g.finalReview.isClean ? "Todo listo" : "Antes de recoger la pieza",
-                           detail: g.finalReview.isClean
+            CompletionCard(title: g.finalReview.isClean && g.frontError == nil ? "Todo listo" : "Antes de recoger la pieza",
+                           detail: g.frontError.map { $0 + ". Puedes reintentarlo o terminar así: las \(model.shotCount) fotos de la cúpula están guardadas." } ?? (g.finalReview.isClean
                                ? "\(model.shotCount) fotos en un solo escaneo. Ya puedes recoger la pieza, o voltearla para fotografiar la base."
-                               : g.finalReview.issues.map(\.text).joined(separator: "\n"),
-                           symbol: g.finalReview.isClean ? "checkmark.seal.fill" : "checklist",
+                               : g.finalReview.issues.map(\.text).joined(separator: "\n")),
+                           symbol: g.frontError != nil ? "exclamationmark.triangle.fill" : g.finalReview.isClean ? "checkmark.seal.fill" : "checklist",
                            lead: {
                                if g.canUseFront, !g.frontGuide.isComplete {
                                    FrontPassButton(recommended: g.frontReason != nil, resuming: g.frontStarted) { g.prepareFrontPass() }
@@ -1113,16 +1117,23 @@ struct ManualScreen: View {
 /// Render de la reconstrucción previa hecha en el Mac, con las zonas poco vistas marcadas.
 struct MacPreviewView: View {
     @Environment(CaptureModel.self) private var model
+    @State private var showCoverage = false
 
     var body: some View {
         NavigationStack {
             List {
                 if let image = model.macImage {
+                    let coverage = model.macCoverageImage
                     Section {
-                        Image(uiImage: image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 14))
+                        Image(uiImage: showCoverage ? coverage ?? image : image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 14))
                             .listRowInsets(EdgeInsets())
+                            .accessibilityLabel(showCoverage ? "Mapa de cobertura de la pieza" : "La pieza según las fotos de ahora")
+                        if coverage != nil {
+                            Picker("Qué se ve", selection: $showCoverage) { Text("Pieza").tag(false); Text("Qué falta").tag(true) }.pickerStyle(.segmented)
+                        }
                     } footer: {
-                        Text("Verde: zona vista por 3 cámaras o más. Rojo: casi sin fotos.")
+                        Text(showCoverage || coverage == nil ? "Verde: zona vista por 3 cámaras o más. Rojo: casi sin fotos."
+                             : "Es un borrador rápido para ver si falta algo. La buena sale en el Mac al terminar, con todas las fotos a tamaño completo.")
                     }
                 }
                 if let f = model.macFeedback {
@@ -1557,9 +1568,17 @@ struct SendView: View {
     let manifest: SessionManifest
     var onDeleted: () -> Void = {}
     @State private var confirmDelete = false
+    @State private var closed = false
 
     var body: some View {
         Form {
+            if manifest.captureFinishedAt == nil, !manifest.shots.isEmpty, model.manifest?.sessionID != manifest.sessionID, !closed {
+                Section {
+                    Button("Dar el escaneo por terminado", systemImage: "checkmark.circle") { closed = model.finishOrphan(folder) }
+                } footer: {
+                    Text("La app se cerró antes de tocar «Terminar». Sus \(manifest.shots.count) fotos están bien: al darlo por terminado, el Mac lo procesa en cuanto lo tenga.")
+                }
+            }
             Section("Código de ReconStudio") { PairingCodeField() }
             Section("Enviar a") {
                 MacList(disabled: model.isSending) { model.send(folder, to: $0) }

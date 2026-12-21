@@ -1122,3 +1122,59 @@ Pendiente: no se ha repetido la prueba a ciegas con estos cambios ni se ha proba
 - Una vuelta cada 10 s, así que acaba donde empieza y se puede poner en bucle. Con 20 s la cámara sube; con 30 s, además, se acerca y
   el texto se aparta. La distancia se calcula para que quepa entera en cualquier postura.
 - De paso, la textura de un modelo exacto llega hasta 6 mm del escaneo (antes 3): quedaban manchas blancas donde estaba abollado.
+
+
+## Estabilidad y rendimiento de las dos apps
+
+Repaso completo antes de la primera prueba real de la captura unificada (cúpula y TrueDepth) en un iPhone 15 Plus.
+
+### iPhone
+
+- **«Completar TrueDepth» no disparaba nunca**: comparaba las vistas nuevas con las de la primera pasada y las daba por hechas. Ahora
+  solo cuenta las de esa tanda. Tampoco se dispara solo con el móvil demasiado inclinado (más de 12°, sale el techo) ni si no hay nada a menos de 50 cm.
+- **Piezas bajas**: el anillo bajo podía no alcanzarse nunca. A los 22 s sin fotos se da por imposible y sus vistas pasan al medio.
+- **Fallos que no se veían**: si ARKit falla o una foto a máxima resolución no llega en 6 s, se dice y hay «Reintentar». Una llamada
+  a mitad del escaneo ya no deja la cámara congelada. Los avisos de la pasada con la pantalla hacia la pieza también se dicen en voz alta.
+- Falso aviso de «la hoja se movió» al girar la pieza a propósito; una foto que llegaba tarde contaba para la pasada siguiente.
+- **Escaneos a medias**: «Dar el escaneo por terminado» en la bandeja, para los que se quedaron sin cerrar y el Mac no procesaba.
+- **Batería y calor**: al terminar se apagan la cámara y ARKit (en el simulador, 0,4 % de CPU) y la pantalla puede apagarse. El envío
+  al Mac sigue si se cambia de app.
+
+### Vista previa del Mac en el iPhone
+
+Llegaba a 512 px, sin textura y con media mesa dentro. Ahora es solo la pieza, a 1280 px y con su textura, y aparte el mapa de lo que
+falta. Se recorta con el plano de la mesa y el punto al que miran las cámaras: el cilindro que mandaba el iPhone cortaba el bote por la mitad.
+Sigue siendo una reconstrucción rápida: el modelo final sale con todas las fotos a tamaño completo.
+
+### Mac
+
+- **La app creaba varios modelos de datos a la vez** (`@State var model = StudioModel()` hace uno cada vez que SwiftUI rehace la escena):
+  los de sobra seguían vigilando la biblioteca y retomaban procesos. En una prueba se lanzaron dos reconstrucciones del mismo escaneo con
+  2 s de diferencia, y «Detener» solo paraba una. Ahora hay uno (`StudioModel.main`) y, además, un cerrojo por escaneo.
+- **Cancelar o fallar ya no estropea el resultado anterior**: vuelve su informe. Un proceso interrumpido se retoma al abrir, tres veces como mucho.
+- **Dos programas escribiendo a la vez** (la app y una IA por MCP): los cambios de `session.json` y de la línea de tiempo van con cerrojo.
+- «Nuevo escaneo» o reenviar desde el iPhone conserva la preparación, las máscaras rehechas en el Mac y las fotos añadidas de otro escaneo.
+- **Memoria**: el visor suelta la pieza mientras se reconstruye; las siluetas se liberan a los 45 s; las texturas se comparten. La app
+  instalada pasaba de 784 a 1018 MB en 27 min sin hacer nada; la nueva se queda en unos 775–830 MB. Buena parte es de RealityKit.
+- Sin carreras de datos con Thread Sanitizer en las dos baterías de pruebas (pasado antes de los últimos cambios de esta tanda).
+
+### Volver a procesar conserva lo que hizo la IA (petición del usuario)
+
+- La reconstrucción nueva sustituía a la malla y con ella se iban las mallas hechas fuera, y la limpieza y los retoques se volvían a
+  aplicar a ciegas donde estaban. Ahora (`KeptPiece.swift`), justo antes de sustituirla, **la pieza tal como está pasa a ser una versión más**
+  (`ExactModel.kept`) que se recoloca con las cámaras en común y es la que se sigue imprimiendo. Vale para cualquier forma de
+  reconstruir (automática, manual, por MCP o con `scanit`), porque se hace en `ReconRunner`.
+- **El escaneo nuevo, a un clic**: «Usar el escaneo nuevo» en el aviso o en la línea de tiempo. Es un cambio más; «Volver aquí…» recupera
+  la pieza, y volver a un punto de antes del reprocesado da la forma de entonces, no los ajustes de entonces sobre otra malla.
+- Una malla cambiada fuera de la app se reconoce por la fecha de la reconstrucción (`bench.json`; `auto.json` se reescribe por otros
+  motivos y con él se habría perdido el soplador de las 18.36) y además se copia tal cual en `exports/replaced/`.
+- La medida real (calibre o `set_scale`) y los puntos de las cotas ya no se borran: se trasladan, también los que guarda la línea de
+  tiempo para deshacer. `processing_status` avisa a la IA de que se conservó la pieza y de cómo pasar al escaneo nuevo.
+- Las pruebas cazaron que la pieza conservada volvía a compensarse y ajustarse a las cotas, que ya llevaba dentro.
+- **También los colores**: la versión limpia del bote traía su etiqueta entera y, al reprocesar, el visor la pintaba con los recortes de
+  fotos del escaneo nuevo. La versión conservada recuerda de dónde salió (`ExactModel.colors`) y se pinta con su textura.
+- Comprobado con copias de los dos escaneos reales y reconstrucción completa: bote 56,92 × 56,92 × 207,04 → 56,91 × 56,91 × 207,04 mm;
+  soplador 77,45 × 117,10 × 160,11 → 77,36 × 117,10 × 160,15 mm (la escala de la hoja se vuelve a medir). En la app: usar el escaneo
+  nuevo y volver a la pieza, con el STL al día en los dos sentidos.
+
+Sin comprobar: nada de esto en un iPhone real todavía (sí en el simulador), ni el consumo en una sesión larga con la cámara de verdad.

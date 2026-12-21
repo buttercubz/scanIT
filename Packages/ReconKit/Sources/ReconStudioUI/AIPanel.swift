@@ -232,7 +232,7 @@ struct MeasuresSection: View {
             .onChange(of: exact.id) { draft = [:] }
         } else {
             Section("Pieza que se imprime") {
-                Text("\(exact.id): malla hecha fuera\(exact.importedFrom.map { " (\($0))" } ?? ""). No tiene medidas que cambiar aquí.").font(.callout)
+                Text("\(exact.id): \(exact.kept == true ? "la pieza de antes de volver a procesar" : "malla hecha fuera" + (exact.importedFrom.map { " (\($0))" } ?? "")). No tiene medidas que cambiar aquí.").font(.callout)
             }
         }
     }
@@ -268,6 +268,7 @@ struct AITimelineSection: View {
                     TimelineRow(title: edit.title, subtitle: "\(edit.author ?? "La IA") · \(edit.date.formatted(date: .abbreviated, time: .shortened))", reason: edit.reason,
                                 changes: Self.changes(edit), symbol: Self.symbol(edit.tool), isNow: edit.id == now, undone: edit.undone,
                                 viewing: viewing(edit.id), canView: steps.contains { $0.id == edit.id }, canGoBack: !edit.undone && edit.id != now,
+                                newScan: edit.id == now && edit.tool == AssistantEditLog.reprocessed ? { model.useNewScan(item.id) } : nil,
                                 view: { toggle(edit.id) }, back: { confirmBack = edit.id })
                     DraftsRow(title: "Pasos del modelo", steps: drafts(steps, after: i > 0 ? edits[i - 1].date : nil, until: edit.date), viewing: model.evolution?.step) {
                         model.showEvolution(at: $0)
@@ -305,6 +306,8 @@ struct AITimelineSection: View {
         case "set_measures": "pencil.and.ruler"
         case "set_scale", "add_known_dimension": "ruler"
         case "clean_remnants", "set_crop": "scissors"
+        case AssistantEditLog.reprocessed: "arrow.triangle.2.circlepath"
+        case AssistantEditLog.newScan: "camera.viewfinder"
         default: "wand.and.stars"
         }
     }
@@ -357,6 +360,8 @@ struct DraftsRow: View {
 struct TimelineRow: View {
     let title: String, subtitle: String, reason: String, changes: String, symbol: String
     let isNow: Bool, undone: Bool, viewing: Bool, canView: Bool, canGoBack: Bool
+    /// Solo en un reprocesado que conservó la pieza: imprimir la reconstrucción nueva.
+    var newScan: (() -> Void)? = nil
     let view: () -> Void, back: () -> Void
 
     var body: some View {
@@ -374,10 +379,11 @@ struct TimelineRow: View {
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
                 if !changes.isEmpty { Text(changes).font(.caption.monospacedDigit()) }
                 if !reason.isEmpty { Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(3).help(reason) }
-                if canView || canGoBack {
+                if canView || canGoBack || newScan != nil {
                     HStack(spacing: 10) {
                         if canView { Button(viewing ? "Dejar de verla" : "Ver así", action: view) }
                         if canGoBack { Button("Volver aquí…", action: back) }
+                        if let newScan { Button("Usar el escaneo nuevo", action: newScan).help("Imprimir la reconstrucción nueva. La pieza de antes sigue en la línea de tiempo.") }
                     }
                     .buttonStyle(.link).font(.caption)
                 }

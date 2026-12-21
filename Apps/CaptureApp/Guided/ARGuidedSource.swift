@@ -15,6 +15,7 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
     var onPreview: ((CGImage) -> Void)?
     var onFrame: ((GuidedFrame) -> Void)?
     var onInterruption: (() -> Void)?
+    var onFailure: ((String) -> Void)?
     private(set) var photoSize: PixelSize?
     private var lastIntrinsics: (fx: Double, videoLongSide: Double)?
 
@@ -66,6 +67,11 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
 
     nonisolated func sessionWasInterrupted(_ session: ARSession) {
         MainActor.assumeIsolated { onInterruption?() }
+    }
+
+    nonisolated func session(_ session: ARSession, didFailWithError error: any Error) {
+        let reason = error.localizedDescription
+        MainActor.assumeIsolated { onFailure?(reason) }
     }
 
     private func handle(_ frame: ARFrame) {
@@ -360,7 +366,13 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
     func capture() async throws -> GuidedShot {
         let settings = configuration?.videoFormat.defaultPhotoSettings
         let raw: RawShot = try await withCheckedThrowingContinuation { cont in
+            // Si ARKit no contesta (una interrupción justo al disparar), el disparo se quedaba ocupado para siempre.
+            let once = OnceFlag()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+                if once.take() { cont.resume(throwing: CameraError.captureFailed("la cámara no respondió; se vuelve a intentar")) }
+            }
             session.captureHighResolutionFrame(using: settings) { frame, error in
+                guard once.take() else { return }
                 guard let frame else {
                     cont.resume(throwing: CameraError.captureFailed(error?.localizedDescription ?? "ARKit no devolvió la foto"))
                     return
@@ -379,6 +391,13 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
                                                depth: nil, uprightSize: encoded.uprightSize, intrinsics: encoded.intrinsics),
                           position: raw.transform.position, forward: raw.transform.forward, transform: raw.transform,
                           tracking: raw.tracking)
+    }
+
+    /// Se puede coger una sola vez, desde cualquier hilo.
+    private final class OnceFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var taken = false
+        func take() -> Bool { lock.withLock { defer { taken = true }; return !taken } }
     }
 
     private struct RawShot: Sendable {

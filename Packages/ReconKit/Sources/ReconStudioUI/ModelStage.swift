@@ -104,6 +104,12 @@ struct ModelStage: View {
 
     var surface: SurfaceLayer { SurfaceLayer(rawValue: surfaceRaw) ?? .texture }
 
+    /// Mientras se reconstruye este escaneo no se ve: su malla y su textura se sueltan, y vuelven al acabar.
+    struct LoadKey<K: Hashable>: Hashable {
+        var key: K
+        var paused: Bool
+    }
+
     struct MeshKey: Hashable {
         var session: URL
         var stamp: Date?
@@ -223,8 +229,8 @@ struct ModelStage: View {
         }
         .task(id: wantedPreview) { await loadPreview() }
         .task(id: MarkKey(point: model.stageMark, layers: layersKey, loaded: loaded != nil)) { await buildMark() }
-        .task(id: meshKey) { await loadMesh() }
-        .task(id: layersKey) { await loadLayers() }
+        .task(id: LoadKey(key: meshKey, paused: model.selectedIsReconstructing)) { await loadMesh() }
+        .task(id: LoadKey(key: layersKey, paused: model.selectedIsReconstructing)) { await loadLayers() }
         .onChange(of: guides?.orbit, initial: true) { _, new in
             if let new { orbit = new; orbitKey = meshKey }
         }
@@ -444,6 +450,7 @@ struct ModelStage: View {
         // La malla anterior, y los puntos marcados sobre ella, no valen para la nueva.
         loaded = nil; render = nil; textured = nil; shaded = nil; coverage = nil; isolatedEntity = nil; isolatedTextured = nil; isolatedRays = nil; loadError = nil
         model.pickedPoints = []
+        guard !model.selectedIsReconstructing else { return }
         guard item.hasModel, let url = ReconOutputs.objURL(for: item.folder) else { return }
         // Volver a la pestaña Modelo (o a un escaneo recién visto) no vuelve a leer ni a construir la malla.
         let key = meshKey
@@ -477,6 +484,10 @@ struct ModelStage: View {
     }
 
     private func loadLayers() async {
+        guard !model.selectedIsReconstructing else {
+            layers = nil; isolatedEntity = nil; isolatedTextured = nil; isolatedCoverage = nil; isolatedRays = nil; guides = nil; overlay = nil
+            return
+        }
         let folder = item.folder
         let key = layersKey
         if let hit = model.viewerCache.layers(key) {
@@ -503,6 +514,7 @@ struct ModelStage: View {
                                                            isolatedRays: isolatedRays, guides: guides))
             }
         }
+        defer { MemoryRelief.soon() }
         // Una sola preparación para todo lo de la pieza que se imprime: forma, textura, caja y cama.
         if data.crop?.enabled == true,
            let (views, rays) = await Task.detached(priority: .userInitiated, operation: {
@@ -623,6 +635,8 @@ final class ViewerCache {
     private let capacity = 2
     private var meshes: [(key: ModelStage.MeshKey, value: Mesh)] = []
     private var layerEntries: [(key: ModelStage.LayersKey, value: Layers)] = []
+
+    func clear() { meshes = []; layerEntries = [] }
 
     func mesh(_ key: ModelStage.MeshKey) -> Mesh? { meshes.first { $0.key == key }?.value }
     func layers(_ key: ModelStage.LayersKey) -> Layers? { layerEntries.first { $0.key == key }?.value }

@@ -39,6 +39,13 @@ public struct AutoReport: Codable, Sendable, Equatable {
     public var warnings: [String]
     public var succeeded: Bool
     public var error: String?
+    /// Captura cuyo reproceso se canceló o falló conservando este resultado: no se vuelve a intentar sola.
+    public var skippedFingerprint: String?
+    /// Veces seguidas que se empezó sin llegar a acabar (la app se cerró a mitad).
+    public var attempts: Int?
+
+    /// La app se cerró a mitad de este proceso. Si ya pasó dos veces no se insiste: quizá es el proceso el que la cierra.
+    public var shouldResume: Bool { finishedAt == nil && (attempts ?? 1) < 3 }
 }
 
 /// De las fotos al STL sin intervención: calidad y poda → reconstrucción → escalas (hoja, LiDAR, ARKit) → recorte
@@ -136,6 +143,38 @@ public enum AutoPipeline {
     public static func loadReport(_ folder: SessionFolder) -> AutoReport? {
         guard let data = try? Data(contentsOf: reportURL(folder)) else { return nil }
         return try? ScanJSON.decoder().decode(AutoReport.self, from: data)
+    }
+
+    static func previousReportURL(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "auto.previous.json") }
+
+    /// Un escaneo, un proceso: dos a la vez se pisan los archivos y la memoria. El sistema suelta el cerrojo si la app se cierra.
+    /// Devuelve el descriptor (hay que cerrarlo al acabar), o `nil` si otro lo tiene.
+    static func lock(_ folder: SessionFolder) -> Int32? {
+        let fd = open(folder.exportsDirectory.appending(path: ".processing.lock").path, O_RDWR | O_CREAT, 0o644)
+        guard fd >= 0 else { return nil }
+        if flock(fd, LOCK_EX | LOCK_NB) == 0 { return fd }
+        close(fd)
+        return nil
+    }
+
+    public static func isRunning(_ folder: SessionFolder) -> Bool {
+        guard FileManager.default.fileExists(atPath: folder.exportsDirectory.appending(path: ".processing.lock").path) else { return false }
+        guard let fd = lock(folder) else { return true }
+        close(fd)
+        return false
+    }
+
+    struct AlreadyRunning: LocalizedError { var errorDescription: String? { "este escaneo ya se está procesando en otra ventana o programa" } }
+
+    /// Un proceso que se quedó a medias (la app se cerró) y que no se va a repetir: vuelve a valer el resultado anterior, si su
+    /// STL sigue ahí.
+    public static func restorePrevious(_ folder: SessionFolder) {
+        let url = previousReportURL(folder)
+        guard let data = try? Data(contentsOf: url), var previous = try? ScanJSON.decoder().decode(AutoReport.self, from: data) else { return }
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard FileManager.default.fileExists(atPath: folder.scaledSTLURL.path) else { return }
+        previous.skippedFingerprint = loadReport(folder)?.fingerprint
+        try? ScanJSON.encoder().encode(previous).write(to: reportURL(folder), options: .atomic)
     }
 
     /// Huella de la captura: fotos (índice y contenido) y fin de captura. La poda no la cambia.
@@ -288,10 +327,18 @@ public enum AutoPipeline {
                         reconEvents: (@Sendable (ReconEvent) -> Void)? = nil) async throws -> AutoReport {
             let manifest = try folder.readManifest()
             try FileManager.default.createDirectory(at: folder.exportsDirectory, withIntermediateDirectories: true)
+            guard let running = AutoPipeline.lock(folder) else { throw AlreadyRunning() }
+            defer { close(running) }
             let settingsURL = folder.exportsDirectory.appending(path: "recon_settings.json")
             var settings = AutoPipeline.settings(for: manifest, base: nil, detail: options.detail, objectMasking: options.objectMasking)
             var report = AutoReport(fingerprint: AutoPipeline.fingerprint(manifest), startedAt: Date(), settings: settings.summary,
                                     steps: [], warnings: [], succeeded: false)
+            // Hasta que no haya malla nueva, el resultado que vale es el de antes: se guarda aparte y vuelve si esto no llega.
+            let before = AutoPipeline.loadReport(folder), backupURL = AutoPipeline.previousReportURL(folder)
+            let meshBefore = AssistantEditLog.reconstructionStamp(folder)
+            report.attempts = before.map { $0.finishedAt == nil ? ($0.attempts ?? 1) + 1 : 1 } ?? 1
+            if let before, before.succeeded { try? ScanJSON.encoder().encode(before).write(to: backupURL, options: .atomic) }
+            defer { try? FileManager.default.removeItem(at: backupURL) }
             func save() { try? ScanJSON.encoder().encode(report).write(to: AutoPipeline.reportURL(folder), options: .atomic) }
             func step(_ stage: Stage, _ body: () async throws -> String?) async throws {
                 try checkCancelled()
@@ -552,6 +599,12 @@ public enum AutoPipeline {
                                               detail: report.error))
                 }
                 report.finishedAt = Date()
+                if meshBefore != nil, AssistantEditLog.reconstructionStamp(folder) == meshBefore, FileManager.default.fileExists(atPath: folder.scaledSTLURL.path),
+                   let data = try? Data(contentsOf: backupURL), var previous = try? ScanJSON.decoder().decode(AutoReport.self, from: data) {
+                    // La malla y el STL de antes siguen ahí. Con el informe de «cancelado» encima, el STL dejaba de seguir a la escala.
+                    previous.skippedFingerprint = report.fingerprint
+                    report = previous
+                }
                 save()
                 throw error
             }

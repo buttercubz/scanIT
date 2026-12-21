@@ -253,4 +253,83 @@ struct AutoPipelineRoundFourTests {
         #expect(!AutoPipeline.stlScaleIsStale(refreshed, manifest: changed))
         #expect(AutoPipeline.loadReport(folder) == refreshed)
     }
+
+    @Test func thePruneDoesNotBringBackRepeatedPhotos() {
+        var shots = (1...30).map { ShotRecord(index: $0, frameFile: "f\($0)", sha256: "\($0)", byteCount: 1, ring: .low) }
+        shots[4].excluded = true
+        shots[4].exclusionReason = ShotRecord.repeatedReason
+        let quality = Dictionary(uniqueKeysWithValues: shots.map { ($0.index, FrameQuality(laplacianVariance: 100, lumaMean: 0.5, lumaVariance: 0.05, clippedHighFraction: 0, clippedLowFraction: 0, analysisSize: PixelSize(width: 10, height: 10))) })
+        let decisions = Curation.prune(shots: shots, quality: quality)
+        var m = SessionManifest(name: "P", captureMode: .heif48)
+        m.shots = shots
+        Curation.apply(decisions, to: &m)
+        #expect(m.shots.filter(\.excluded).map(\.index) == [5] && m.shots[4].exclusionReason == ShotRecord.repeatedReason)
+    }
+
+    /// Cancelar un reproceso (o cerrar la app a mitad) deja valiendo el resultado de antes, que sigue ahí.
+    @Test func anInterruptedReprocessKeepsThePreviousResult() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "scanit-auto-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = try SessionFolder.create(at: root, manifest: SessionManifest(name: "P", captureMode: .heif48))
+        try FileManager.default.createDirectory(at: folder.exportsDirectory, withIntermediateDirectories: true)
+        try Data([1]).write(to: folder.scaledSTLURL)
+        func report(_ fingerprint: String, ok: Bool) -> AutoReport {
+            AutoReport(fingerprint: fingerprint, startedAt: Date(timeIntervalSince1970: 1_800_000_000), settings: "", steps: [], warnings: [], succeeded: ok)
+        }
+        var good = report("antes", ok: true)
+        good.finishedAt = Date(timeIntervalSince1970: 1_800_000_100)
+        #expect(!good.shouldResume)
+        var half = report("ahora", ok: false)
+        #expect(half.shouldResume) // se retoma…
+        half.attempts = 3
+        #expect(!half.shouldResume) // …pero no para siempre
+        try ScanJSON.encoder().encode(half).write(to: AutoPipeline.reportURL(folder))
+        try ScanJSON.encoder().encode(good).write(to: AutoPipeline.previousReportURL(folder))
+        AutoPipeline.restorePrevious(folder)
+        let now = try #require(AutoPipeline.loadReport(folder))
+        #expect(now.succeeded && now.fingerprint == "antes" && now.skippedFingerprint == "ahora")
+        #expect(!FileManager.default.fileExists(atPath: AutoPipeline.previousReportURL(folder).path))
+    }
+
+    /// Dos procesos a la vez del mismo escaneo se pisaban (la app llegó a lanzar dos).
+    @Test func aScanIsProcessedOnceAtATime() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "scanit-lock-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = try SessionFolder.create(at: root, manifest: SessionManifest(name: "P", captureMode: .heif48))
+        try FileManager.default.createDirectory(at: folder.exportsDirectory, withIntermediateDirectories: true)
+        #expect(!AutoPipeline.isRunning(folder))
+        let fd = try #require(AutoPipeline.lock(folder))
+        #expect(AutoPipeline.isRunning(folder))
+        await #expect(throws: AutoPipeline.AlreadyRunning.self) { try await AutoPipeline.Run(folder: folder).run() }
+        close(fd)
+        #expect(!AutoPipeline.isRunning(folder))
+    }
+
+    /// La vista previa que recibe el iPhone es de la pieza, no de la mesa.
+    @Test func theLivePreviewShowsOnlyThePart() throws {
+        func box(_ c: SIMD3<Double>, _ s: SIMD3<Double>) throws -> TriangleMesh {
+            try ShapeModel.parse(Data(#"{"parts":[{"shape":"box","center":[\#(c.x),\#(c.y),\#(c.z)],"size":[\#(s.x),\#(s.y),\#(s.z)]}]}"#.utf8)).printMesh(finest: 2)
+                .subdivided(longestEdge: 12).sharingVertices()
+        }
+        // Mesa de 600 × 400, la pieza encima y una caja al fondo.
+        var all = try box([0, 0, -5], [600, 400, 10])
+        for m in try [box([10, 5, 49], [40, 30, 102]), box([220, 100, 60], [80, 80, 120])] {
+            let n = UInt32(all.positions.count)
+            all.positions += m.positions
+            all.indices += m.indices.map { $0 + n }
+        }
+        let obj = OBJModel(mesh: all, uvs: [], cornerUVIndices: [], triangleMaterials: Array(repeating: 0, count: all.triangleCount), materials: [])
+        // Cámaras alrededor de la pieza.
+        let poses = PoseFile(entries: (0..<12).map { k in
+            let a = Float(k) / 12 * 2 * .pi, eye = SIMD3<Float>(10, 5, 50) + SIMD3(cos(a), sin(a), 0.5) * 300
+            let z = simd_normalize(eye - [10, 5, 50]), x = simd_normalize(simd_cross([0, 0, 1], z)), y = simd_cross(z, x)
+            return .init(id: k + 1, pose: CameraPose(translation: eye, rotation: simd_quatf(simd_float3x3(x, y, z))))
+        })
+        let focus = LivePreview.focus(poses)
+        #expect(simd_distance(focus, [10, 5, 50]) < 0.5)
+        let piece = try #require(LivePreview.piece(of: obj, above: [0, 0, 1], offset: 5, lookingAt: focus)), b = piece.mesh.bounds
+        #expect(abs(b.max.x - 30) < 0.5 && abs(b.min.x + 10) < 0.5 && abs(b.max.z - 100) < 0.5 && b.min.z < 20)
+        #expect(piece.triangleMaterials.count == piece.mesh.triangleCount)
+        #expect(LivePreview.piece(of: obj, above: [0, 0, 1], offset: 500, lookingAt: focus) == nil)
+    }
 }

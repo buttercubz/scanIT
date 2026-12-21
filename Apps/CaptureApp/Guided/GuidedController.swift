@@ -73,6 +73,8 @@ final class GuidedController {
     /// Se hizo (o se empezó) la pasada TrueDepth en este escaneo.
     private(set) var frontStarted = false
     private(set) var frontReady = false
+    /// Por qué no se pudo hacer la pasada TrueDepth (se enseña en la revisión).
+    private(set) var frontError: String?
     @ObservationIgnored private var frontNudge: Task<Void, Never>?
     @ObservationIgnored private var lastFrontShot = Date()
     /// Puntos de la pasada cuya foto salió poco nítida.
@@ -176,6 +178,8 @@ final class GuidedController {
     private(set) var doneInPart: Set<Int> = []
     /// La hoja al empezar (y el giro que tenía la pieza entonces): medir con ella cuánto se giró de verdad.
     @ObservationIgnored private var sheetReference: (placement: SheetPlacement, partRotation: Double)?
+    /// La pieza (y la hoja con ella) se giró o volteó a propósito: que la hoja no esté donde estaba no es un fallo.
+    @ObservationIgnored private var partWasMoved = false
     /// ARKit empezó un mundo nuevo a mitad de los giros: hay que volver a situar el arco.
     @ObservationIgnored private var needsReanchor = false
     /// La siguiente pasada sigue con la pieza como estaba (no se ha pedido otro giro).
@@ -186,7 +190,8 @@ final class GuidedController {
     var isTurning: Bool { reach != .full && !flipped }
     /// Lo que falta de la pieza entera (sin contar el lado de abajo).
     var remainingInPart: Int { CaptureDome.standard().targets.count - doneInPart.count }
-    var canTurnPart: Bool { isTurning && remainingInPart > 0 }
+    /// Con todos los giros hechos no se piden más: lo que falta son puntos que se saltaron.
+    var canTurnPart: Bool { isTurning && remainingInPart > 0 && turn + 1 < turnsTotal }
     var turnsTotal: Int { Int((360 / reach.stepDegrees).rounded()) }
 
     private func syncShutterState() {
@@ -244,6 +249,7 @@ final class GuidedController {
     func rotatePart() {
         guard phase == .passComplete, canRotateForSkipped, let shutter else { return }
         pendingRotation = (shutter.dome, Array(skipped).sorted())
+        partWasMoved = true
         pass += 1
         self.shutter = nil
         phase = .aiming
@@ -253,6 +259,7 @@ final class GuidedController {
     /// Siguiente giro: la pieza se gira en el sitio lo que diga el alcance y se fotografía el arco alcanzable otra vez.
     func turnPart() {
         guard phase == .passComplete, canTurnPart else { return }
+        partWasMoved = true
         turn += 1
         pass += 1
         shutter = nil
@@ -282,6 +289,7 @@ final class GuidedController {
         guard let source else { return }
         source.onFrame = { [weak self] frame in self?.handle(frame) }
         source.onInterruption = { [weak self] in self?.interrupted() }
+        source.onFailure = { [weak self] in self?.failed($0) }
         source.onPreview = { [weak self] image in
             guard let self else { return }
             self.model?.relayPreview(image)
@@ -315,7 +323,9 @@ final class GuidedController {
                 // Con el iPhone caliente, el contorno se refresca menos (Vision compite con ARKit y la foto).
                 let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
                 let interval = (self.phase == .scanning ? 500 : 300) * (hot ? 3 : 1)
-                if self.layers.outline || self.phase == .aiming {
+                // Solo cuando se ve: con el escaneo terminado seguía buscando la pieza tres veces por segundo.
+                let looking = self.phase == .aiming || self.phase == .scanning || self.phase == .paused || self.phase == .locating
+                if looking, self.layers.outline || self.phase == .aiming {
                     // Con la pieza fijada se mira alrededor de su cilindro; mientras se apunta, alrededor de la última
                     // silueta si sigue bajo el punto de enfoque (si no, se busca de nuevo en toda la imagen).
                     let expected = self.shutter.map {
@@ -474,10 +484,12 @@ final class GuidedController {
                     // Mundo nuevo tras una interrupción: el arco sigue delante de quien fotografía y la pieza no giró.
                     partRotation += CaptureDome.signedAzimuthDelta(from: before, to: now)
                     userAzimuth = now
-                    sheetReference = sheetNow.map { ($0, partRotation) }
-                } else if !repeatTurn {
+                    if repeatTurn { sheetReference = sheetNow.map { ($0, partRotation) } } else { sheetReference = nil }
+                }
+                if !repeatTurn {
                     let nominal = partRotation + reach.stepDegrees
                     partRotation = measuredTurn(nominal: nominal) ?? nominal
+                    if needsReanchor { sheetReference = sheetNow.map { ($0, partRotation) } }
                 }
                 rotationDegrees = partRotation
             }
@@ -535,6 +547,7 @@ final class GuidedController {
         if !active { activate() }
         blurryTargets = []
         sheetShift = nil
+        partWasMoved = true
         pass += 1
         flipped = true
         shutter = nil
@@ -560,7 +573,7 @@ final class GuidedController {
 
     /// Cuánto se movió la hoja desde que se empezó (solo si sigue a la vista y no se giró nada a propósito).
     private func measureSheetShift() {
-        guard let reference = sheetReference, turn == 0, !flipped, let source else { return }
+        guard let reference = sheetReference, !partWasMoved, !flipped, let source else { return }
         Task {
             guard let now = await source.locateSheet() else { return }
             let d = now.center - reference.placement.center
@@ -571,8 +584,10 @@ final class GuidedController {
     /// Para ARKit y abre la cámara frontal en el mismo escaneo; mientras, la pantalla explica qué hacer.
     func prepareFrontPass() {
         guard phase == .passComplete || phase == .review, canUseFront, let model else { return }
-        if !frontStarted { frontGuide = FrontPassGuide(reach: reach) }
+        if !frontStarted { frontGuide = FrontPassGuide(reach: reach, objectHeight: tableHeight == nil ? nil : objectHeight) }
         frontReady = false
+        frontError = nil
+        model.clearMessage()
         phase = .turnPhone
         deactivate()
         maskImage = nil
@@ -580,14 +595,17 @@ final class GuidedController {
         Task {
             // ARKit suelta la cámara al pausarse, pero no al instante.
             try? await Task.sleep(for: .milliseconds(400))
+            // «Saltar» en ese momento: no hay que abrirla.
+            guard phase == .turnPhone else { return }
             do {
                 try await model.enterFrontPass()
                 frontReady = true
             } catch is CancellationError {
                 return
             } catch {
-                model.say("No se pudo abrir la cámara frontal: \(error.localizedDescription)", warning: true)
+                frontError = "No se pudo abrir la cámara frontal: \(error.localizedDescription)"
                 phase = .review
+                voice.say("No se pudo abrir la cámara frontal. Mira la pantalla", now: true)
             }
         }
     }
@@ -606,7 +624,12 @@ final class GuidedController {
                 try? await Task.sleep(for: .seconds(1))
                 guard let self, self.phase == .front else { return }
                 // Sin fotos nuevas un rato: se dice qué falta con la inclinación de ahora.
-                if Date().timeIntervalSince(self.lastFrontShot) > 7 {
+                let quiet = Date().timeIntervalSince(self.lastFrontShot)
+                if quiet > 22, self.frontGuide.giveUpLow() {
+                    self.lastFrontShot = Date()
+                    if let band = self.frontGuide.currentBand { self.model?.camera.setRing(band.ring(flipped: false)) }
+                    self.voice.say("Dejamos las fotos bajas. Sube un poco y mira la pieza desde arriba, en diagonal", now: true)
+                } else if quiet > 7 {
                     self.voice.say(self.frontAdvice.spoken, every: 9)
                 }
             }
@@ -645,8 +668,12 @@ final class GuidedController {
         frontNudge?.cancel()
         frontNudge = nil
         model?.exitFrontPass()
+        model?.clearMessage()
         phase = .review
     }
+
+    /// Un aviso durante la pasada frontal, en voz alta.
+    func speak(_ text: String) { voice.say(text, every: 5, now: true) }
 
     private func leaveFrontPass() {
         frontNudge?.cancel()
@@ -660,6 +687,9 @@ final class GuidedController {
         source?.follow(nil)
         model?.finishScan()
         phase = .finished
+        // ARKit y la cámara no hacen falta para nada más: calentaban el iPhone y gastaban batería hasta «Nuevo escaneo».
+        deactivate()
+        maskImage = nil
     }
 
     /// Descarta el escaneo en curso (fotos incluidas).
@@ -670,7 +700,8 @@ final class GuidedController {
 
     /// Lista para una pieza nueva.
     func reset() {
-        let newWorld = pass > 1
+        // Parado un rato y quizá en otro sitio: mejor un mundo nuevo que esperar a que ARKit reconozca el de antes.
+        let newWorld = pass > 1 || !active
         leaveFrontPass()
         frontGuide = FrontPassGuide()
         frontStarted = false
@@ -690,6 +721,8 @@ final class GuidedController {
         userAzimuth = nil
         doneInPart = []
         sheetReference = nil
+        partWasMoved = false
+        frontError = nil
         needsReanchor = false
         repeatTurn = false
         sessionDistance = nil
@@ -707,6 +740,16 @@ final class GuidedController {
     /// nuevo y mezclar poses de dos mundos en una pasada estropearía la escala y el recorte. Se cierra la pasada y se
     /// pide volver a apuntar; las fotos hechas se conservan.
     private func interrupted() {
+        if phase == .passComplete || phase == .aiming {
+            // Otro mundo: ni la hoja está donde estaba ni se pueden repetir fotos de la pasada anterior.
+            blurryTargets = []
+            sheetShift = nil
+            sheetReference = nil
+            guard isTurning, userAzimuth != nil else { return }
+            needsReanchor = true
+            source?.resetWorld()
+            return
+        }
         guard phase == .scanning || phase == .paused || phase == .locating else { return }
         if !captured.isEmpty { pass += 1 }
         // Girando la pieza: el arco se vuelve a situar en el mundo nuevo (la pieza no se ha girado).
@@ -721,6 +764,21 @@ final class GuidedController {
         source?.resetWorld()
         phase = .aiming
         model?.say("La cámara se interrumpió: vuelve a apuntar a la pieza y toca «Seguir». Las fotos hechas se conservan", warning: true)
+    }
+
+    /// ARKit se paró con un error (la cámara ocupada, un fallo del sistema): sin esto la pantalla se quedaba congelada.
+    private func failed(_ reason: String) {
+        guard active else { return }
+        if phase == .scanning || phase == .paused || phase == .locating { interrupted() }
+        deactivate()
+        errorText = "La cámara se paró: \(reason)"
+    }
+
+    func retry() {
+        errorText = nil
+        deactivate()
+        activate()
+        source?.resetWorld()
     }
 
     /// Relación de aspecto (ancho / alto) de la imagen vertical de la cámara.
@@ -857,7 +915,7 @@ final class GuidedController {
             return flipped ? "Base completa" : skipped.isEmpty || isTurning ? "Cúpula completa" : "Lado accesible completo"
         case .turnPhone: return "Gira el teléfono"
         case .front: return frontAdvice.spoken
-        case .review: return "Antes de recoger la pieza"
+        case .review: return finalReview.isClean && frontError == nil ? "Escaneo completo" : "Antes de recoger la pieza"
         case .finished: return "Escaneo terminado"
         case .scanning: break
         }

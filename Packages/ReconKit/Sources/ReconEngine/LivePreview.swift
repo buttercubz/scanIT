@@ -19,7 +19,8 @@ public enum LivePreview {
         public var maxShots = 90
         /// Lado largo al que se reducen las fotos (48 MP no aportan nada a un modelo de 25 000 triángulos).
         public var maxLongSide = 1600
-        public var renderSize = CGSize(width: 800, height: 600)
+        /// Cada imagen que recibe el iPhone (ocupan unos 100 KB: por Wi‑Fi no se nota).
+        public var renderSize = CGSize(width: 1280, height: 1280)
         /// Mínimo de fotos para intentarlo.
         public var minimumShots = 10
 
@@ -41,6 +42,10 @@ public enum LivePreview {
         public var hints: [String]
         /// JPEG del modelo con el mapa de cobertura (verde = bien visto, rojo = casi sin fotos).
         public var coverageJPEG: Data?
+        /// JPEG de la pieza con los colores de las fotos.
+        public var textureJPEG: Data?
+        /// La malla se pudo recortar a la pieza (sin mesa ni hoja).
+        public var cropped: Bool
         public var coverageImageURL: URL?
         /// Vista desde la que se renderizó el mapa.
         public var view: ViewRenderer.View
@@ -115,16 +120,25 @@ public enum LivePreview {
            let report = try? DepthFusion.estimate(folder: folder, manifest: manifest, objURL: objURL, posesURL: posesURL, maxShots: 24) {
             scaled.depthScale = report.result.estimate
         }
-        if scaled.depthScale == nil, await MarkerFusion.sessionHasSheet(folder: folder, manifest: manifest),
+        // La hoja da la escala si no hay profundidad y, en el modo manual, además dónde acaba la mesa.
+        var sheet: MarkerScaleEstimate?
+        if scaled.depthScale == nil || manifest.guided == nil, await MarkerFusion.sessionHasSheet(folder: folder, manifest: manifest),
            let report = try? await MarkerFusion.estimate(folder: folder, manifest: manifest, posesURL: posesURL) {
-            scaled.markerScale = report.result.estimate
+            sheet = report.result.estimate
+            if scaled.depthScale == nil { scaled.markerScale = sheet }
         }
-        let frame = PartFrame.make(manifest: scaled, mesh: obj.mesh)
-        let part = frame.transform(obj.mesh)
+        let poses = (try? Data(contentsOf: posesURL)).flatMap { try? ScanJSON.decoder().decode(PoseFile.self, from: $0) }
+        // Solo la pieza: con la mesa entera, en el iPhone salía diminuta en medio, su tamaño era el de la mesa y la cobertura
+        // «completa» medía sobre todo mesa.
+        let isolated = table(manifest: manifest, sheet: sheet, poses: poses).flatMap { plane in
+            poses.flatMap { piece(of: obj, above: plane.normal, offset: plane.offset, lookingAt: focus($0)) }
+        }
+        let frame = PartFrame.make(manifest: scaled, mesh: isolated?.mesh ?? obj.mesh)
+        let part = frame.transform(isolated?.mesh ?? obj.mesh)
 
         var coverage: CoverageAnalyzer.Result?
         var unaligned: [Int] = []
-        if let data = try? Data(contentsOf: posesURL), let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) {
+        if let poses {
             let aligned = Set(poses.entries.map(\.id))
             unaligned = shots.map(\.index).filter { !aligned.contains($0) }
             let (cameras, focalSource) = Diagnostics.cameras(folder: folder, manifest: scaled, poses: poses, frame: frame)
@@ -136,7 +150,9 @@ public enum LivePreview {
         progress?(0.95, "Render")
         let worst = coverage?.report.regions.first { !isBase($0) }
         let view = worst.map { self.view(facing: $0.normal.simd) } ?? .iso
-        let scene = ViewRenderer.Scene(mesh: part, textured: obj, frame: frame, triangleViews: coverage?.triangleViews)
+        let scene = ViewRenderer.Scene(mesh: part, textured: isolated ?? obj, frame: frame, triangleViews: coverage?.triangleViews)
+        let texture = (try? ViewRenderer.render(scene, view: .iso, mode: .texture, size: options.renderSize)).flatMap { encodeJPEG($0) }
+        try? texture?.write(to: out.appending(path: "piece.jpg"), options: .atomic)
         var jpeg: Data?
         var imageURL: URL?
         if let image = try? ViewRenderer.render(scene, view: view, mode: coverage == nil ? .shaded : .coverage, size: options.renderSize) {
@@ -158,7 +174,77 @@ public enum LivePreview {
             shotsUsed: shots.count, seconds: Date().timeIntervalSince(started), objURL: objURL, triangles: obj.mesh.triangleCount,
             coverage: coverage?.report, sizeMillimeters: size, scaleSource: frame.source, unalignedShots: unaligned,
             hints: hints(manifest: manifest, used: shots.count, unaligned: unaligned, coverage: coverage?.report),
-            coverageJPEG: jpeg, coverageImageURL: imageURL, view: view)
+            coverageJPEG: jpeg, textureJPEG: texture, cropped: isolated != nil, coverageImageURL: imageURL, view: view)
+    }
+
+    /// Plano por el que separar la pieza de la mesa en el borrador (unidades del modelo): 5 mm por encima de la hoja o de la
+    /// mesa que midió el iPhone. La malla rápida deja el papel varios milímetros por encima de donde está; perder un poco de
+    /// base no importa en una vista de paso.
+    static func table(manifest: SessionManifest, sheet: MarkerScaleEstimate?, poses: PoseFile?) -> (normal: SIMD3<Double>, offset: Double)? {
+        if let sheet, let (n, offsetMM, k) = CropVolume.sheetPlane(sheet) { return (n, (offsetMM + 5) / k) }
+        guard let guided = manifest.guided, let pass = guided.passes.first(where: { !$0.flipped }) ?? guided.passes.first, let height = pass.tableHeight,
+              let poses, let result = try? ARKitScale.estimate(manifest: manifest, poses: poses),
+              let a = ARKitAlignmentFile(passes: result.alignments, posesFingerprint: "", estimatedAt: Date()).alignment(pass: pass.id) else { return nil }
+        let n = a.upInModel
+        return (n, simd_dot(n, a.toModel(SIMD3(pass.center.x, height, pass.center.z))) + 0.005 * a.scale)
+    }
+
+    /// El punto al que apuntan todas las cámaras: ahí está la pieza, la haya situado bien el iPhone o no.
+    static func focus(_ poses: PoseFile) -> SIMD3<Double> {
+        var A = simd_double3x3(), b = SIMD3<Double>.zero
+        for e in poses.entries {
+            let c = SIMD3<Double>(e.pose.translation), d = simd_normalize(SIMD3<Double>(e.pose.quaternion.act([0, 0, -1])))
+            let m = matrix_identity_double3x3 - simd_double3x3(columns: (d * d.x, d * d.y, d * d.z))
+            A += m
+            b += m * c
+        }
+        return abs(A.determinant) > 1e-9 ? A.inverse * b : poses.entries.map { SIMD3<Double>($0.pose.translation) }.reduce(.zero, +) / Double(max(1, poses.entries.count))
+    }
+
+    /// Lo que queda por encima del plano y pertenece a la pieza: el trozo que está donde miran las cámaras y los que tiene justo
+    /// encima. `nil` si no queda casi nada.
+    static func piece(of obj: OBJModel, above n: SIMD3<Double>, offset: Double, lookingAt focus: SIMD3<Double>) -> OBJModel? {
+        let p = obj.mesh.positions.map { SIMD3<Double>($0) }, count = obj.mesh.triangleCount
+        // Los vértices repetidos en las costuras de la textura son el mismo punto.
+        var first: [SIMD3<Float>: Int] = [:], parent = Array(p.indices)
+        for (i, v) in obj.mesh.positions.enumerated() { if let k = first[v] { parent[i] = k } else { first[v] = i } }
+        func root(_ x: Int) -> Int { var x = x; while parent[x] != x { parent[x] = parent[parent[x]]; x = parent[x] }; return x }
+        let kept = (0..<count).filter { t in (0..<3).allSatisfy { simd_dot(n, p[Int(obj.mesh.indices[3 * t + $0])]) > offset } }
+        guard kept.count >= 100 else { return nil }
+        for t in kept { let a = root(Int(obj.mesh.indices[3 * t])); for k in 1..<3 { parent[root(Int(obj.mesh.indices[3 * t + k]))] = a } }
+        // Cada trozo: cuántos triángulos y a qué distancia pasa del eje vertical por el punto de mira.
+        let up = simd_normalize(n)
+        func across(_ v: SIMD3<Double>) -> SIMD3<Double> { v - simd_dot(v, up) * up }
+        struct Group { var triangles = 0; var nearest = Double.infinity; var sum = SIMD3<Double>.zero }
+        var groups: [Int: Group] = [:]
+        for t in kept {
+            let c = (0..<3).map { p[Int(obj.mesh.indices[3 * t + $0])] }.reduce(.zero, +) / 3
+            var g = groups[root(Int(obj.mesh.indices[3 * t]))] ?? Group()
+            g.triangles += 1
+            g.nearest = min(g.nearest, simd_distance(c, focus))
+            g.sum += c
+            groups[root(Int(obj.mesh.indices[3 * t]))] = g
+        }
+        let big = groups.filter { $0.value.triangles >= max(30, kept.count / 50) }
+        guard let main = big.min(by: { $0.value.nearest < $1.value.nearest })?.key else { return nil }
+        let center = across(groups[main]!.sum / Double(groups[main]!.triangles))
+        let reach = kept.filter { root(Int(obj.mesh.indices[3 * $0])) == main }.map { simd_distance(across(p[Int(obj.mesh.indices[3 * $0])]), center) }.max() ?? 0
+        let ids = Set(groups.filter { simd_distance(across($0.value.sum / Double($0.value.triangles)), center) < 0.7 * reach || $0.key == main }.keys)
+        let mine = kept.filter { ids.contains(root(Int(obj.mesh.indices[3 * $0]))) }
+        guard mine.count >= 100 else { return nil }
+        var out = obj
+        out.mesh = TriangleMesh(positions: obj.mesh.positions, indices: mine.flatMap { t in (0..<3).map { obj.mesh.indices[3 * t + $0] } })
+        if obj.cornerUVIndices.count == 3 * count { out.cornerUVIndices = mine.flatMap { t in (0..<3).map { obj.cornerUVIndices[3 * t + $0] } } }
+        if obj.triangleMaterials.count == count { out.triangleMaterials = mine.map { obj.triangleMaterials[$0] } }
+        // Sin vértices sueltos: la caja (tamaño y encuadre) sale de ellos.
+        var remap = [UInt32](repeating: .max, count: p.count), positions: [SIMD3<Float>] = []
+        for k in out.mesh.indices.indices {
+            let i = Int(out.mesh.indices[k])
+            if remap[i] == .max { remap[i] = UInt32(positions.count); positions.append(obj.mesh.positions[i]) }
+            out.mesh.indices[k] = remap[i]
+        }
+        out.mesh.positions = positions
+        return out
     }
 
     // MARK: - Avisos
@@ -223,7 +309,7 @@ public enum LivePreview {
         return out
     }
 
-    static func encodeJPEG(_ image: CGImage, quality: Double = 0.7) -> Data? {
+    static func encodeJPEG(_ image: CGImage, quality: Double = 0.8) -> Data? {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
         CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
@@ -246,7 +332,7 @@ public actor LiveCoordinator {
     public struct Update: Sendable {
         public var folder: SessionFolder
         public var feedback: LiveFeedback
-        /// JPEG del mapa de cobertura, solo cuando acaba de terminar una vista previa.
+        /// Imágenes para el iPhone (`feedback.imageSizes` dice cómo se reparten), solo cuando acaba de terminar una vista previa.
         public var image: Data?
         public var result: LivePreview.Result?
         public var isRunning: Bool
@@ -345,7 +431,7 @@ public actor LiveCoordinator {
         switch result {
         case .success(let r):
             lastResult = r
-            image = r.coverageJPEG
+            image = [r.textureJPEG, r.coverageJPEG].compactMap { $0 }.reduce(into: Data()) { $0.append($1) }
             fresh = r
         case .failure(let error):
             if !(error is CancellationError) { lastError = error.localizedDescription }
@@ -368,6 +454,7 @@ public actor LiveCoordinator {
             feedback.flaggedShots = r.unalignedShots
             feedback.hints = r.hints
         }
+        if image != nil, let fresh { feedback.imageSizes = [fresh.textureJPEG, fresh.coverageJPEG].compactMap { $0?.count } }
         if progress != nil || task != nil {
             feedback.status = "Reconstruyendo la vista previa 3D con \(min(lastPreviewShots, options.maxShots)) fotos…"
             feedback.previewProgress = progress ?? lastProgress

@@ -43,6 +43,8 @@ protocol GuidedSource: AnyObject {
     var onFrame: ((GuidedFrame) -> Void)? { get set }
     /// La cámara se interrumpió (llamada, otra app): al volver, ARKit puede empezar un mundo nuevo.
     var onInterruption: (() -> Void)? { get set }
+    /// La cámara se paró con un error y no vuelve sola.
+    var onFailure: ((String) -> Void)? { get set }
     /// Resolución de las fotos (vertical), conocida tras la primera.
     var photoSize: PixelSize? { get }
     /// Focal de las fotos en píxeles (aprox. antes de la primera), para calcular cuánto se pueden mover.

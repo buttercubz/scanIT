@@ -27,6 +27,8 @@ public struct AssistantEdit: Codable, Sendable, Equatable, Identifiable {
     public var photoError: Double? = nil
     /// Escala antes de cambiarla (`set_scale`).
     public var previousScale: ScaleState? = nil
+    /// En un reprocesado que conservó la pieza: los ajustes con los que se imprimiría el escaneo nuevo.
+    public var scanPrep: PrintPrep? = nil
 
     public struct ScaleState: Codable, Sendable, Equatable {
         var markerScale: MarkerScaleEstimate?
@@ -36,7 +38,15 @@ public struct AssistantEdit: Codable, Sendable, Equatable, Identifiable {
         init(_ m: SessionManifest) {
             (markerScale, calibrationSheet, calibration, preferred) = (m.markerScale, m.calibrationSheet, m.calibration, m.preferredScaleSource)
         }
-        func restore(_ m: inout SessionManifest) {
+        /// `rebuilt`: la reconstrucción es otra, y la escala de la hoja era de la malla de entonces. Vuelve lo que se midió (la
+        /// hoja, el calibre, ya trasladado) y lo elegido; la escala de la hoja de ahora se corrige por lo que cambie la medida.
+        func restore(_ m: inout SessionManifest, rebuilt: Bool = false) {
+            guard !rebuilt else {
+                func size(_ s: CalibrationSheetInfo?) -> Double { ((s?.measuredHorizontalMillimeters ?? CalibrationSheet.nominalCheckDistance) + (s?.measuredVerticalMillimeters ?? CalibrationSheet.nominalCheckDistance)) / 2 }
+                m.markerScale?.factor *= size(calibrationSheet) / size(m.calibrationSheet)
+                (m.calibrationSheet, m.calibration, m.preferredScaleSource) = (calibrationSheet, calibration, preferred)
+                return
+            }
             (m.markerScale, m.calibrationSheet, m.calibration, m.preferredScaleSource) = (markerScale, calibrationSheet, calibration, preferred)
         }
     }
@@ -91,9 +101,12 @@ public enum AssistantEditLog {
     /// Añade un cambio y guarda cómo quedó la pieza (y, con el primero, cómo estaba): la línea de tiempo de la app la enseña
     /// en cualquier punto sin rehacer nada. Hay que llamarlo con el cambio ya aplicado.
     public static func append(_ edit: AssistantEdit, folder: SessionFolder) throws {
-        var edits = load(folder)
-        edits.append(edit)
-        try save(edits, folder: folder)
+        let edits = try SessionFolder.exclusively(folder.exportsDirectory) {
+            var edits = load(folder)
+            edits.append(edit)
+            try save(edits, folder: folder)
+            return edits
+        }
         keep(edit.id, folder: folder)
         // Las más antiguas se van: son unos MB cada una.
         for old in edits.dropLast(40) { ExactModel.remove(folder, id: old.id, in: .history) }
@@ -108,14 +121,9 @@ public enum AssistantEditLog {
 
     /// La pieza que se imprime ahora, guardada con su sitio (sigue valiendo si se vuelve a procesar).
     private static func keep(_ id: String, folder: SessionFolder) {
-        guard let prepared = try? PrintPart.prepare(folder: folder), let data = try? Data(contentsOf: folder.posesURL),
-              let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) else { return }
-        var frame = prepared.part.frame
-        frame.translation.z -= prepared.bedShift
-        let n = ExactModel.numbers(frame)
-        try? ExactModel(id: id, date: Date(), model: nil, importedFrom: nil, rotation: n.rotation, scale: frame.scale, translation: n.translation,
-                        anchors: ModelWorkshop.anchors(poses), sigmas: [:], medianError: nil, scanError: nil, fittedAt: nil)
-            .save(folder, mesh: prepared.part.mesh, in: .history)
+        guard let prepared = try? PrintPart.prepare(folder: folder), var shape = try? current(folder, prepared: prepared) else { return }
+        shape.id = id
+        try? shape.save(folder, mesh: prepared.part.mesh, in: .history)
     }
 
     /// Deshace un cambio (`"last"`: el último sin deshacer) y, si no era el último, antes los que vinieron después (cada
@@ -127,12 +135,15 @@ public enum AssistantEditLog {
         guard let i = id == "last" ? edits.lastIndex(where: { !$0.undone }) : edits.firstIndex(where: { $0.id == id && !$0.undone }) else {
             return nil
         }
+        // Al volver a antes de un reprocesado que conservó la pieza, la de entonces se recupera con su forma.
+        let crossing = edits[i...].contains { !$0.undone && $0.tool == reprocessed }
+        let target = edits[..<i].last { !$0.undone }?.id ?? "E0", rebuilt = reconstructedAt(folder)
         for k in stride(from: edits.count - 1, through: i, by: -1) where !edits[k].undone {
             let edit = edits[k]
             if let prep = edit.previousPrep { try folder.updateManifest { $0.printPrep = prep } }
             if let enabled = edit.previousCropEnabled { try PartGeometry.setCropEnabled(enabled, folder: folder) }
             if let dims = edit.previousDimensions { try folder.updateManifest { $0.knownDimensions = dims } }
-            if let scale = edit.previousScale { try folder.updateManifest { scale.restore(&$0) } }
+            if let scale = edit.previousScale { try folder.updateManifest { scale.restore(&$0, rebuilt: rebuilt.map { edit.date < $0 } ?? false) } }
             if edit.touchedSilhouette {
                 if let previous = edit.previousSilhouette {
                     try ScanJSON.encoder().encode(previous).write(to: SilhouetteCarve.url(folder), options: .atomic)
@@ -142,7 +153,14 @@ public enum AssistantEditLog {
             }
             edits[k].undone = true
         }
-        try save(edits, folder: folder)
+        if crossing { try restoreShape(of: target, folder: folder) }
+        let undone = Set(edits.filter(\.undone).map(\.id))
+        // Se marca sobre lo que haya ahora: la IA puede haber añadido un cambio mientras tanto.
+        try SessionFolder.exclusively(folder.exportsDirectory) {
+            var now = load(folder)
+            for j in now.indices where undone.contains(now[j].id) { now[j].undone = true }
+            try save(now, folder: folder)
+        }
         return edits[i]
     }
 

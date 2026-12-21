@@ -501,28 +501,21 @@ public final class ReconRunner: @unchecked Sendable {
         // Éxito: se sustituyen las salidas anteriores por las nuevas, todas a la vez.
         let isMainOutput = outputDirectory.standardizedFileURL == folder.exportsDirectory.standardizedFileURL
         var stale = ["model.usdz", "obj", "poses.json", "sparse_cloud.ply"]
+        let readPoses = { (dir: URL) in (try? Data(contentsOf: dir.appending(path: "poses.json"))).flatMap { try? ScanJSON.decoder().decode(PoseFile.self, from: $0) } }
+        let posesBefore = readPoses(outputDirectory)
         if isMainOutput {
-            // El diagnóstico, el informe de la IA y el STL describen la malla anterior.
-            stale += ["diagnostics.json", "diagnostics", "assistant_report.json", "part_scaled_mm.stl"]
+            // Lo que hizo la IA (o se corrigió a mano) no se pierde: la pieza de antes sigue siendo la que se imprime.
+            let kept = try AssistantEditLog.keepPiece(folder)
+            if let kept { emit(.log(kept)) }
+            // El diagnóstico y el STL describen la malla anterior; las notas de la IA, la pieza: se van solo si cambia.
+            stale += ["diagnostics.json", "diagnostics", "part_scaled_mm.stl"] + (kept == nil ? ["assistant_report.json"] : [])
         }
         for name in stale { try? fm.removeItem(at: outputDirectory.appending(path: name)) }
         for name in Set(staged).sorted() {
             try fm.moveItem(at: staging.appending(path: name), to: outputDirectory.appending(path: name))
             emit(.outputWritten(outputDirectory.appending(path: name)))
         }
-        if isMainOutput,
-           manifest.markerScale != nil || manifest.depthScale != nil || manifest.calibration != nil
-           || manifest.knownDimensions.contains(where: { !$0.anchors.isEmpty }) {
-            // Las escalas guardadas se refieren al sistema de coordenadas de la malla anterior: ya no valen.
-            try folder.updateManifest {
-                $0.markerScale = nil
-                $0.depthScale = nil
-                $0.calibration = nil
-                // Las cotas conservan nombre, nominal y tolerancia, pero sus puntos eran de la malla anterior.
-                for i in $0.knownDimensions.indices { $0.knownDimensions[i].anchors = [] }
-            }
-            emit(.log("Escalas anteriores descartadas: la nueva malla tiene otro sistema de coordenadas (la hoja y el LiDAR se recalculan; el calibre hay que repetirlo)"))
-        }
+        if isMainOutput, let note = try ReconstructionMove.carryMeasures(folder, from: posesBefore, to: readPoses(outputDirectory)) { emit(.log(note)) }
         record.outputBytes = Self.directorySize(outputDirectory)
         try ScanJSON.encoder().encode(record).write(to: benchURL, options: .atomic)
         emit(.finished(record))
