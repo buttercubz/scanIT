@@ -72,8 +72,8 @@ arrastrando): completa la cúpula en ~1 minuto. Allí las poses llevan un 1,2 % 
 ## Enlace en vivo iPhone ↔ Mac
 
 1. En ReconStudio, el receptor Wi‑Fi muestra un código de 6 dígitos.
-2. En el iPhone, botón del Mac (arriba a la derecha) → escribe el código → elige tu Mac. Queda recordado: la próxima vez
-   se enlaza solo en cuanto ambos están en la misma red.
+2. En el iPhone, botón del Mac (arriba a la izquierda) → escribe el código → elige tu Mac. Queda recordado: la próxima vez
+   se enlaza solo, y sin código, en cuanto ambos están en la misma red.
 3. Captura como siempre. Mientras tanto:
    - **El Mac ve la cámara** (~8 fotogramas/s a 640 px), los anillos cubiertos y el último mensaje del iPhone.
    - **Cada foto sube al guardarse** (con su profundidad y su máscara), verificada por SHA‑256. Al terminar de fotografiar,
@@ -86,6 +86,13 @@ arrastrando): completa la cúpula en ~1 minuto. Allí las poses llevan un 1,2 % 
    - **El iPhone recibe** el recuento de fotos ya en el Mac, el porcentaje de cobertura, el tamaño aproximado de la pieza
      (si hay LiDAR u hoja) y el mapa de cobertura (verde / naranja / rojo) para ver el hueco con la pieza aún en la mesa.
 
+4. **Fotos que faltan.** El Mac puede pedir fotos de un escaneo ya hecho (desde Diagnóstico, o la IA con `request_photos`). Llegan
+   al iPhone por el canal en vivo con una imagen por vista, se hacen como un escaneo corto (`session.json`: `complements`) y el
+   Mac las suma al original y lo vuelve a procesar. La petición vive en `exports/photo_request.json`.
+
+El iPhone y el Mac se mandan una señal cada 2 s: un corte se nota en unos 8 s (TCP solo tardaba unos 25) y el iPhone vuelve a
+enlazarse casi al momento. Las novedades se negocian al saludar (`features`): una versión anterior sigue funcionando sin ellas.
+
 Todo queda en `exports/live/` de la sesión: no toca el modelo final ni las escalas. Lo que el Mac haya editado en una sesión
 (fotos excluidas, calibración, cotas) se conserva cuando el iPhone vuelve a enviarla o sigue sincronizando.
 
@@ -95,19 +102,22 @@ hoja de calibración, con "LiDAR" exacto) y recorre los anillos sola con el disp
 
 ### Seguridad del enlace
 
-Todo el enlace (vista previa, fotos, avisos) va **cifrado** con TLS 1.2 y una clave precompartida que el iPhone y el Mac
-derivan del código (HKDF‑SHA256, suite `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`). El código no viaja nunca: si no
-coincide, el handshake falla y el iPhone dice «Código de emparejamiento incorrecto» (y no reintenta solo con ese código).
-El receptor solo acepta equipos de la red local; tras 5 códigos erróneos en un minuto corta toda conexión durante 30 s
-antes del handshake, incluso con el código bueno, para no confirmar un acierto. No hay reanudación de sesiones TLS: al
-regenerar el código en ReconStudio, un iPhone que ya estaba enlazado necesita el nuevo.
+Todo el enlace (vista previa, fotos, avisos) va **cifrado** con TLS 1.2 y una clave precompartida (suite
+`TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`):
 
-**El límite real:** 6 dígitos son un millón de combinaciones. Quien solo escucha la Wi‑Fi no puede probarlas (la parte
-ECDHE lo impide), pero alguien en tu red que se haga pasar por tu Mac (anunciando su nombre por Bonjour) y consiga que tu
-iPhone se le conecte se queda con un handshake con el que probar el millón de códigos sin conexión en segundos, y después
-entrar en el Mac de verdad. Protege frente a curiosos en la misma red, no frente a un atacante decidido. En una red que
-no controlas, regenera el código al terminar. (Un intercambio de claves con contraseña, tipo SPAKE2, cerraría ese hueco;
-no está hecho.)
+- **La primera vez**, la que los dos derivan del código (HKDF‑SHA256). El código no viaja nunca: si no coincide, el handshake
+  falla y el iPhone dice «Código de emparejamiento incorrecto» (y no reintenta solo con ese código). Tras 5 códigos erróneos en un
+  minuto el Mac corta toda conexión durante 30 s antes del handshake, incluso con el código bueno, para no confirmar un acierto.
+- **A partir de ahí**, una clave propia de ese iPhone: 32 bytes al azar que el Mac le da en esa primera conexión, ya cifrada. Cada uno
+  la guarda en su Llavero (`LinkKey`, `LinkKeyring`; hasta 12 iPhones). El código deja de usarse.
+
+El receptor solo acepta equipos de la red local. «Generar código nuevo» en ReconStudio olvida todos los iPhones: tendrán que teclear el
+nuevo. No hay reanudación de sesiones TLS, para que eso valga al momento.
+
+**El límite real:** 6 dígitos son un millón de combinaciones. Quien solo escucha la Wi‑Fi no puede probarlas (la parte ECDHE lo
+impide), pero alguien en tu red que se haga pasar por tu Mac **justo mientras emparejas** podría adivinar el código con ese intento. Después ya
+no: sin la clave no hay nada que adivinar, y si el iPhone ve que «tu Mac» no la reconoce, no prueba el código por su cuenta; te pide que
+lo teclees. En una red que no controlas, empareja en casa.
 
 ## Proceso automático en el Mac (de las fotos al STL)
 

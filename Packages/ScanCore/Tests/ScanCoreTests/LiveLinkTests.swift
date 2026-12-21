@@ -42,8 +42,8 @@ struct LiveLinkTests {
     }
 
     static func startServer(root: URL, code: String, log: EventLog,
-                            port fixed: NWEndpoint.Port = .any) async throws -> (TransferServer, NWEndpoint) {
-        let server = TransferServer(sessionsRoot: root, serviceName: "Mac de pruebas", pairingCode: code)
+                            port fixed: NWEndpoint.Port = .any, keyring: LinkKeyring? = nil) async throws -> (TransferServer, NWEndpoint) {
+        let server = TransferServer(sessionsRoot: root, serviceName: "Mac de pruebas", pairingCode: code, keyring: keyring)
         let port: UInt16 = try await withCheckedThrowingContinuation { cont in
             let once = Once(cont)
             do {

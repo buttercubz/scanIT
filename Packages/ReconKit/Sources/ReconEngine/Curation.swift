@@ -121,6 +121,8 @@ public enum Curation {
     public struct Options: Sendable, Equatable {
         /// Fotos por debajo de esta fracción de la mediana de nitidez se descartan (movidas o desenfocadas).
         public var relativeSharpnessFloor = 0.35
+        /// Lo mismo para las fotos que faltaban (`PhotoRequest`).
+        public var requestedSharpnessFloor = 0.15
         public var maxClippedHighFraction = 0.25
         public var maxClippedLowFraction = 0.45
         /// Una ráfaga son tomas casi idénticas (doble toque): todas a menos de este tiempo de la primera…
@@ -147,13 +149,23 @@ public enum Curation {
         var decisions: [Int: Decision] = Dictionary(shots.map { ($0.index, Decision(index: $0.index, keep: true, reason: nil)) },
                                                     uniquingKeysWith: { a, _ in a })
         for s in allShots where isManual(s) { decisions[s.index] = Decision(index: s.index, keep: false, reason: s.exclusionReason) }
-        let scored = shots.compactMap { quality[$0.index]?.laplacianVariance }.sorted()
-        let median = scored.isEmpty ? 0 : scored[scored.count / 2]
+        // Cada tanda con la suya: las fotos sumadas de otro escaneo son de otra cámara, otra distancia u otra resolución, y su nitidez no
+        // se puede comparar con la de estas.
+        let medians = Dictionary(grouping: shots, by: \.mergedFrom).mapValues { group -> Double in
+            let scored = group.compactMap { quality[$0.index]?.laplacianVariance }.sorted()
+            return scored.isEmpty ? 0 : scored[scored.count / 2]
+        }
 
         // 1. Exposición y nitidez absolutas respecto a la sesión.
         for shot in shots {
             guard let q = quality[shot.index] else { continue }
-            if q.clippedHighFraction > options.maxClippedHighFraction {
+            let median = medians[shot.mergedFrom] ?? 0
+            if shot.requested == true {
+                // Alguien se ha levantado a hacer justo esta foto, y el iPhone ya rechaza las movidas: solo se tira la que no vale nada.
+                if median > 0, q.laplacianVariance < options.requestedSharpnessFloor * median {
+                    decisions[shot.index] = .init(index: shot.index, keep: false, reason: String(format: "Desenfocada o movida (%.0f %% de la mediana)", q.laplacianVariance / median * 100))
+                }
+            } else if q.clippedHighFraction > options.maxClippedHighFraction {
                 decisions[shot.index] = .init(index: shot.index, keep: false, reason: String(format: "Quemada (%.0f %% de píxeles)", q.clippedHighFraction * 100))
             } else if q.clippedLowFraction > options.maxClippedLowFraction {
                 decisions[shot.index] = .init(index: shot.index, keep: false, reason: String(format: "Subexpuesta (%.0f %% negro)", q.clippedLowFraction * 100))
@@ -208,6 +220,7 @@ public enum Curation {
         guard shot.ring == previous.ring,
               (shot.depthFile != nil) == (previous.depthFile != nil),
               shot.imageSize == previous.imageSize,
+              shot.requested != true,
               shot.capturedAt.timeIntervalSince(previous.capturedAt) <= options.burstWindowSeconds
         else { return false }
         // Sin rumbo (fotos importadas, otra cámara) no se puede saber si dos tomas son la misma: no se poda.

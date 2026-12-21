@@ -35,7 +35,8 @@ public actor LiveLink {
     /// Nombre Bonjour del Mac hasta conectar; después, la dirección concreta del canal en vivo (los canales de
     /// archivos van a la misma, sin volver a resolver).
     private var endpoint: NWEndpoint
-    private let pairingCode: String
+    /// El código, o la clave propia de este iPhone; en cuanto el Mac da una, se usa esa.
+    private var key: LinkKey
     private let deviceName: String
     private let linkID = UUID()
 
@@ -49,17 +50,32 @@ public actor LiveLink {
     private var isSyncing = false
     private var pendingSync: SessionFolder?
     private var isConnecting = false
+    private var pulse: Task<Void, Never>?
+    private var lastHeard = ContinuousClock.now
+    private var viable = true
 
     /// Lo que va diciendo el Mac. Termina cuando el enlace se cierra.
     public nonisolated let feedback: AsyncStream<Feedback>
     private let feedbackContinuation: AsyncStream<Feedback>.Continuation
+    /// Fotos que pide el Mac, con una imagen por vista.
+    public nonisolated let photoRequests: AsyncStream<(PhotoRequest, [Data])>
+    private let requestContinuation: AsyncStream<(PhotoRequest, [Data])>.Continuation
 
-    public init(endpoint: NWEndpoint, pairingCode: String, deviceName: String) {
+    public init(endpoint: NWEndpoint, key: LinkKey, deviceName: String) {
         self.endpoint = endpoint
-        self.pairingCode = pairingCode
+        self.key = key
         self.deviceName = deviceName
         (feedback, feedbackContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(4))
+        (photoRequests, requestContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(4))
     }
+
+    public init(endpoint: NWEndpoint, pairingCode: String, deviceName: String) {
+        self.init(endpoint: endpoint, key: .code(pairingCode), deviceName: deviceName)
+    }
+
+    /// La clave propia que ha dado el Mac en esta conexión (para guardarla), si se entró con el código.
+    public var issuedKey: LinkKey? { issued }
+    private var issued: LinkKey?
 
     public var isConnected: Bool { control != nil }
 
@@ -70,21 +86,68 @@ public actor LiveLink {
         isConnecting = true
         defer { isConnecting = false }
         let hello = TransferHello(sessionID: linkID, sessionName: "", deviceName: deviceName, fileCount: 0, totalBytes: 0,
-                                  role: .live)
-        let (connection, server) = try await TransferClient.open(endpoint: endpoint, pairingCode: pairingCode, hello: hello,
-                                                                 timeout: timeout)
+                                  role: .live, wantsKey: key.isCode)
+        let (connection, welcome) = try await TransferClient.open(endpoint: endpoint, key: key, hello: hello, timeout: timeout)
+        if let given = welcome.key { (issued, key) = (given, given) }
         control = connection
         endpoint = connection.connection.endpoint
-        let continuation = feedbackContinuation
+        let continuation = feedbackContinuation, requests = requestContinuation
         readerTask = Task.detached { [weak self] in
             while let (message, payload) = try? await connection.receive() {
-                if case .liveFeedback(let info) = message {
-                    continuation.yield(Feedback(info: info, image: payload.isEmpty ? nil : payload))
+                await self?.heard()
+                switch message {
+                case .liveFeedback(let info): continuation.yield(Feedback(info: info, image: payload.isEmpty ? nil : payload))
+                case .photoRequest(let request, let sizes):
+                    if let images = PhotoRequest.split(payload, sizes: sizes) { requests.yield((request, images)) }
+                default: break
                 }
             }
             await self?.controlClosed(connection)
         }
-        return server
+        lastHeard = .now
+        viable = true
+        connection.onViability { [weak self] ok in Task { await self?.viability(ok, connection) } }
+        if welcome.supports(.heartbeat) { startPulse(connection) }
+        return welcome.serverName
+    }
+
+    // MARK: - Notar un corte
+
+    /// Sin noticias del Mac durante este rato, el enlace está roto. TCP tardaba unos 25 s en darse cuenta.
+    static let silenceLimit: Duration = .seconds(8)
+    static let pulseInterval: Duration = .seconds(2)
+
+    private func heard() { lastHeard = .now }
+
+    /// Una señal cada dos segundos, y lo que sea que llegue vale de respuesta.
+    private func startPulse(_ connection: FramedConnection) {
+        pulse = Task { [weak self] in
+            var n = 0, before = ContinuousClock.now
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.pulseInterval)
+                guard let self, !Task.isCancelled else { return }
+                n += 1
+                await self.beat(n, asleep: before.duration(to: .now) > Self.pulseInterval * 2, connection)
+                before = .now
+            }
+        }
+    }
+
+    private func beat(_ n: Int, asleep: Bool, _ connection: FramedConnection) {
+        guard control === connection else { return }
+        // Con la app suspendida no corre nada: el silencio de ese rato no es del Mac. Se le da otra oportunidad.
+        if asleep { lastHeard = .now }
+        guard lastHeard.duration(to: .now) < Self.silenceLimit else { close(); return }
+        Task { try? await connection.send(.ping(n)) }
+    }
+
+    /// La red dejó de servir (se fue la Wi‑Fi). A veces vuelve al momento, al cambiar de punto de acceso.
+    private func viability(_ ok: Bool, _ connection: FramedConnection) async {
+        guard control === connection else { return }
+        viable = ok
+        guard !ok else { return }
+        try? await Task.sleep(for: .seconds(2))
+        if !viable, control === connection { close() }
     }
 
     private func controlClosed(_ connection: FramedConnection) {
@@ -104,11 +167,14 @@ public actor LiveLink {
     public func close() {
         readerTask?.cancel()
         readerTask = nil
+        pulse?.cancel()
+        pulse = nil
         control?.cancel()
         control = nil
         fileLane?.connection.cancel()
         fileLane = nil
         feedbackContinuation.finish()
+        requestContinuation.finish()
     }
 
     // MARK: - Canal en vivo
@@ -173,7 +239,7 @@ public actor LiveLink {
         fileLane = nil
         let hello = TransferHello(sessionID: manifest.sessionID, sessionName: manifest.name, deviceName: deviceName,
                                   fileCount: 0, totalBytes: 0, role: .files)
-        let connection = try await TransferClient.open(endpoint: endpoint, pairingCode: pairingCode, hello: hello).0
+        let connection = try await TransferClient.open(endpoint: endpoint, key: key, hello: hello).0
         fileLane = (manifest.sessionID, connection)
         return connection
     }

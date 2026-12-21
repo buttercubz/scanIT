@@ -35,6 +35,17 @@ extension AssistantToolbox {
                                                   "direction": ["type": "string", "enum": .array((ViewRenderer.View.allCases.map(\.rawValue) + ["custom"]).map { .string($0) })],
                                                   "azimuth_deg": ["type": "number"], "elevation_deg": ["type": "number"],
                                                   "markers": ["type": "string", "enum": ["none", "holes", "thin", "defects", "fidelity", "all"]]]]),
+            ToolSpec(name: "request_photos",
+                     description: "Pide al usuario, en su iPhone, las fotos que faltan de esta pieza: le llegan con una imagen de cómo se tiene que ver cada una, y al hacerlas se suman a este escaneo y ReconStudio lo vuelve a procesar (lo que ya has hecho se conserva). Úsala cuando algo importante no se ve en las fotos y no lo puedes medir ni deducir: la base, un hueco, la parte de atrás. Es trabajo para una persona: pide pocas vistas (1–3 mejor que 6) y agrupa todo en una petición. zones: ids Z* de get_diagnostics; views: vistas a mano, con el ángulo desde el que mirar (azimut 0° = de frente, 90° = desde +X; elevación 90° = desde arriba, negativa = desde abajo: la pieza se tumba). at señala un punto (mm). Después espera con processing_status (wait_minutes).",
+                     inputSchema: ["type": "object", "additionalProperties": false, "required": ["reason"],
+                                   "properties": ["zones": ["type": "array", "items": ["type": "string"], "maxItems": 6],
+                                                  "views": ["type": "array", "maxItems": 6, "items": [
+                                                      "type": "object", "additionalProperties": false, "required": ["title", "azimuth_deg", "elevation_deg"],
+                                                      "properties": ["title": ["type": "string", "description": "Qué se ve, para alguien que no sabe de 3D: «El conector, de frente»"],
+                                                                     "how": ["type": "string", "description": "Cómo hacerla, si no es evidente"],
+                                                                     "azimuth_deg": ["type": "number"], "elevation_deg": ["type": "number"],
+                                                                     "at": ["type": "array", "items": ["type": "number"], "minItems": 3, "maxItems": 3]]]],
+                                                  "reason": ["type": "string", "description": "Para qué, en una frase que el usuario lee en el iPhone"]]]),
             ToolSpec(name: "inspect_topology",
                      description: "Topología y comprobación para imprimir de la pieza tal como se imprimiría: vértices y triángulos, aristas de borde y no-manifold, huecos H* (perímetro y centro), componentes K* (piezas sueltas), si es cerrada, agujeros pasantes (género: un agujero que atraviesa la pieza cuenta 1; compáralo con los que tiene la pieza real en las fotos), volumen y área, y paredes más finas que la mínima imprimible T* (espesor mínimo y mediano, dónde). Con view distinto de none, mapa de espesor con las marcas.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["view"],
@@ -61,7 +72,7 @@ extension AssistantToolbox {
                 return [.text("El usuario no permite enviar fotos de la captura. Usa compare_with_photos (solo números) y view_part.")]
             }
             let view = args["view"]?.string.flatMap(PartFidelity.PhotoView.init) ?? .cutout
-            let indices = (args["indices"]?.array ?? []).compactMap(\.int).prefix(6)
+            let indices = try Self.photoIndices(args)
             let printed = view == .compare ? try PartFidelity.printed(folder: folder, context: current) : nil
             var parts: [ContentPart] = []
             for i in indices {
@@ -135,6 +146,10 @@ extension AssistantToolbox {
 
         case "view_part":
             return try viewPart(args, folder: folder)
+
+        case "request_photos":
+            guard editsAllowed else { return [.text(MCPServer.notAllowed)] }
+            return [.text(try requestPhotos(args))]
 
         case "inspect_topology":
             let (_, mesh) = try AssistantEditLog.snapshot(folder: folder)
@@ -260,6 +275,32 @@ extension AssistantToolbox {
         return [.text("\(print ? "Pieza que se imprime" : "Reconstrucción"), vista \(label), modo \(mode.rawValue)\(note)."
                       + (scene.markers.isEmpty ? "" : " Marcas: " + scene.markers.map(\.label).joined(separator: ", "))),
                 .image(try Self.png(image), mediaType: "image/png")]
+    }
+
+    private func requestPhotos(_ args: JSONValue) throws -> String {
+        let regions = context.report.coverage?.regions ?? []
+        let ids = (args["zones"]?.array ?? []).compactMap(\.string).map { $0.uppercased() }
+        guard ids.allSatisfy({ id in regions.contains { $0.id == id } }) else {
+            throw ToolError.badArguments("zones: no existen \(ids.filter { id in !regions.contains { $0.id == id } }) (get_diagnostics: \(regions.map(\.id).joined(separator: ", ")))")
+        }
+        let zones = ids.compactMap { id in regions.first { $0.id == id } }.map(PhotoRequests.spot)
+        var views = PhotoRequests.views(for: zones), marks: [Int: SIMD3<Double>] = [:]
+        for (v, z) in zip(views, zones) { marks[v.id] = z.center }
+        for v in args["views"]?.array ?? [] {
+            guard let title = v["title"]?.string, !title.isEmpty, let az = v["azimuth_deg"]?.double, let el = v["elevation_deg"]?.double, az.isFinite, el.isFinite else {
+                throw ToolError.badArguments("views: cada una con title, azimuth_deg y elevation_deg")
+            }
+            let id = views.count + 1
+            views.append(.init(id: id, title: title, how: PhotoRequests.howTo(v["how"]?.string, elevation: el), azimuthDegrees: az, elevationDegrees: max(-90, min(90, el))))
+            if let at = v["at"]?.array?.compactMap(\.double), at.count == 3 { marks[id] = SIMD3(at[0], at[1], at[2]) }
+        }
+        guard !views.isEmpty else { throw ToolError.badArguments("di qué falta por ver: zones o views") }
+        guard views.count <= PhotoRequest.maximumViews else { throw ToolError.badArguments("como mucho \(PhotoRequest.maximumViews) vistas: elige las que más importan") }
+        let r = try PhotoRequests.create(context: context, views: views, marks: marks, author: author, reason: args["reason"]?.string ?? "")
+        tell("Pide \(views.count) \(views.count == 1 ? "vista" : "vistas") más: \(views.map(\.title).joined(separator: ", "))")
+        return "Pedidas al usuario \(r.views.count) vistas (\(r.shotsWanted) fotos): \(views.map(\.title).joined(separator: ", ")). "
+            + (MCPServer.reconStudioRunning ? "Le saldrán en el iPhone con scanIT abierto. Díselo, y espera con processing_status (wait_minutes: 20)."
+                : "ReconStudio está cerrado: pídele que lo abra, y scanIT en el iPhone.")
     }
 
     private func addKnownDimension(_ args: JSONValue, folder: SessionFolder) throws -> [ContentPart] {

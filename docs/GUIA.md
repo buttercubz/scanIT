@@ -30,10 +30,11 @@ Con el enlace, el Mac recibe cada foto al momento, te dice qué falta y al termi
 
 - Toca la cápsula del Mac (arriba a la izquierda).
 - Escribe el código de 6 dígitos que muestra ReconStudio en «Recepción Wi‑Fi».
-- Elige tu Mac en la lista. Queda recordado: la próxima vez se enlaza solo.
+- Elige tu Mac en la lista. Queda recordado: la próxima vez se enlaza solo y sin código (el iPhone y el Mac se quedan con una clave propia).
+- Si la cápsula dice «Teclea el código», en el Mac se generó uno nuevo: escríbelo otra vez.
 - La primera vez iOS pide permiso para la cámara y la red local: acéptalos.
 
-> Todo viaja cifrado con el código y solo por tu red local. Sin Mac también puedes escanear y enviar la pieza más tarde.
+> Todo viaja cifrado y solo por tu red local. Sin Mac también puedes escanear y enviar la pieza más tarde.
 
 ### 4. Apunta y empieza
 
@@ -133,6 +134,7 @@ Segmento **Fotos** de la barra.
 - «Máscaras» superpone a cada foto el recorte de la pieza.
 - «Aislar la pieza» recalcula esas máscaras para que recorten solo la pieza (sin hoja ni mesa), mirando alrededor de la pieza ya reconstruida, y quita al momento de la malla los trozos de hoja pegados a la base. Al volver a procesar se usan también para reconstruir: igual de precisa y más rápido.
 - Haz clic en una foto para excluirla o volver a incluirla: lo que decidas a mano se respeta.
+- **Fotos que faltan**: si algo no se ve bien, pulsa «Pedir al iPhone las fotos que faltan» en Diagnóstico (o pídeselo a tu IA). En el iPhone sale cada vista con una imagen de cómo tiene que verse: haz tres fotos de cada una, moviéndote un poco. Se suman a este escaneo y se vuelve a procesar. No importa que la pieza ya no esté donde estaba; para la base, túmbala.
 
 ### 6. Mira las capas
 
@@ -191,6 +193,7 @@ Inspector › **IA** › **Conectar una IA…**: copia una línea en el programa
 - **Qué revisar**: lo que la IA dio por supuesto, lo que no se ve en las fotos y lo que conviene comprobar en la pieza real. «Ver» lo señala en el visor.
 - **Medidas de la pieza**: para corregirla, escribe el número bueno y pulsa «Aplicar». Las medidas que pongas tú, la IA no las vuelve a mover.
 - **Línea de tiempo**: cada cambio, quién lo hizo, por qué y cómo quedó. «Ver cómo ha evolucionado» (o el botón Evolución del visor) la recorre paso a paso, del escaneo a la de ahora, con los borradores del modelo; «Qué cambió» pinta en naranja lo añadido y en azul lo quitado. «Volver aquí…» deshace lo posterior. La malla escaneada no se toca nunca.
+- **Puede pedirte fotos y medidas**: si algo importante no se ve, le llega el encargo al iPhone; cuando las haces, la IA se entera sola y sigue.
 - El tamaño depende de la escala: si puedes, mide A–B y C–D de la hoja, o cualquier medida de la pieza, y díselo a la IA.
 
 > En «Permisos» decides si puede cambiar la pieza y ver las fotos. Lo que mire se envía al servicio de la IA que uses, con tu cuenta.

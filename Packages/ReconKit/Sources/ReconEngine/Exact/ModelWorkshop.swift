@@ -192,6 +192,7 @@ public enum ModelWorkshop {
                                                 try? ExactModel.write(mesh, to: ExactModel.meshURL(folder, ExactModel.draftID))
                                             }
                                         }) { v in
+            try Task.checkCancellation()
             var values = all
             for (n, x) in zip(keys, v) { values[n] = x }
             return try ModelSurface(base, names: keys, values: values)

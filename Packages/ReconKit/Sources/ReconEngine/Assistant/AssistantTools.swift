@@ -171,10 +171,20 @@ public final class AssistantToolbox: @unchecked Sendable {
     public func execute(_ call: ToolCall) async -> ToolOutput {
         do {
             let parts = try await run(call.name, call.arguments)
+            // Contestar nada deja a la IA sin saber si la pieza no tiene o es que pidió mal.
+            guard !parts.isEmpty else { throw ToolError.badArguments("con esos argumentos no hay nada que dar") }
             return ToolOutput(callID: call.id, name: call.name, parts: parts)
         } catch {
-            return ToolOutput(callID: call.id, name: call.name, parts: [.text("Error: \(error.localizedDescription)")], isError: true)
+            return ToolOutput(callID: call.id, name: call.name, parts: [.text("Error: \(error.localizedDescription)" + Self.missingHint(call, error))], isError: true)
         }
+    }
+
+    /// Si pidió mal, qué le falta.
+    static func missingHint(_ call: ToolCall, _ error: any Error) -> String {
+        guard case ToolError.badArguments = error, let schema = specs.first(where: { $0.name == call.name })?.inputSchema else { return "" }
+        let missing = (schema["required"]?.array ?? []).compactMap(\.string).filter { call.arguments[$0] == nil }
+        let unknown = (call.arguments.object ?? [:]).keys.filter { schema["properties"]?[$0] == nil }.sorted()
+        return (missing.isEmpty ? "" : ". Faltan: \(missing.joined(separator: ", "))") + (unknown.isEmpty ? "" : ". No existen: \(unknown.joined(separator: ", "))")
     }
 
     /// El diagnóstico con el que se compara: con el borrador, las cámaras recolocadas al ajustarlo.
@@ -229,7 +239,7 @@ public final class AssistantToolbox: @unchecked Sendable {
             guard photosAllowed else {
                 return [.text("El usuario no permite enviar fotos de la captura. Usa render_view y las métricas.")]
             }
-            let indices = (args["indices"]?.array ?? []).compactMap(\.int).prefix(6)
+            let indices = try Self.photoIndices(args)
             let manifest = try context.folder.readManifest()
             var parts: [ContentPart] = []
             for i in indices {
@@ -296,6 +306,12 @@ public final class AssistantToolbox: @unchecked Sendable {
     enum ToolError: Error, LocalizedError {
         case badArguments(String)
         var errorDescription: String? { if case .badArguments(let m) = self { "argumentos no válidos: \(m)" } else { nil } }
+    }
+
+    static func photoIndices(_ args: JSONValue) throws -> ArraySlice<Int> {
+        let indices = (args["indices"]?.array ?? []).compactMap(\.int).prefix(6)
+        guard !indices.isEmpty else { throw ToolError.badArguments("indices: di qué fotos (hasta 6; list_photos las enumera)") }
+        return indices
     }
 
     static func compactJSON<T: Encodable>(_ value: T) throws -> String {

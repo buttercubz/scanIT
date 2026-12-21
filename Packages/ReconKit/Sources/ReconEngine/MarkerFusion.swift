@@ -27,9 +27,13 @@ public enum MarkerFusion {
     /// (en el modelo, la hoja saldría en dos sitios). Si la hoja giró con la pieza, sigue valiendo.
     public static func eligibleShots(_ manifest: SessionManifest) -> [ShotRecord] {
         let turnedOnSheet = Set((manifest.guided?.passes ?? []).filter { $0.rotationDegrees != nil && $0.sheetTurned != true }.map(\.id))
-        return manifest.activeShots.filter { s in
+        let shots = manifest.activeShots.filter { s in
             s.ring != .flipped && !(s.arkit.map { turnedOnSheet.contains($0.pass) } ?? false)
         }
+        // Fotos sumadas de otro escaneo: la pieza ya no está en el mismo sitio de la hoja, y mezclar las dos hojas estropea la
+        // escala. Vale la del propio escaneo; si no tiene ni una foto suya, la del que más traiga.
+        let groups = Dictionary(grouping: shots, by: \.mergedFrom)
+        return groups[nil] ?? groups.values.max { $0.count < $1.count } ?? []
     }
 
     /// Detecta los marcadores en las tomas, reutilizando `exports/markers.json` si la foto no cambió.

@@ -22,23 +22,31 @@ struct CaptureApp: App {
 // MARK: - Raíz
 
 enum AppSheet: String, Identifiable {
-    case settings, sessions, mac, guide, macPreview, sheetWizard
+    case settings, sessions, mac, guide, macPreview, sheetWizard, photoRequest
     var id: String { rawValue }
 }
 
 struct RootView: View {
     @Environment(CaptureModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
     @State private var sheet: AppSheet?
     /// Última versión de la guía que se mostró: la primera vez (o si cambia mucho) se abre sola.
     @AppStorage("guideVersionSeen") private var guideVersionSeen = 0
 
     var body: some View {
         Group {
-            switch model.captureStyle {
-            case .guided: GuidedScreen(sheet: $sheet)
-            case .manual: ManualScreen(sheet: $sheet)
+            if model.requestCapture != nil {
+                RequestScreen()
+            } else {
+                switch model.captureStyle {
+                case .guided: GuidedScreen(sheet: $sheet)
+                case .manual: ManualScreen(sheet: $sheet)
+                }
             }
         }
+        .onChange(of: scenePhase) { if scenePhase == .active { model.linkMayBeBack() } }
+        // Con la app libre se enseña al llegar; a mitad de un escaneo espera a que termine.
+        .onChange(of: model.canTakeRequestedPhotos ? model.photoOffer?.request.id : nil) { _, id in if id != nil, sheet == nil { sheet = .photoRequest } }
         .sheet(item: $sheet, onDismiss: { if guideVersionSeen < Guide.version { guideVersionSeen = Guide.version } }) { sheet in
             switch sheet {
             case .settings: SettingsView(sheet: $sheet).environment(model)
@@ -47,6 +55,7 @@ struct RootView: View {
             case .guide: GuideView(steps: Guide.iPhone(hasLiDAR: model.hasLiDAR))
             case .macPreview: MacPreviewView().environment(model)
             case .sheetWizard: SheetWizardView().environment(model)
+            case .photoRequest: PhotoRequestSheet().environment(model)
             }
         }
         .alert("Cámara", isPresented: Binding(get: { model.cameraError != nil }, set: { if !$0 { model.cameraError = nil } })) {
@@ -89,7 +98,7 @@ struct MacPill: View {
         case .searching: "Buscando…"
         case .connecting: "Conectando…"
         case .connected(let name): name.replacingOccurrences(of: "ReconStudio · ", with: "")
-        case .failed: model.pairingCodeRejected ? "Código incorrecto" : "Sin conexión"
+        case .failed: model.pairingCodeRejected ? "Código incorrecto" : model.needsNewCode ? "Teclea el código" : "Sin conexión"
         }
     }
 
@@ -233,6 +242,7 @@ struct GuidedScreen: View {
 
             VStack(spacing: 12) {
                 TopBar(sheet: $sheet) { LayersMenu(controller: g) }
+                PhotoRequestPill(sheet: $sheet)
                 HintCapsule(symbol: g.hintSymbol, text: g.hintText, progress: g.overlay.holdProgress,
                             warning: g.trackingProblem != nil)
                 if let message = model.message, g.phase == .scanning || g.phase == .aiming || model.messageIsWarning && (g.phase == .turnPhone || g.phase == .front) {
@@ -982,6 +992,7 @@ struct ManualScreen: View {
 
             VStack(spacing: 10) {
                 TopBar(sheet: $sheet) { EmptyView() }
+                PhotoRequestPill(sheet: $sheet)
                 cameraOptions
                 if let message = model.message {
                     Text(message)
@@ -1390,7 +1401,7 @@ struct MacList: View {
                     }
                 }
             }
-            .disabled(disabled || model.pairingCode.count != 6)
+            .disabled(disabled || model.linkKey(for: CaptureModel.name(of: result)) == nil)
         }
     }
 }
@@ -1420,7 +1431,11 @@ struct MacLinkForm: View {
             } footer: {
                 Text("El Mac ve la cámara en directo, recibe cada foto en cuanto la haces y, al terminar, deja el STL listo. Todo viaja cifrado con el código y solo por tu red local.")
             }
-            Section("Código de ReconStudio") { PairingCodeField() }
+            Section {
+                PairingCodeField()
+            } header: { Text("Código de ReconStudio") } footer: {
+                Text(model.isPaired(with: model.linkedMacName) ? "Ya están emparejados: el código no hace falta." : "Solo la primera vez: después, el iPhone y el Mac usan una clave propia.")
+            }
             Section("Macs en la red") {
                 MacList(disabled: !model.liveLinkEnabled) { model.connectLink(to: $0) }
             }

@@ -138,6 +138,8 @@ final class CaptureModel {
     var activeDepthSource: DepthSource {
         if frontPassActive { return .truedepth }
         // La elección de la frontal es del modo manual: las fotos de la cúpula son de la cámara trasera.
+        // Las fotos que pide el Mac se hacen con la cámara de siempre, sin profundidad: solo tienen que verse bien.
+        if requestCapture != nil { return .none }
         if captureStyle == .manual, useTrueDepth && hasTrueDepth { return .truedepth }
         if useLiDAR && hasLiDAR { return .lidar }
         if useStereo && hasStereo { return .stereo }
@@ -193,7 +195,7 @@ final class CaptureModel {
     /// Disparo libre: con TrueDepth, la pantalla mira a la pieza y no se ve. En vez de anillos y sectores, AUTO dispara
     /// cada vez que el teléfono se para en una vista a más de 20° de todas las fotos hechas (`FreeViews`); el anillo
     /// sigue la inclinación solo para etiquetar las fotos.
-    var freeCapture: Bool { frontPassActive || captureStyle == .manual && (cameraIsFront || Self.forceFreeCapture) }
+    var freeCapture: Bool { frontPassActive || requestCapture == nil && captureStyle == .manual && (cameraIsFront || Self.forceFreeCapture) }
     /// Pasada TrueDepth dentro de un escaneo guiado: la cámara de fotos (frontal) está abierta y ARKit, parado.
     private(set) var frontPassActive = false
     /// Primera foto de la tanda TrueDepth en marcha: al retomar la pasada, el rumbo empieza de cero y las vistas de la tanda
@@ -262,10 +264,22 @@ final class CaptureModel {
         }
     }
     let guided = GuidedController()
+    /// Lo que se está usando ahora: las fotos que pide el Mac van con la cámara, sea cual sea el modo elegido.
+    var activeStyle: CaptureStyle { requestCapture == nil ? captureStyle : .manual }
+
+    // MARK: Fotos que pide el Mac (ver RequestedPhotos)
+    /// Petición por atender.
+    var photoOffer: PhotoOffer?
+    var requestCapture: RequestCapture?
+    @ObservationIgnored var declinedRequest: UUID?
+    /// Las hechas o rechazadas: el Mac puede volver a mandarlas antes de enterarse.
+    @ObservationIgnored var answeredRequests: [UUID] = (UserDefaults.standard.stringArray(forKey: "answeredRequests") ?? []).compactMap(UUID.init) {
+        didSet { UserDefaults.standard.set(answeredRequests.map(\.uuidString), forKey: "answeredRequests") }
+    }
     /// Se pulsó «Terminar»: la sesión sigue abierta hasta que termine de subir y se empiece otra.
     private(set) var scanFinished = false
     /// Último escaneo terminado y lo que el Mac dice de él (procesando, STL listo), aunque ya se escanee otra pieza.
-    private var lastFinished: (id: UUID, name: String)?
+    var lastFinished: (id: UUID, name: String)?
     private(set) var processingNote: String?
     private(set) var processingDone = false
 
@@ -288,9 +302,13 @@ final class CaptureModel {
     var pairingCode = UserDefaults.standard.string(forKey: "pairingCode") ?? "" {
         didSet {
             UserDefaults.standard.set(pairingCode, forKey: "pairingCode")
+            guard pairingCode != oldValue, pairingCode.count == 6 else { return }
+            // Teclear un código es querer emparejar con él, aunque ya hubiera una clave guardada.
+            codeTypedFor = linkedMacName
             // Un código distinto del rechazado puede ser el bueno: se vuelve a intentar solo.
-            if pairingCode != oldValue, rejectedPairing != nil, pairingCode.count == 6 {
+            if rejectedPairing != nil || refusedBy != nil {
                 rejectedPairing = nil
+                refusedBy = nil
                 autoConnect()
             }
         }
@@ -306,6 +324,27 @@ final class CaptureModel {
         guard let rejectedPairing, let mac else { return false }
         return rejectedPairing.mac == mac && rejectedPairing.code == pairingCode
     }
+    // Clave propia que da cada Mac al emparejar, en el Llavero (ver `LinkKey`): el código solo hace falta la primera vez.
+    private static let keyService = "dev.scanit.capture.enlace"
+    /// El usuario ha tecleado un código para este Mac: vale más que la clave guardada.
+    private var codeTypedFor: String?
+    /// Este Mac no reconoce la clave (se generó un código nuevo en él): hay que volver a teclear el código. No se prueba el código
+    /// guardado por su cuenta: si fuera otro equipo con el mismo nombre, se lo estaríamos dando a adivinar.
+    private(set) var refusedBy: String?
+    var needsNewCode: Bool { refusedBy != nil && refusedBy == linkedMacName }
+
+    private static func savedKey(_ mac: String) -> LinkKey? {
+        LinkKeychain.load(service: keyService, account: mac).flatMap { try? JSONDecoder().decode(LinkKey.self, from: $0) }
+    }
+
+    /// Con qué conectar a este Mac: su clave o, si aún no hay, el código.
+    func linkKey(for mac: String) -> LinkKey? {
+        if codeTypedFor != mac, let saved = Self.savedKey(mac) { return refusedBy == mac ? nil : saved }
+        return pairingCode.count == 6 ? .code(pairingCode) : nil
+    }
+
+    func isPaired(with mac: String?) -> Bool { mac.map { codeTypedFor != $0 && refusedBy != $0 && Self.savedKey($0) != nil } ?? false }
+
     /// Nombre Bonjour del Mac elegido; con él la app se reconecta sola.
     var linkedMacName = UserDefaults.standard.string(forKey: "linkedMac") {
         didSet { UserDefaults.standard.set(linkedMacName, forKey: "linkedMac") }
@@ -383,11 +422,12 @@ final class CaptureModel {
         // El giroscopio solo hace falta en el modo manual: en el guiado la pose la da ARKit.
         if captureStyle == .manual { motion.start() }
         autoConnect()
+        watchNetwork()
         UIDevice.current.isBatteryMonitoringEnabled = true
         Task { [weak self] in
             while !Task.isCancelled {
                 // El giro y la inclinación solo mandan en el modo manual y en la pasada TrueDepth; en la cúpula lo lleva ARKit.
-                let fast = self?.captureStyle == .manual || self?.freeCapture == true || self?.autoShutterEnabled == true
+                let fast = self?.activeStyle == .manual || self?.freeCapture == true || self?.autoShutterEnabled == true
                 try? await Task.sleep(for: .milliseconds(fast ? 60 : 300))
                 guard let self else { return }
                 self.tick()
@@ -397,9 +437,9 @@ final class CaptureModel {
     }
 
     /// Cambia entre la cámara de fotos (manual) y ARKit (guiada): no pueden usar la cámara a la vez.
-    private func applyStyle() async {
+    func applyStyle() async {
         guard started else { return }
-        switch captureStyle {
+        switch activeStyle {
         case .guided:
             camera.setPreviewHandler(nil)
             camera.stop()
@@ -428,10 +468,11 @@ final class CaptureModel {
 
     func reconfigureCamera() async {
         do {
-            let config = try await camera.configure(useLiDAR: useLiDAR && hasLiDAR, useStereo: useStereo && hasStereo,
-                                                    useTrueDepth: useTrueDepth && hasTrueDepth)
+            let plain = requestCapture != nil
+            let config = try await camera.configure(useLiDAR: useLiDAR && hasLiDAR && !plain, useStereo: useStereo && hasStereo && !plain,
+                                                    useTrueDepth: useTrueDepth && hasTrueDepth && !plain)
             cameraConfig = config
-            cameraIsFront = useTrueDepth && hasTrueDepth
+            cameraIsFront = useTrueDepth && hasTrueDepth && !plain
             autoShutter.configuration = freeCapture ? .free() : AutoShutter.Configuration()
             // Al cambiar de cámara con AUTO ya activo, la primera foto libre también espera.
             autoShutterArmedAt = ProcessInfo.processInfo.systemUptime
@@ -505,7 +546,7 @@ final class CaptureModel {
             live = nil
         }
         // Anillo según la inclinación (modo manual): lo marcado coincide con lo que se fotografía.
-        if captureStyle == .manual && ringFollowsTilt || freeCapture, let s = snapshot,
+        if activeStyle == .manual && ringFollowsTilt || freeCapture, let s = snapshot,
            let next = ringFollower.update(elevation: s.elevationDegrees, time: ProcessInfo.processInfo.systemUptime, current: ring) {
             ring = next
             selectionHaptic.selectionChanged()
@@ -576,7 +617,7 @@ final class CaptureModel {
     func newSession(guided: Bool = false) throws {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH.mm"
-        let name = "Pieza \(formatter.string(from: Date()))"
+        let name = requestCapture.map { "Fotos para «\($0.request.sessionName)»" } ?? "Pieza \(formatter.string(from: Date()))"
         let depth = guided ? nil : depthStrategy
         var manifest = SessionManifest(
             name: name, captureMode: captureMode,
@@ -584,6 +625,7 @@ final class CaptureModel {
             source: "CaptureApp \(UIDevice.current.model)\(guided ? " · guiada" : "")"
         )
         if guided { manifest.guided = GuidedCaptureInfo() }
+        if let request = requestCapture?.request { (manifest.complements, manifest.photoRequest) = (request.sessionID, request.id) }
         // Óptica bloqueada antes de la primera foto (aún sin sesión): sus ajustes también van al escaneo. Sin esto el
         // Mac no sabía la focal ni el foco de esas fotos (escaneo TrueDepth de las 18.36).
         if !guided, isLocked, let lockedParameters { manifest.camera = lockedParameters }
@@ -750,6 +792,7 @@ final class CaptureModel {
                 if m.depthSource == .none { m.depthSource = .truedepth }
                 if m.depthStrategy == nil { m.depthStrategy = .perPhoto }
             }) else { return }
+            if requestCapture != nil { requestedPhotoStored() }
             if frontPassActive { guided.frontShotStored(elevationDegrees: shot.pitchDegrees ?? 0, distance: photo.depth?.partDistance()) }
 
             if wantsDepth, shot.depthFile == nil {
@@ -1222,7 +1265,7 @@ final class CaptureModel {
     /// La cámara real solo entrega fotogramas mientras hay un Mac enlazado; la simulada, siempre (es la vista previa).
     private func updatePreviewHandler() {
         // En la captura guiada los fotogramas los manda ARKit (`relayPreview`).
-        guard captureStyle == .manual || frontPassActive else { camera.setPreviewHandler(nil); return }
+        guard activeStyle == .manual || frontPassActive else { camera.setPreviewHandler(nil); return }
         let simulated = cameraConfig?.isSimulated == true
         guard simulated || link != nil else {
             camera.setPreviewHandler(nil)
@@ -1267,33 +1310,39 @@ final class CaptureModel {
 
     /// Conecta con el Mac recordado en cuanto aparece en la red.
     private func autoConnect() {
-        guard liveLinkEnabled, let name = linkedMacName, pairingCode.count == 6, link == nil,
-              !isRejected(mac: name) else { return }
+        guard liveLinkEnabled, let name = linkedMacName, link == nil, let key = linkKey(for: name),
+              !(key.isCode && isRejected(mac: name)) else { return }
         if browser == nil { startBrowsing() }
         if case .failed = linkStatus {} else if linkStatus != .searching { linkStatus = .searching }
         if let result = browserResults.first(where: { Self.name(of: $0) == name }) { connectLink(to: result) }
     }
 
     func connectLink(to result: NWBrowser.Result) {
-        guard pairingCode.count == 6 else { return }
-        disconnectLink()
         let name = Self.name(of: result)
+        guard let key = linkKey(for: name) else { return }
+        disconnectLink()
         linkedMacName = name
         linkStatus = .connecting(name)
-        let code = pairingCode
-        let link = LiveLink(endpoint: result.endpoint, pairingCode: code, deviceName: UIDevice.current.name)
+        let code = pairingCode, hurry = reconnects > 0
+        let link = LiveLink(endpoint: result.endpoint, key: key, deviceName: UIDevice.current.name)
         self.link = link
         linkTask = Task { [weak self] in
             do {
-                _ = try await link.connect()
+                _ = try await link.connect(timeout: hurry ? 6 : 15)
             } catch {
                 await link.close()
                 if case TransferClientError.wrongPairingCode = error { self?.rejectedPairing = (name, code) }
+                if case TransferClientError.unknownDevice = error { self?.refusedBy = name }
                 self?.linkEnded(link, reason: error.localizedDescription, retry: !(error is TransferClientError))
                 return
             }
             guard let self, self.link === link else { await link.close(); return }
             self.rejectedPairing = nil
+            self.refusedBy = nil
+            if let given = await link.issuedKey, let data = try? JSONEncoder().encode(given),
+               LinkKeychain.save(data, service: Self.keyService, account: name) { self.codeTypedFor = nil }
+            self.connectedAt = Date()
+            Task { [weak self] in for await (request, images) in link.photoRequests { self?.received(request, images: images) } }
             self.linkStatus = .connected(name)
             self.previewRelay.setLink(link)
             self.updatePreviewHandler()
@@ -1306,18 +1355,49 @@ final class CaptureModel {
         }
     }
 
+    /// Intentos seguidos de recuperar el enlace, y desde cuándo aguanta el actual.
+    @ObservationIgnored private var reconnects = 0
+    @ObservationIgnored private var connectedAt: Date?
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+
     private func linkEnded(_ ended: LiveLink, reason: String, retry: Bool) {
         guard link === ended else { return }
         link = nil
         previewRelay.setLink(nil)
         updatePreviewHandler()
         stopSyncQueue()
-        linkStatus = .failed(reason)
-        guard retry, liveLinkEnabled else { return }
+        // Si llevaba un rato bien, es un corte suelto: se vuelve casi al momento. Si no, cada vez se espera un poco más.
+        if let connectedAt, Date().timeIntervalSince(connectedAt) > 10 { reconnects = 0 }
+        connectedAt = nil
+        guard retry, liveLinkEnabled else { linkStatus = .failed(reason); return }
+        reconnects += 1
+        linkStatus = reconnects <= 4 ? .connecting(linkedMacName ?? "") : .failed(reason)
+        let wait = min(8, 0.4 * pow(2, Double(reconnects - 1)))
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(3))
+            try? await Task.sleep(for: .seconds(wait))
             self?.autoConnect()
         }
+    }
+
+    /// Vuelve la app a primer plano o vuelve la red: no se espera al siguiente intento.
+    func linkMayBeBack() {
+        guard started, liveLinkEnabled, linkedMacName != nil, link == nil else { return }
+        // Tras un rato suspendida, la lista de Macs a la vista puede ser vieja: se busca de nuevo.
+        browser?.cancel()
+        browser = nil
+        browserResults = []
+        autoConnect()
+    }
+
+    private func watchNetwork() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            guard path.status == .satisfied else { return }
+            Task { @MainActor in self?.linkMayBeBack() }
+        }
+        monitor.start(queue: .main)
+        pathMonitor = monitor
     }
 
     func disconnectLink() {
@@ -1334,6 +1414,8 @@ final class CaptureModel {
     }
 
     func forgetMac() {
+        if let linkedMacName { LinkKeychain.delete(service: Self.keyService, account: linkedMacName) }
+        refusedBy = nil
         linkedMacName = nil
         disconnectLink()
         linkStatus = .off
@@ -1357,7 +1439,7 @@ final class CaptureModel {
     }
 
     private var captureState: LiveCaptureState {
-        LiveCaptureState(
+        var state = LiveCaptureState(
             sessionID: manifest?.sessionID, sessionName: manifest?.name, shotCount: shotCount, ring: ring,
             ringCounts: Dictionary(uniqueKeysWithValues: ringCounts.map { ($0.key.rawValue, $0.value) }),
             coveredSectors: Dictionary(uniqueKeysWithValues: coverage.map { ($0.key.rawValue, $0.value.sorted()) }),
@@ -1367,12 +1449,16 @@ final class CaptureModel {
             pendingUploads: pendingUploads,
             domePass: guidedActive ? guided.pass : nil, domeFlipped: guidedActive ? guided.flipped : nil,
             domeCaptured: guidedActive ? guided.captured.sorted() : nil)
+        state.photoRequest = requestCapture?.request.id
+        state.photoRequestShots = requestCapture == nil ? nil : shotCount
+        state.photoRequestDeclined = declinedRequest
+        return state
     }
 
-    private var guidedActive: Bool { captureStyle == .guided && guided.shutter != nil && !frontPassActive }
+    private var guidedActive: Bool { activeStyle == .guided && guided.shutter != nil && !frontPassActive }
 
     /// Manda el estado al Mac si ha cambiado (como mucho ~3 veces por segundo).
-    private func pushState(force: Bool = false) {
+    func pushState(force: Bool = false) {
         guard let link, case .connected = linkStatus else { return }
         let state = captureState
         guard state != lastStateSent, force || Date().timeIntervalSince(lastStateTime) > 0.3 else { return }
@@ -1442,7 +1528,8 @@ final class CaptureModel {
         sendStatus = "Conectando con \(Self.name(of: result))…"
         sendProgress = nil
         UIApplication.shared.isIdleTimerDisabled = true
-        let code = pairingCode, device = UIDevice.current.name
+        guard let key = linkKey(for: Self.name(of: result)) else { isSending = false; return }
+        let device = UIDevice.current.name
         let report: @Sendable (TransferProgress) -> Void = { [weak self] p in
             Task { @MainActor in
                 guard let self, self.isSending else { return }
@@ -1453,7 +1540,7 @@ final class CaptureModel {
         sendTask = Task { [weak self] in
             let status: String
             do {
-                try await TransferClient.send(folder: folder, to: result.endpoint, pairingCode: code, deviceName: device, progress: report)
+                try await TransferClient.send(folder: folder, to: result.endpoint, key: key, deviceName: device, progress: report)
                 status = "Enviado y verificado (SHA-256) ✓"
             } catch is CancellationError {
                 status = "Envío cancelado; se reanudará donde quedó"

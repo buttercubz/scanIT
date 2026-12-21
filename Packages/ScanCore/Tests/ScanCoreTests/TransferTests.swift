@@ -42,12 +42,12 @@ struct TransferTests {
         // Un iPhone v2 no llegaría a saludar (sin TLS falla el handshake), pero si lo hiciera se le pide actualizar.
         var hello = TransferHello(protocolVersion: 2, sessionID: UUID(), sessionName: "s", deviceName: "iPhone",
                                   fileCount: 1, totalBytes: 1)
-        guard case .welcome(false, let reason?, _)? = try r.handle(.hello(hello), payload: Data()).first else {
+        guard case .welcome(false, let reason?, _, _, _)? = try r.handle(.hello(hello), payload: Data()).first else {
             Issue.record("se esperaba un rechazo"); return
         }
         #expect(reason.contains("actualiza scanIT en el iPhone"))
         hello.protocolVersion = TransferProtocol.version
-        #expect(try r.handle(.hello(hello), payload: Data()) == [.welcome(accepted: true, reason: nil, serverName: "Mac")])
+        #expect(try r.handle(.hello(hello), payload: Data()) == [.welcome(accepted: true, reason: nil, serverName: "Mac", features: LinkFeature.all)])
         #expect(throws: ScanCoreError.self) { try r.handle(.offer(path: "../../evil", size: 1, sha256: "x"), payload: Data()) }
     }
 

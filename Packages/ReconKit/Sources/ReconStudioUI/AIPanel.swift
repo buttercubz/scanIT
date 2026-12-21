@@ -27,6 +27,7 @@ struct AIPane: View {
                 Button { model.showConnectAI = true } label: { Label(ai.activity == nil ? "Conectar una IA…" : "Conectar otra IA…", systemImage: "cable.connector") }
             } header: { Text("IA conectada") }
 
+            if let request = model.photoRequests[item.id], request.status != .cancelled { PhotoRequestSection(item: item, request: request) }
             if !ai.toReview.isEmpty || ai.notes != nil { AIReviewSection(notes: ai.notes, findings: ai.toReview) }
             if let exact = ai.exact { MeasuresSection(exact: exact) }
             AITimelineSection(item: item)

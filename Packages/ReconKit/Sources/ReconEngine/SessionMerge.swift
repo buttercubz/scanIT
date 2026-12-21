@@ -89,6 +89,7 @@ public enum SessionMerge {
                 record.arkit = nil
                 record.domeTarget = nil
                 record.mergedFrom = src.sessionID
+                if src.complements != nil { record.requested = true }
                 added.append(record)
             }
         } catch {

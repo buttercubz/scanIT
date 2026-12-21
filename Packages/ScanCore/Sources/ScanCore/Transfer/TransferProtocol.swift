@@ -23,6 +23,17 @@ public enum TransferProtocol {
     public static let maxFileBytes: Int64 = 1 << 30
 }
 
+/// Novedades del enlace que no rompen con la versión anterior: cada equipo dice cuáles entiende al saludar y el otro solo usa esas.
+/// Un mensaje desconocido corta la conexión, así que sin esto habría que actualizar las dos apps a la vez.
+public enum LinkFeature: String, Sendable, CaseIterable {
+    /// El Mac puede pedir fotos (`photoRequest`).
+    case photos
+    /// Señal de vida cada pocos segundos (`ping`/`pong`), para notar un corte enseguida.
+    case heartbeat
+
+    public static var all: [String] { allCases.map(\.rawValue) }
+}
+
 public struct TransferHello: Codable, Sendable, Equatable {
     public var protocolVersion: Int
     public var sessionID: UUID
@@ -32,6 +43,10 @@ public struct TransferHello: Codable, Sendable, Equatable {
     public var totalBytes: Int64
     /// `nil` equivale a `.files`.
     public var role: Role?
+    /// Lo que este equipo sabe hacer además de lo básico (`LinkFeature`); `nil` en versiones anteriores.
+    public var features: [String]?
+    /// Se ha conectado con el código y quiere una clave propia para las siguientes veces.
+    public var wantsKey: Bool?
 
     public enum Role: String, Codable, Sendable {
         /// Envío o sincronización de archivos de la sesión `sessionID`.
@@ -41,7 +56,7 @@ public struct TransferHello: Codable, Sendable, Equatable {
     }
 
     public init(protocolVersion: Int = TransferProtocol.version, sessionID: UUID, sessionName: String, deviceName: String,
-                fileCount: Int, totalBytes: Int64, role: Role? = nil) {
+                fileCount: Int, totalBytes: Int64, role: Role? = nil, features: [String]? = LinkFeature.all, wantsKey: Bool? = nil) {
         self.protocolVersion = protocolVersion
         self.sessionID = sessionID
         self.sessionName = sessionName
@@ -49,7 +64,11 @@ public struct TransferHello: Codable, Sendable, Equatable {
         self.fileCount = fileCount
         self.totalBytes = totalBytes
         self.role = role
+        self.features = features
+        self.wantsKey = wantsKey
     }
+
+    public func supports(_ feature: LinkFeature) -> Bool { features?.contains(feature.rawValue) == true }
 
     public var isLive: Bool { role == .live }
 }
@@ -81,6 +100,10 @@ public struct LiveCaptureState: Codable, Sendable, Equatable {
     public var domeCaptured: [Int]?
     /// El usuario descartó el escaneo en el iPhone: el Mac lo manda a la Papelera.
     public var cancelled: Bool?
+    /// Fotos pedidas por el Mac: cuáles se están haciendo, cuántas van, y si se ha dicho que no a unas.
+    public var photoRequest: UUID?
+    public var photoRequestShots: Int?
+    public var photoRequestDeclined: UUID?
 
     public init(sessionID: UUID? = nil, sessionName: String? = nil, shotCount: Int = 0, ring: CaptureRing = .low,
                 ringCounts: [String: Int] = [:], coveredSectors: [String: [Int]] = [:], sectorsPerRing: Int = 24,
@@ -162,7 +185,8 @@ extension LiveFeedback {
 
 public enum TransferMessage: Codable, Sendable, Equatable {
     case hello(TransferHello)
-    case welcome(accepted: Bool, reason: String?, serverName: String)
+    /// `features`: lo que sabe hacer el Mac (`LinkFeature`). `key`: la clave propia de este iPhone, si la pidió.
+    case welcome(accepted: Bool, reason: String?, serverName: String, features: [String]? = nil, key: LinkKey? = nil)
     case offer(path: String, size: Int64, sha256: String)
     /// `resumeFrom == size` significa que el Mac ya tiene el archivo verificado.
     case offerReply(path: String, resumeFrom: Int64)
@@ -178,6 +202,11 @@ public enum TransferMessage: Codable, Sendable, Equatable {
     case livePreview(sequence: Int, width: Int, height: Int)
     /// Canal en vivo, Mac → iPhone. La carga, si no está vacía, es un JPEG (render de la reconstrucción previa).
     case liveFeedback(LiveFeedback)
+    /// Canal en vivo, Mac → iPhone: fotos que faltan, con una imagen por vista en la carga.
+    case photoRequest(PhotoRequest, imageSizes: [Int])
+    /// Canal en vivo, iPhone → Mac, y la respuesta con el mismo número.
+    case ping(Int)
+    case pong(Int)
 }
 
 // MARK: - Tramas
@@ -340,6 +369,7 @@ public final class TransferReceiver {
     private var keptFiles: Set<String> = []
     private var directoriesReady = false
     private let verified: VerifiedFileCache
+    private let issueKey: @Sendable () -> LinkKey?
     private let onEvent: @Sendable (Event) -> Void
 
     /// Archivos abiertos a la vez por conexión (un cliente legítimo envía de uno en uno).
@@ -350,10 +380,11 @@ public final class TransferReceiver {
     /// El receptor no conoce el código: cuando le llega un mensaje, el handshake TLS ya demostró que el iPhone
     /// lo tiene (ver `TransferServer`).
     public init(sessionsRoot: URL, serverName: String, verified: VerifiedFileCache = VerifiedFileCache(),
-                onEvent: @escaping @Sendable (Event) -> Void = { _ in }) {
+                issueKey: @escaping @Sendable () -> LinkKey? = { nil }, onEvent: @escaping @Sendable (Event) -> Void = { _ in }) {
         self.sessionsRoot = sessionsRoot
         self.serverName = serverName
         self.verified = verified
+        self.issueKey = issueKey
         self.onEvent = onEvent
     }
 
@@ -381,7 +412,8 @@ public final class TransferReceiver {
             }
             hello = h
             onEvent(.init(kind: .accepted(h)))
-            return [.welcome(accepted: true, reason: nil, serverName: serverName)]
+            return [.welcome(accepted: true, reason: nil, serverName: serverName, features: LinkFeature.all,
+                             key: h.isLive && h.wantsKey == true ? issueKey() : nil)]
 
         case .offer(let path, let size, let sha):
             let folder = try requireSession()
@@ -526,7 +558,11 @@ public final class TransferReceiver {
             if !payload.isEmpty { onEvent(.init(kind: .livePreview(jpeg: payload, width: width, height: height))) }
             return []
 
-        case .welcome, .offerReply, .fileResult, .finished, .liveFeedback:
+        case .ping(let n):
+            guard hello?.isLive == true else { throw ScanCoreError.protocolViolation("ping fuera del canal en vivo") }
+            return [.pong(n)]
+
+        case .welcome, .offerReply, .fileResult, .finished, .liveFeedback, .photoRequest, .pong:
             throw ScanCoreError.protocolViolation("mensaje inesperado en el receptor")
         }
     }

@@ -7,16 +7,12 @@ import ScanCore
 /// Solo cambia la preparación para imprimir, el recorte y la limpieza de restos (nunca la reconstrucción), firma cada cambio en
 /// `exports/assistant_edits.json`, rehace el STL y deja en `exports/ai_activity.json` lo que va haciendo para que la app lo
 /// enseñe en vivo. Solo stdout lleva el protocolo; nada más se escribe en él.
+///
+/// Habla las dos épocas del protocolo: la 2026-07-28 (sin saludo: cada petición dice su versión y lo que admite el programa) y las
+/// anteriores (`initialize`). La lectura y escritura por stdio están en `MCPStdio`.
 public actor MCPServer {
     /// Atiende por la entrada estándar hasta que se cierra.
-    public static func run(root: URL) async {
-        FileHandle.standardError.write(Data("scanIT mcp · biblioteca: \(root.path)\n".utf8))
-        let server = MCPServer(root: root)
-        while let line = readLine(strippingNewline: true) {
-            guard !line.trimmingCharacters(in: .whitespaces).isEmpty else { continue }
-            if let response = await server.handle(line: line) { send(response) }
-        }
-    }
+    public static func run(root: URL) async { await MCPStdio.serve(root: root) }
 
     /// La biblioteca que usa ReconStudio en este Mac.
     public static var defaultRoot: URL {
@@ -24,13 +20,18 @@ public actor MCPServer {
             ?? FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/ReconStudio/Sessions", directoryHint: .isDirectory)
     }
 
-    private static let output = NSLock()
-    static func send(_ line: String) { output.withLock { FileHandle.standardOutput.write(Data((line + "\n").utf8)) } }
-
     let root: URL
+    /// Por aquí salen los avisos que no son respuesta a nada (avance de una herramienta, lista de herramientas nueva).
+    private let notify: @Sendable (String) -> Void
     private var open: [URL: AssistantToolbox] = [:]
     /// Lo que se va haciendo, para que ReconStudio lo enseñe en vivo.
     private let recorder = AIActivityRecorder()
+    /// Escaneo con el que se está trabajando: «latest» sigue siendo él aunque llegue otro nuevo.
+    var pinned: URL?
+    /// Programa que se presentó con `initialize` (protocolo anterior).
+    private var greeted: String?
+    /// Suscripciones abiertas a los cambios de la lista de herramientas (protocolo nuevo): el `id` de cada petición.
+    private var listening: [JSONValue] = []
 
     static let edits: Set<String> = ["apply_print_fix", "clean_remnants", "set_crop", "undo_edit", "edit_mesh", "perfect_shape",
                                      "add_known_dimension", "apply_model", "use_model", "import_model", "set_scale"]
@@ -59,48 +60,197 @@ public actor MCPServer {
 
     El tamaño absoluto depende de la escala: si el usuario te da una medida real, set_scale (o add_known_dimension para \
     comprobarla). No inventes medidas. La reconstrucción nunca se toca y todo se puede deshacer; el STL se rehace solo. Si hace \
-    falta reconstruir otra vez (fotos malas, otro detalle), request_processing y processing_status. El usuario sigue en \
+    falta reconstruir otra vez (fotos malas, otro detalle), request_processing; si algo importante no se ve en ninguna foto, \
+    request_photos se las pide al usuario en su iPhone. processing_status con wait_minutes espera a que terminen. El usuario sigue en \
     ReconStudio lo que haces y tiene una línea de tiempo con cada cambio: ponles un título claro y una razón. Termina SIEMPRE \
     con report_findings: qué has supuesto, qué no se ve en las fotos y qué conviene medir, corregir a mano o fotografiar otra vez.
     """
 
-    public init(root: URL) { self.root = root }
+    public init(root: URL, notify: @escaping @Sendable (String) -> Void = { _ in }) {
+        self.root = root
+        self.notify = notify
+    }
 
     // MARK: - Protocolo
+
+    static let modernVersions = ["2026-07-28"]
+    static let legacyVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+    private static let meta = "io.modelcontextprotocol/"
+    private static let tasksExtension = "io.modelcontextprotocol/tasks"
+
+    /// Quién pregunta y qué admite su programa. En el protocolo nuevo viene en cada petición.
+    struct Caller: Sendable {
+        var name = ""
+        var modern = false
+        /// Puede recibir un trabajo largo como tarea y preguntar por él.
+        var tasks = false
+        /// Puede enseñarle un formulario al usuario.
+        var forms = false
+    }
+
+    struct ProtocolError: Error {
+        var code: Int
+        var message: String
+        var data: JSONValue?
+    }
+
+    /// Lo que devuelve una herramienta.
+    enum Outcome {
+        case content([JSONValue], isError: Bool)
+        /// Sigue por su cuenta: el programa irá preguntando con `tasks/get`.
+        case task(MCPTask)
+        /// Falta un dato del usuario: el programa se lo pide y repite la llamada con la respuesta.
+        case needsInput([String: JSONValue])
+    }
 
     /// Respuesta a una línea (nada si era una notificación).
     public func handle(line: String) async -> String? {
         guard let data = line.data(using: .utf8), let message = try? JSONValue.parse(data) else {
-            return Self.encode(["jsonrpc": "2.0", "id": .null, "error": ["code": -32700, "message": "JSON no válido"]])
+            return Self.failure(.null, .init(code: -32700, message: "JSON no válido"))
         }
-        guard let method = message["method"]?.string else { return nil }
-        let id = message["id"]
-        let params = message["params"] ?? .object([:])
-        guard let id else { return nil } // notificación (p. ej. notifications/initialized)
-        var result: JSONValue
-        switch method {
-        case "initialize":
-            recorder.client = params["clientInfo"]?["name"]?.string ?? ""
-            result = ["protocolVersion": .string(params["protocolVersion"]?.string ?? "2025-06-18"),
-                      "capabilities": ["tools": ["listChanged": false]],
-                      "serverInfo": ["name": "scanit", "version": "1.0"],
-                      "instructions": .string(Self.instructions)]
-        case "ping":
-            result = .object([:])
-        case "tools/list":
-            result = ["tools": .array(tools())]
-        case "tools/call":
-            let name = params["name"]?.string ?? ""
-            let (content, isError) = await call(name, params["arguments"] ?? .object([:]), progress: params["_meta"]?["progressToken"])
-            result = ["content": .array(content), "isError": .bool(isError)]
-        default:
-            return Self.encode(["jsonrpc": "2.0", "id": id, "error": ["code": -32601, "message": .string("Método desconocido: \(method)")]])
-        }
-        return Self.encode(["jsonrpc": "2.0", "id": id, "result": result])
+        return await answer(message)
     }
+
+    func answer(_ message: JSONValue) async -> String? {
+        guard let method = message["method"]?.string, let id = message["id"], id != .null else { return nil }
+        let params = message["params"] ?? .object([:])
+        do {
+            let caller = try caller(params)
+            guard var result = try await result(method, params, id: id, caller: caller) else { return nil }
+            if caller.modern {
+                if result["resultType"] == nil { result["resultType"] = "complete" }
+                var m = result["_meta"]?.object ?? [:]
+                m[Self.meta + "serverInfo"] = Self.identity
+                result["_meta"] = .object(m)
+            }
+            return Self.encode(["jsonrpc": "2.0", "id": id, "result": .object(result)])
+        } catch let e as ProtocolError {
+            return Self.failure(id, e)
+        } catch {
+            return Self.failure(id, .init(code: -32603, message: error.localizedDescription))
+        }
+    }
+
+    private static func failure(_ id: JSONValue, _ e: ProtocolError) -> String {
+        var error: [String: JSONValue] = ["code": .number(Double(e.code)), "message": .string(e.message)]
+        error["data"] = e.data
+        return encode(["jsonrpc": "2.0", "id": id, "error": .object(error)])
+    }
+
+    private static var identity: JSONValue {
+        ["name": "scanit", "title": "scanIT", "version": .string(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")]
+    }
+
+    private func caller(_ params: JSONValue) throws -> Caller {
+        let m = params["_meta"]
+        guard let version = m?[Self.meta + "protocolVersion"]?.string else { return Caller(name: greeted ?? "") }
+        guard Self.modernVersions.contains(version) else {
+            throw ProtocolError(code: -32022, message: "Unsupported protocol version",
+                                data: ["supported": .array((Self.modernVersions + Self.legacyVersions).map { .string($0) }), "requested": .string(version)])
+        }
+        guard let able = m?[Self.meta + "clientCapabilities"]?.object else {
+            throw ProtocolError(code: -32602, message: "falta _meta \(Self.meta)clientCapabilities")
+        }
+        // `elicitation: {}` a secas también es «con formulario».
+        let ask = able["elicitation"]?.object
+        return Caller(name: m?[Self.meta + "clientInfo"]?["name"]?.string ?? "", modern: true,
+                      tasks: able["extensions"]?[Self.tasksExtension] != nil, forms: ask.map { $0.isEmpty || $0["form"] != nil } ?? false)
+    }
+
+    /// `nil`: la petición queda abierta (una suscripción) y no se contesta ahora.
+    private func result(_ method: String, _ params: JSONValue, id: JSONValue, caller: Caller) async throws -> [String: JSONValue]? {
+        let capabilities: [String: JSONValue] = ["tools": ["listChanged": true]]
+        switch method {
+        case "initialize" where !caller.modern:
+            greeted = params["clientInfo"]?["name"]?.string ?? ""
+            // La que pida si se conoce; si no, la última de las que se presentan así (el programa decide si le vale).
+            let wanted = params["protocolVersion"]?.string ?? ""
+            return ["protocolVersion": .string(Self.legacyVersions.contains(wanted) ? wanted : Self.legacyVersions[0]),
+                    "capabilities": .object(capabilities), "serverInfo": Self.identity, "instructions": .string(Self.instructions)]
+        case "ping" where !caller.modern:
+            return [:]
+        case "server/discover" where caller.modern:
+            return ["supportedVersions": .array((Self.modernVersions + Self.legacyVersions).map { .string($0) }),
+                    "capabilities": .object(capabilities.merging(["extensions": [Self.tasksExtension: .object([:])]]) { $1 }),
+                    "instructions": .string(Self.instructions), "ttlMs": 300_000, "cacheScope": "public"]
+        case "tools/list":
+            var out: [String: JSONValue] = ["tools": .array(tools())]
+            if caller.modern { out["ttlMs"] = 300_000; out["cacheScope"] = "public" }
+            return out
+        case "subscriptions/listen" where caller.modern:
+            let wants = params["notifications"]?["toolsListChanged"]?.bool == true
+            if wants { listening.append(id) }
+            say("notifications/subscriptions/acknowledged", ["notifications": wants ? ["toolsListChanged": true] : .object([:])], subscription: id)
+            return nil
+        case "tools/call":
+            guard let name = params["name"]?.string else { throw ProtocolError(code: -32602, message: "falta name") }
+            switch await call(name, params["arguments"] ?? .object([:]), caller: caller, progress: params["_meta"]?["progressToken"],
+                              answers: params["inputResponses"]?.object) {
+            case .content(let content, let isError): return ["content": .array(content), "isError": .bool(isError)]
+            case .task(let task): return task.fields.merging(["resultType": "task"]) { $1 }
+            case .needsInput(let requests): return ["resultType": "input_required", "inputRequests": .object(requests)]
+            }
+        case "tasks/get" where caller.modern:
+            return try state(of: try task(params)).fields
+        case "tasks/cancel" where caller.modern:
+            try cancel(try task(params))
+            return [:]
+        case "tasks/update" where caller.modern:
+            _ = try task(params)
+            return [:]
+        default:
+            throw ProtocolError(code: -32601, message: "Método desconocido: \(method)")
+        }
+    }
+
+    private func say(_ method: String, _ params: [String: JSONValue] = [:], subscription: JSONValue? = nil) {
+        var p = params
+        if let subscription { p["_meta"] = [Self.meta + "subscriptionId": subscription] }
+        var note: [String: JSONValue] = ["jsonrpc": "2.0", "method": .string(method)]
+        if !p.isEmpty { note["params"] = .object(p) }
+        notify(Self.encode(.object(note)))
+    }
+
+    /// El programa cierra una suscripción (`notifications/cancelled` con su `id`).
+    func stopListening(_ id: JSONValue) { listening.removeAll { $0 == id } }
 
     static func encode(_ value: JSONValue) -> String {
         (try? value.data()).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+    }
+
+    // MARK: - Relevo (la app se actualizó con la conversación abierta)
+
+    /// Lo que la versión nueva necesita saber para seguir donde estaba esta. Todo lo demás está en el disco.
+    struct Handover: Codable, Equatable {
+        var greeted: String?
+        var pinned: String?
+        var listening: [JSONValue]
+    }
+
+    var handover: Handover { .init(greeted: greeted, pinned: pinned?.lastPathComponent, listening: listening) }
+
+    /// Continúa la conversación de la versión anterior y avisa de que puede haber herramientas nuevas.
+    func resume(_ h: Handover) {
+        greeted = h.greeted
+        pinned = h.pinned.map { root.appending(path: $0, directoryHint: .isDirectory) }
+        listening = h.listening
+        if greeted != nil { say("notifications/tools/list_changed") }
+        for id in listening { say("notifications/tools/list_changed", subscription: id) }
+    }
+
+    // MARK: - De una en una
+
+    private var tail: Task<Void, Never>?
+
+    /// Las herramientas comparten la malla abierta y sus cachés: van por turno. Lo demás (señales, tareas, cancelar) no espera.
+    private func inTurn<T: Sendable>(_ body: () async throws -> T) async throws -> T {
+        let (turn, mine) = AsyncStream<Void>.makeStream()
+        let before = tail
+        tail = Task { for await _ in turn {} }
+        defer { mine.finish() }
+        await before?.value
+        try Task.checkCancellation()
+        return try await body()
     }
 
     // MARK: - Herramientas
@@ -120,8 +270,15 @@ public actor MCPServer {
                                            "reason": ["type": "string"]]],
         ], [
             "name": "processing_status",
-            "description": "Estado de la última petición de volver a procesar y del proceso de la pieza: si ReconStudio la aceptó, si sigue procesando y si ya hay una reconstrucción nueva (entonces vuelve a diagnosticar).",
-            "inputSchema": ["type": "object", "required": ["session"], "properties": ["session": ["type": "string"]]],
+            "description": "Estado de lo pedido (volver a procesar, o fotos con request_photos): si ReconStudio lo aceptó, por dónde va y si ya hay una reconstrucción nueva (entonces vuelve a diagnosticar). Con wait_minutes no contesta hasta que termine o pase ese rato: mejor que preguntar muchas veces.",
+            "inputSchema": ["type": "object", "required": ["session"],
+                            "properties": ["session": ["type": "string"], "wait_minutes": ["type": "number", "minimum": 0, "maximum": 20]]],
+        ], [
+            "name": "ask_measurement",
+            "description": "Pregunta al usuario una medida de la pieza real (con calibre o regla). Si su programa sabe, le abre un cuadro donde teclearla; si no, pregúntasela tú. Pide solo las que cambian el resultado: una dimensión grande y fácil de medir fija el tamaño de toda la pieza (set_scale). Una cada vez.",
+            "inputSchema": ["type": "object", "required": ["what"],
+                            "properties": ["what": ["type": "string", "description": "Qué medir, de dónde a dónde, para alguien con la pieza en la mano: «el largo total, de la boquilla a la parte de atrás»"],
+                                           "why": ["type": "string", "description": "Para qué sirve, en una frase"]]],
         ]]
         for spec in AssistantToolbox.specs {
             var schema = spec.inputSchema.object ?? [:]
@@ -132,65 +289,98 @@ public actor MCPServer {
             schema.removeValue(forKey: "additionalProperties")
             out.append(["name": .string(spec.name), "description": .string(spec.description), "inputSchema": .object(schema)])
         }
-        return out
-    }
-
-    func call(_ name: String, _ args: JSONValue, progress token: JSONValue? = nil) async -> (content: [JSONValue], isError: Bool) {
-        do {
-            let allowed = AIPermissions.load(root)
-            if name == "list_sessions" { return ([Self.text(try listSessions())], false) }
-            if name == "request_processing", !allowed.edits { return ([Self.text(Self.notAllowed)], true) }
-            if name == "request_processing" { return ([Self.text(try requestProcessing(args))], false) }
-            if name == "processing_status" { return ([Self.text(try processingStatus(args))], false) }
-            guard AssistantToolbox.specs.contains(where: { $0.name == name }) else {
-                return ([Self.text("Herramienta desconocida: \(name)")], true)
-            }
-            let folder = try resolve(args["session"]?.string ?? "latest"), session = SessionFolder(root: folder)
-            let step = recorder.begin(session, tool: name, args: args)
-            let toolbox: AssistantToolbox
-            do { toolbox = try self.toolbox(for: folder) } catch {
-                recorder.end(session, step, parts: [.text(error.localizedDescription)], failed: true, look: nil)
-                throw error
-            }
-            var arguments = args.object ?? [:]
-            arguments.removeValue(forKey: "session")
-            toolbox.clearLook()
-            toolbox.author = AIActivity.displayName(recorder.client)
-            (toolbox.editsAllowed, toolbox.photosAllowed) = (allowed.edits, allowed.photos)
-            let count = Counter()
-            toolbox.onProgress = { [recorder] text in
-                recorder.progress(session, step, text)
-                guard let token else { return }
-                let note: JSONValue = ["jsonrpc": "2.0", "method": "notifications/progress",
-                                       "params": ["progressToken": token, "progress": .number(Double(count.next())), "message": .string(text)]]
-                Self.send(Self.encode(note))
-            }
-            let output = await toolbox.execute(ToolCall(id: UUID().uuidString, name: name, argumentsJSON: try JSONValue.object(arguments).data()))
-            // Lo último que ve el usuario del paso: su resultado (y el STL, si cambió la pieza).
-            defer { recorder.end(session, step, parts: output.parts, failed: output.isError, look: toolbox.lastLook, outcome: toolbox.outcome) }
-            var content = output.parts.map { part -> JSONValue in
-                switch part {
-                case .text(let t): return Self.text(t)
-                case .image(let data, let type): return ["type": "image", "data": .string(data.base64EncodedString()), "mimeType": .string(type)]
-                }
-            }
-            if !output.isError, Self.edits.contains(name) {
-                if Self.reshaping.contains(name) { open[folder] = nil }
-                content.append(Self.text(exportSTL(folder)))
-            }
-            return (content, output.isError)
-        } catch {
-            return ([Self.text("Error: \(error.localizedDescription)")], true)
+        // Para que el programa sepa cuáles solo miran (puede no pedir permiso) y que ninguna rompe nada: todo se puede deshacer.
+        return out.map { tool in
+            guard var t = tool.object, let name = t["name"]?.string else { return tool }
+            t["annotations"] = ["readOnlyHint": .bool(!Self.writes.contains(name)), "destructiveHint": false, "openWorldHint": false]
+            return .object(t)
         }
     }
 
-    static let notAllowed = "El usuario no permite que la IA cambie la pieza (ReconStudio › panel IA › Permisos): dile qué harías y por qué."
+    /// Las que dejan algo escrito: cambian la pieza, el borrador del modelo o lo que ve el usuario.
+    static let writes = edits.union(["build_model", "edit_model", "fit_model", "export_part", "report_findings", "request_processing", "request_photos", "ask_measurement"])
 
-    private final class Counter: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value = 0
-        func next() -> Int { lock.withLock { value += 1; return value } }
+    func call(_ name: String, _ args: JSONValue, caller: Caller = Caller(), progress token: JSONValue? = nil,
+              answers: [String: JSONValue]? = nil) async -> Outcome {
+        do {
+            let allowed = AIPermissions.load(root)
+            let report: @Sendable (String) -> Void = { [notify] in Self.progress($0, token: token, notify: notify) }
+            switch name {
+            case "list_sessions": return .content([Self.text(try listSessions())], isError: false)
+            case "request_processing":
+                guard allowed.edits else { return .content([Self.text(Self.notAllowed)], isError: true) }
+                let (task, text) = try requestProcessing(args)
+                if caller.tasks, let task { return .task(task) }
+                return .content([Self.text(text)], isError: false)
+            case "processing_status": return .content([Self.text(try await processingStatus(args, report))], isError: false)
+            case "ask_measurement": return try askMeasurement(args, caller: caller, answers: answers)
+            default: break
+            }
+            guard AssistantToolbox.specs.contains(where: { $0.name == name }) else {
+                return .content([Self.text("Herramienta desconocida: \(name)")], isError: true)
+            }
+            let (content, isError) = try await inTurn { try await use(name, args, caller: caller, allowed: allowed, report: report) }
+            // Las fotos las hace una persona: puede tardar. Quien sabe seguir una tarea se entera solo.
+            if name == "request_photos", !isError, caller.tasks, allowed.edits, let folder = pinned, let r = PhotoRequest.load(SessionFolder(root: folder)), Self.reconStudioRunning {
+                return .task(try state(of: .init(kind: .photos, folder: folder.lastPathComponent, date: r.date)))
+            }
+            return .content(content, isError: isError)
+        } catch {
+            return .content([Self.text("Error: \(error is CancellationError ? "cancelado" : error.localizedDescription)")], isError: true)
+        }
     }
+
+    private static func progress(_ text: String, token: JSONValue?, notify: @Sendable (String) -> Void) {
+        guard let token else { return }
+        // Cada aviso tiene que llevar un número mayor que el anterior: los milisegundos valen y no hay que recordarlos.
+        notify(encode(["jsonrpc": "2.0", "method": "notifications/progress",
+                       "params": ["progressToken": token, "progress": .number((Date().timeIntervalSinceReferenceDate * 1000).rounded()), "message": .string(text)]]))
+    }
+
+    private func use(_ name: String, _ args: JSONValue, caller: Caller, allowed: AIPermissions,
+                     report: @escaping @Sendable (String) -> Void) async throws -> ([JSONValue], Bool) {
+        let (folder, note) = try resolve(args["session"]?.string ?? "latest", editing: Self.edits.contains(name))
+        let session = SessionFolder(root: folder)
+        recorder.client = caller.name
+        let step = recorder.begin(session, tool: name, args: args)
+        let toolbox: AssistantToolbox
+        do { toolbox = try await self.toolbox(for: folder) } catch {
+            recorder.end(session, step, parts: [.text(error.localizedDescription)], failed: true, look: nil)
+            throw error
+        }
+        pinned = folder
+        var arguments = args.object ?? [:]
+        arguments.removeValue(forKey: "session")
+        toolbox.clearLook()
+        toolbox.author = AIActivity.displayName(caller.name)
+        (toolbox.editsAllowed, toolbox.photosAllowed) = (allowed.edits, allowed.photos)
+        toolbox.onProgress = { [recorder] text in
+            recorder.progress(session, step, text)
+            report(text)
+        }
+        let output = await toolbox.execute(ToolCall(id: UUID().uuidString, name: name, argumentsJSON: try JSONValue.object(arguments).data()))
+        // Cancelar no deja un cambio a medias: el que llegó a hacerse se queda, y está en la línea de tiempo para deshacerlo.
+        let cancelled = Task.isCancelled
+        // Lo último que ve el usuario del paso: su resultado (y el STL, si cambió la pieza).
+        defer {
+            recorder.end(session, step, parts: output.parts, failed: output.isError || cancelled, look: toolbox.lastLook,
+                         outcome: cancelled ? "Cancelado" + (output.isError || !Self.edits.contains(name) ? "" : ": el cambio ya estaba hecho") : toolbox.outcome)
+        }
+        var content = output.parts.map { part -> JSONValue in
+            switch part {
+            case .text(let t): return Self.text(t)
+            case .image(let data, let type): return ["type": "image", "data": .string(data.base64EncodedString()), "mimeType": .string(type)]
+            }
+        }
+        if let note { content.insert(Self.text(note), at: 0) }
+        if !output.isError, Self.edits.contains(name) {
+            if Self.reshaping.contains(name) { open[folder] = nil }
+            content.append(Self.text(await Task.detached { Self.exportSTL(folder) }.value))
+        }
+        return (content, output.isError)
+    }
+
+    static let notAllowed = "El usuario no permite que la IA cambie la pieza (ReconStudio › panel IA › Permisos): dile qué harías y por qué."
 
     static func text(_ s: String) -> JSONValue { ["type": "text", "text": .string(s)] }
 
@@ -200,7 +390,8 @@ public actor MCPServer {
         let urls = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return urls.compactMap { url -> (SessionFolder, SessionManifest)? in
             let folder = SessionFolder(root: url)
-            guard let manifest = try? folder.readManifest() else { return nil }
+            // Las fotos sueltas que se suman a otro escaneo no son un escaneo: serían «el último» sin ser una pieza.
+            guard let manifest = try? folder.readManifest(), manifest.complements == nil else { return nil }
             return (folder, manifest)
         }.sorted { $0.1.createdAt > $1.1.createdAt }
     }
@@ -226,20 +417,38 @@ public actor MCPServer {
         }.joined(separator: "\n")
     }
 
-    func resolve(_ query: String) throws -> URL {
+    /// Qué escaneo es `query`, y lo que hay que decirle a la IA si no está claro.
+    ///
+    /// «latest» es el último la primera vez y después el que se está usando. Si no, un escaneo que llega del iPhone a mitad del
+    /// trabajo pasaba a ser «el último» y los cambios siguientes iban a parar a otra pieza. Para mirar se sigue con el de antes y se
+    /// avisa; para cambiar algo hay que decir cuál.
+    func resolve(_ query: String, editing: Bool = false) throws -> (url: URL, note: String?) {
         let all = sessions()
         let q = query.trimmingCharacters(in: .whitespaces)
-        if ["latest", "last", "última", "ultima", ""].contains(q.lowercased()), let first = all.first { return first.folder.root }
+        func named(_ s: (folder: SessionFolder, manifest: SessionManifest)) -> String { "«\(s.manifest.name)» (\(s.folder.root.lastPathComponent))" }
+        if ["latest", "last", "última", "ultima", "último", "ultimo", ""].contains(q.lowercased()), let newest = all.first {
+            guard let pinned, let current = all.first(where: { $0.folder.root.lastPathComponent == pinned.lastPathComponent }) else {
+                if ReconOutputs.objURL(for: newest.folder) == nil, let ready = all.first(where: { ReconOutputs.objURL(for: $0.folder) != nil }) {
+                    throw ShapeError("el último escaneo es \(named(newest)) y aún no está reconstruido. El último reconstruido es \(named(ready)): si es ese, pasa su id en session")
+                }
+                return (newest.folder.root, nil)
+            }
+            guard newest.folder.root.lastPathComponent != current.folder.root.lastPathComponent else { return (current.folder.root, nil) }
+            if editing {
+                throw ShapeError("«latest» no está claro: estabas con \(named(current)) y el último es \(named(newest)). Repite con el id del que quieres cambiar en session")
+            }
+            return (current.folder.root, "Sigo con \(named(current)), el escaneo con el que estabas. Hay uno más nuevo, \(named(newest)): si el usuario habla de ese, pasa su id en session.")
+        }
         if let hit = all.first(where: { $0.folder.root.lastPathComponent.lowercased() == q.lowercased() })
             ?? all.first(where: { q.count >= 6 && $0.folder.root.lastPathComponent.lowercased().hasPrefix(q.lowercased()) })
-            ?? all.first(where: { $0.manifest.name == q })
-            ?? all.first(where: { $0.manifest.name.localizedCaseInsensitiveContains(q) }) {
-            return hit.folder.root
-        }
-        throw ShapeError("no encuentro el escaneo «\(query)» (usa list_sessions)")
+            ?? all.first(where: { $0.manifest.name == q }) { return (hit.folder.root, nil) }
+        let similar = all.filter { $0.manifest.name.localizedCaseInsensitiveContains(q) }
+        if similar.count > 1 { throw ShapeError("«\(query)» vale para varios: \(similar.prefix(6).map(named).joined(separator: ", ")). Pasa el id") }
+        guard let hit = similar.first else { throw ShapeError("no encuentro el escaneo «\(query)» (usa list_sessions)") }
+        return (hit.folder.root, nil)
     }
 
-    func toolbox(for root: URL) throws -> AssistantToolbox {
+    func toolbox(for root: URL) async throws -> AssistantToolbox {
         let folder = SessionFolder(root: root)
         // Si se volvió a procesar en ReconStudio (otra malla), el diagnóstico guardado ya no vale: se rehace.
         let stamp = AssistantEditLog.reconstructionStamp(folder)
@@ -247,7 +456,8 @@ public actor MCPServer {
         guard ReconOutputs.objURL(for: folder) != nil else {
             throw ShapeError("ese escaneo no está reconstruido: procésalo en ReconStudio primero")
         }
-        let context = try Diagnostics.run(folder: folder, renderImages: false)
+        // Un segundo o más: fuera del actor, para seguir atendiendo lo demás.
+        let context = try await Task.detached { try Diagnostics.run(folder: folder, renderImages: false) }.value
         let t = AssistantToolbox(context: context, photosAllowed: true, editsAllowed: true)
         // Cada escaneo abierto son su malla y su diagnóstico: solo los dos últimos.
         opened.removeAll { $0 == root }
@@ -259,65 +469,6 @@ public actor MCPServer {
     }
     var openStamps: [URL: String?] = [:]
     private var opened: [URL] = []
-
-    // MARK: - Volver a procesar (lo hace ReconStudio)
-
-    func requestProcessing(_ args: JSONValue) throws -> String {
-        let root = try resolve(args["session"]?.string ?? "latest")
-        let folder = SessionFolder(root: root)
-        let detail = args["detail"]?.string.flatMap { $0 == "keep" ? nil : $0 }
-        if let detail, ReconSettings.Detail(rawValue: detail) == nil { throw ShapeError("detail: keep | reduced | medium | full | raw") }
-        let manifest = try folder.readManifest()
-        let wanted = (args["exclude_photos"]?.array ?? []).compactMap(\.int)
-        let unknown = wanted.filter { manifest.shot(index: $0) == nil }
-        guard unknown.isEmpty else { throw ShapeError("no existen las fotos \(unknown)") }
-        guard manifest.activeShots.count - wanted.count >= 20 else {
-            throw ShapeError("quedarían menos de 20 fotos: no se puede reconstruir así")
-        }
-        let request = ProcessingRequest(detail: detail, excludePhotos: wanted, reason: args["reason"]?.string ?? "",
-                                        reconstructionBefore: AssistantEditLog.reconstructionStamp(folder))
-        try request.save(folder)
-        return "Pedido a ReconStudio: volver a procesar «\(manifest.name)»" + (detail.map { " con detalle \($0)" } ?? "")
-            + (wanted.isEmpty ? "" : " sin las fotos \(wanted.map(String.init).joined(separator: ", "))") + ". "
-            + (Self.reconStudioRunning ? "ReconStudio está abierto: lo verá en unos segundos. Mira processing_status en unos minutos."
-                : "ReconStudio NO está abierto: pídele al usuario que lo abra (la petición queda guardada y la atenderá al abrirse).")
-    }
-
-    func processingStatus(_ args: JSONValue) throws -> String {
-        let root = try resolve(args["session"]?.string ?? "latest")
-        let folder = SessionFolder(root: root)
-        var lines: [String] = []
-        let report = AutoPipeline.loadReport(folder)
-        if let request = ProcessingRequest.load(folder) {
-            let date = Self.time.string(from: request.date)
-            let newer = AssistantEditLog.reconstructionStamp(folder) != request.reconstructionBefore
-            switch request.status {
-            case .pending:
-                lines.append("Petición de \(date) sin atender: " + (Self.reconStudioRunning ? "ReconStudio la verá en unos segundos." : "ReconStudio no está abierto."))
-            case .rejected:
-                lines.append("ReconStudio rechazó la petición de \(date): \(request.message ?? "")")
-            case .accepted:
-                if let finished = report?.finishedAt, finished > request.date {
-                    lines.append(report?.succeeded == true
-                        ? "Terminado: la petición de \(date) se procesó" + (newer ? " y hay una reconstrucción NUEVA: vuelve a diagnosticar (get_diagnostics, find_defects, compare_with_photos)." : ".")
-                        : "La petición de \(date) se procesó pero falló: \(report?.error ?? "mira ReconStudio").")
-                } else {
-                    lines.append("En cola o procesando la petición de \(date) (\(request.message ?? "")). Vuelve a mirar en unos minutos.")
-                }
-            }
-        } else {
-            lines.append("No hay peticiones de volver a procesar.")
-        }
-        if AssistantEditLog.newerScan(AssistantEditLog.load(folder)) {
-            lines.append("OJO: se conservó la pieza que ya estaba hecha (nada de lo tuyo se ha perdido) y es la que se imprime. Para trabajar sobre la reconstrucción nueva: use_model version=scan (se deshace con undo_edit).")
-        }
-        if let report {
-            lines.append("Último proceso: " + (report.finishedAt.map { Self.dayTime.string(from: $0) } ?? "sin terminar")
-                         + (report.succeeded ? ", correcto" : ", con error")
-                         + (report.stl.map { String(format: ", STL %.1f × %.1f × %.1f mm", $0.sizeMillimeters[0], $0.sizeMillimeters[1], $0.sizeMillimeters[2]) } ?? ""))
-        }
-        return lines.joined(separator: "\n")
-    }
 
     static let time: DateFormatter = {
         let f = DateFormatter()
@@ -331,19 +482,25 @@ public actor MCPServer {
         return f
     }()
 
+    /// La app está abierta. Este mismo servidor es el mismo programa arrancado con `mcp`: ese no cuenta.
     static var reconStudioRunning: Bool {
         let out = Pipe(), task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
-        task.arguments = ["-f", "ReconStudio.*\\.app/Contents/MacOS/"]
+        task.arguments = ["-fl", "ReconStudio.*\\.app/Contents/MacOS/"]
         task.standardOutput = out
         task.standardError = FileHandle.nullDevice
         guard (try? task.run()) != nil else { return false }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
         task.waitUntilExit()
-        return task.terminationStatus == 0
+        return isAppListed(String(decoding: data, as: UTF8.self))
+    }
+
+    static func isAppListed(_ processes: String) -> Bool {
+        processes.split(separator: "\n").contains { $0.contains("/Contents/MacOS/") && !$0.contains(" mcp") }
     }
 
     /// El STL al día con el cambio, y la comprobación para imprimir (como al final del proceso automático).
-    func exportSTL(_ root: URL) -> String {
+    static func exportSTL(_ root: URL) -> String {
         let folder = SessionFolder(root: root)
         do {
             // Como al final del proceso automático (también deja al día el informe que lee ReconStudio).

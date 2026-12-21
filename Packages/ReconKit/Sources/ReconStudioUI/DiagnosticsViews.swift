@@ -63,6 +63,17 @@ struct DiagnosticsTab: View {
                         ForEach(cov.regions, id: \.id) { z in
                             Text(String(format: "%@ %@: %.1f cm², máx %d vistas", z.id, z.direction, z.areaSquareCentimeters, z.maxViews))
                         }
+                        let missing = PhotoRequests.spots(r)
+                        if !missing.isEmpty {
+                            let waiting = model.photoRequests[item.id]?.status == .waiting
+                            Button { model.requestPhotos(item, zones: missing) } label: {
+                                Label(waiting ? "Pedidas al iPhone" : "Pedir al iPhone las fotos que faltan", systemImage: "iphone.gen3")
+                            }
+                            .controlSize(.small)
+                            .disabled(waiting || model.preparingPhotoRequest || model.isQueuedOrProcessing(item.id))
+                            .help("Al iPhone le llega una imagen de cada sitio (\(missing.map(\.title).joined(separator: ", "))); al hacer las fotos se suman a este escaneo y se vuelve a procesar")
+                            .padding(.top, 4)
+                        }
                     }
                     .font(.caption)
                     .frame(maxWidth: .infinity, alignment: .leading)

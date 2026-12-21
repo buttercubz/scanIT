@@ -252,6 +252,8 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
     public var exclusionReason: String?
     /// Escaneo del que se trajo esta foto al combinar dos (`SessionMerge`).
     public var mergedFrom: UUID?
+    /// Es una de las fotos que faltaban (`PhotoRequest`): se hizo otro día, con la pieza en otro sitio y quizá tumbada.
+    public var requested: Bool?
 
     public var id: Int { index }
 
@@ -315,7 +317,7 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case index, frameFile, sha256, byteCount, maskFile, maskSHA256, depthFile, depthSHA256, depthAccuracy, depthSource, intrinsics, imageSize, metaFile
-        case gravity, ring, yawDegrees, pitchDegrees, capturedAt, arkit, domeTarget, excluded, exclusionReason
+        case gravity, ring, yawDegrees, pitchDegrees, capturedAt, arkit, domeTarget, excluded, exclusionReason, mergedFrom, requested
     }
 
     public init(from decoder: any Decoder) throws {
@@ -342,6 +344,8 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
         domeTarget = try c.decodeIfPresent(Int.self, forKey: .domeTarget)
         excluded = try c.decodeIfPresent(Bool.self, forKey: .excluded) ?? false
         exclusionReason = try c.decodeIfPresent(String.self, forKey: .exclusionReason)
+        mergedFrom = (try? c.decodeIfPresent(UUID.self, forKey: .mergedFrom)) ?? nil
+        requested = (try? c.decodeIfPresent(Bool.self, forKey: .requested)) ?? nil
     }
 }
 
@@ -444,6 +448,9 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     public var source: String?
     /// Preparación para imprimir (reparar, compensar, ajustar a cotas…); `nil` = la de por defecto.
     public var printPrep: PrintPrep?
+    /// Son las fotos que faltaban de otro escaneo (`PhotoRequest`): al llegar, el Mac las suma a ese y no las procesa aparte.
+    public var complements: UUID?
+    public var photoRequest: UUID?
 
     public init(
         sessionID: UUID = UUID(),
@@ -476,7 +483,7 @@ public struct SessionManifest: Codable, Sendable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, sessionID, name, createdAt, captureMode, depthSource, depthStrategy, camera, shots, calibration, depthScale, markerScale, calibrationSheet, knownDimensions, preferredScaleSource, alignToSheet, notes, source
-        case guided, captureFinishedAt, arkitScale, printPrep, stereoScale, usage
+        case guided, captureFinishedAt, arkitScale, printPrep, stereoScale, usage, complements, photoRequest
     }
 
     public init(from decoder: any Decoder) throws {
@@ -510,6 +517,8 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         printPrep = (try? c.decodeIfPresent(PrintPrep.self, forKey: .printPrep)) ?? nil
         stereoScale = (try? c.decodeIfPresent(DepthScaleEstimate.self, forKey: .stereoScale)) ?? nil
         usage = (try? c.decodeIfPresent(CaptureUsage.self, forKey: .usage)) ?? nil
+        complements = (try? c.decodeIfPresent(UUID.self, forKey: .complements)) ?? nil
+        photoRequest = (try? c.decodeIfPresent(UUID.self, forKey: .photoRequest)) ?? nil
     }
 
     public var activeShots: [ShotRecord] { shots.filter { !$0.excluded } }

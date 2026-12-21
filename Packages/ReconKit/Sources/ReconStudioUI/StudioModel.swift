@@ -173,7 +173,7 @@ public final class StudioModel {
     public var serverStatus = "Detenido"
     public var transferLog: [TransferLine] = []
     public var receivedBytes: Int64 = 0
-    private var server: TransferServer?
+    var server: TransferServer?
     /// Conexiones de archivos abiertas por sesión (un envío usa varias; se registra una sola línea).
     private var fileLanes: [UUID: Int] = [:]
     private var didAutostart = false
@@ -397,6 +397,16 @@ public final class StudioModel {
     @ObservationIgnored private var externalWatch: Task<Void, Never>?
     @ObservationIgnored private var externalTick = 0
 
+    // MARK: Fotos que faltan (ver PhotoRequestViews)
+
+    /// La petición de cada escaneo que la tiene.
+    var photoRequests: [URL: PhotoRequest] = [:]
+    var preparingPhotoRequest = false
+    /// Ya mandadas al iPhone que está conectado.
+    @ObservationIgnored var deliveredPhotoRequests: Set<UUID> = []
+    /// Fotos pedidas que han llegado y esperan a sumarse a su escaneo.
+    @ObservationIgnored var arrivedPhotos: Set<SessionFolder> = []
+
     nonisolated private static func externalStamps(_ folder: SessionFolder) -> [Date?] {
         [folder.manifestURL, AssistantEditLog.url(folder), folder.scaledSTLURL].map {
             try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
@@ -420,9 +430,11 @@ public final class StudioModel {
 
     func checkExternalChanges() {
         externalTick += 1
+        if !arrivedPhotos.isEmpty { mergeRequestedPhotos() }
         let all = externalTick % (NSApp?.isActive == true ? 12 : 3) == 0
         for item in sessions where all || item.id == selectedID {
             if let request = ProcessingRequest.load(item.folder), request.status == .pending { handle(request, for: item) }
+            if let request = PhotoRequest.load(item.folder), request != photoRequests[item.id] { photoRequestChanged(request, for: item) }
             let now = Self.externalStamps(item.folder)
             let before = externalStamps[item.id]
             externalStamps[item.id] = now
@@ -536,7 +548,14 @@ public final class StudioModel {
     public func reload() {
         let dirs = (try? FileManager.default.contentsOfDirectory(at: sessionsRoot, includingPropertiesForKeys: [.isDirectoryKey],
                                                                  options: [.skipsHiddenFiles])) ?? []
-        sessions = dirs.compactMap(Self.makeItem).sorted { $0.manifest.createdAt > $1.manifest.createdAt }
+        let all = dirs.compactMap(Self.makeItem).sorted { $0.manifest.createdAt > $1.manifest.createdAt }
+        // Las fotos que faltaban de otro escaneo no son un escaneo: se suman a él (salvo que ya no esté).
+        let known = Set(all.map(\.manifest.sessionID))
+        sessions = all.filter { $0.manifest.complements.map { !known.contains($0) } ?? true }
+        arrivedPhotos = Set(all.filter { i in
+            i.manifest.complements != nil && i.manifest.captureFinishedAt != nil && !sessions.contains(i) && !PhotoRequests.isAbsorbed(i.manifest, among: all.map(\.manifest))
+        }.map(\.folder))
+        for item in sessions { photoRequests[item.id] = PhotoRequest.load(item.folder) }
         scanIncompleteTransfers(dirs)
         if selected == nil {
             selectedID = nil
@@ -549,7 +568,7 @@ public final class StudioModel {
     /// Relee una sola sesión del disco (la añade si es nueva, la quita si ya no existe).
     public func refresh(_ id: URL) {
         let index = sessions.firstIndex { $0.id == id }
-        guard let item = Self.makeItem(id) else {
+        guard let item = Self.makeItem(id), !(item.manifest.complements.map { target in sessions.contains { $0.manifest.sessionID == target } } ?? false) else {
             if let index {
                 sessions.remove(at: index)
                 if selectedID == id {
@@ -800,7 +819,7 @@ public final class StudioModel {
 
     public func startServer() {
         guard server == nil else { return }
-        let server = TransferServer(sessionsRoot: sessionsRoot, serviceName: serviceName, pairingCode: pairingCode)
+        let server = TransferServer(sessionsRoot: sessionsRoot, serviceName: serviceName, pairingCode: pairingCode, keyring: keyring)
         let slot = previewSlot
         // Para pruebas: `-advertiseReceiver NO` no anuncia por Bonjour y `-receiverPort N` fija el puerto.
         let defaults = UserDefaults.standard
@@ -836,9 +855,20 @@ public final class StudioModel {
         endLive()
     }
 
+    /// Claves propias de los iPhones emparejados, en el Llavero.
+    ///
+    /// Solo con la app firmada por un equipo: con la firma suelta de una compilación de desarrollo, que cambia cada vez, macOS pide
+    /// permiso al usuario para leer su propia clave y la app se queda parada hasta que conteste. Esas usan el código y ya está.
+    @ObservationIgnored private lazy var keyring: LinkKeyring = {
+        guard let id = Bundle.main.bundleIdentifier, LinkKeychain.isTeamSigned else { return LinkKeyring(saved: nil) { _ in } }
+        let service = "\(id).enlace", account = "iphones"
+        return LinkKeyring(saved: LinkKeychain.load(service: service, account: account)) { LinkKeychain.save($0, service: service, account: account) }
+    }()
+
     public func regeneratePairingCode() {
         pairingCode = TransferServer.makePairingCode()
         UserDefaults.standard.set(pairingCode, forKey: "pairingCode")
+        keyring.revokeAll()
         if isServerRunning { stopServer(); startServer() }
     }
 
@@ -873,6 +903,9 @@ public final class StudioModel {
                     appendTransfer("● En vivo: \(hello.deviceName)")
                     if !showLive { say("\(hello.deviceName) está capturando en vivo", actionTitle: "Ver", action: .showLive) }
                     startCoordinator()
+                    deliveredPhotoRequests = []
+                    // El canal se da de alta justo después de este aviso.
+                    Task { try? await Task.sleep(for: .milliseconds(600)); self.deliverPhotoRequests() }
                 } else {
                     let lanes = fileLanes[hello.sessionID, default: 0]
                     fileLanes[hello.sessionID] = lanes + 1
@@ -897,6 +930,7 @@ public final class StudioModel {
                     discardCancelled(sessionID: id, device: live?.deviceName)
                 } else {
                     live?.state = state
+                    photoRequestProgress(state)
                 }
             case .livePreview:
                 break // se atiende en `consumePreview`
@@ -929,6 +963,13 @@ public final class StudioModel {
 
     /// Una sesión terminó de llegar (envío completo) o de sincronizar una tanda (captura en vivo).
     private func sessionSynced(_ folder: SessionFolder) {
+        // Fotos que se habían pedido: no son un escaneo nuevo, se suman al suyo cuando están todas.
+        if let m = try? folder.readManifest(), let target = m.complements, sessions.contains(where: { $0.manifest.sessionID == target }) {
+            guard m.captureFinishedAt != nil, !PhotoRequests.isAbsorbed(m, among: sessions.map(\.manifest)) else { return }
+            arrivedPhotos.insert(folder)
+            mergeRequestedPhotos()
+            return
+        }
         let isNew = !sessions.contains { $0.id == folder.root }
         refresh(folder.root)
         adoptSheetMeasurements(from: folder)

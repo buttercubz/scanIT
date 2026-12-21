@@ -62,6 +62,7 @@ public struct AIActivity: Codable, Sendable, Equatable {
         case "locate_points": "Midiendo puntos entre fotos"
         case "section_part": "Cortando la pieza para medirla"
         case "render_view", "view_part", "render_region", "inspect_print_mesh": "Mirando la pieza en 3D"
+        case "request_photos": "Pidiendo las fotos que faltan"
         case "find_defects": "Buscando bultos y hoyos"
         case "inspect_topology": "Comprobando si se puede imprimir"
         case "compare_with_photos": "Comparando la pieza con las fotos"

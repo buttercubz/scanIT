@@ -317,7 +317,9 @@ public enum AutoPipeline {
         // así que se desactiva; en el modo manual no hay otra forma de quitar el entorno y se mantiene.
         // Excepción: si la pieza se movió entre pasadas (volteada o girada), el entorno ya no casa con ella y RealityKit
         // necesita aislarla en cada foto para unir las pasadas.
-        s.objectMasking = objectMasking ?? (manifest.guided == nil || manifest.guided?.passes.contains(where: \.movedPart) == true)
+        // Las fotos que faltaban se hicieron con la pieza en otro sitio de la mesa: como si se hubiera movido.
+        s.objectMasking = objectMasking ?? (manifest.guided == nil || manifest.guided?.passes.contains(where: \.movedPart) == true
+            || manifest.activeShots.contains { $0.requested == true })
         s.outputs.obj = true
         s.outputs.poses = true
         // RealityKit calcula entero cada modelo que se le pide: con USDZ y OBJ la malla y las texturas se hacían dos veces

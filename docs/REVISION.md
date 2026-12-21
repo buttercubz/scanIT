@@ -1273,3 +1273,55 @@ velo simulado, 0,98–1,00; pero también salta con una imagen movida o muy dese
 - con la pantalla hacia la pieza lo dice la voz.
 
 **Sin probar**: el aviso con una lente sucia de verdad y su coste en el iPhone (en el simulador, `-simDirtyLens YES`).
+
+## MCP y enlace iPhone–Mac: fallos, protocolo nuevo y fotos que faltan (petición del usuario)
+
+**Medido antes de tocar nada.** Con los dos escaneos reales, las fotos llegan al Mac en 0,6 s (9 MB/s) y 3,1 s (3,5 MB/s, con una de
+125 s); el protocolo da 44 MB/s en local. La velocidad la pone la Wi‑Fi: lo que faltaba era aguantar los cortes y hablar en las dos
+direcciones. El MCP: 41 herramientas (~9.300 tokens), atendidas de una en una.
+
+**Fallos del MCP**
+- **«latest» podía ser otra pieza.** Si llegaba un escaneo del iPhone a mitad del trabajo, «el último» pasaba a ser ese. Ahora se queda en
+  el que se está usando: para mirar sigue y avisa; para cambiar algo, pide el id. Un nombre que vale para varios también lo dice.
+- **No se podía cancelar.** Las líneas se leían de una en una: una señal esperaba a que acabara la herramienta (2,9 s medidos) y
+  `notifications/cancelled` ni se veía. Ahora se reparten al llegar; las herramientas van por turno entre ellas y lo cancelado no se
+  contesta. Un cambio a medias no se corta: el que llega a hacerse queda en la línea de tiempo.
+- **Respuestas vacías.** Pedir mal (`get_part_photos` sin decir cuáles) devolvía nada. Ahora dice qué falta y qué sobra.
+- **Versión antigua tras actualizar.** El servidor mira si su programa cambió en el disco (entero y bien firmado) y, sin nada a medias, se
+  convierte en el nuevo en el mismo proceso (`Relay`, `execv`), guardando con quién hablaba y en qué pieza. Probado: 7,8 s.
+- `initialize` decía que sí a cualquier versión del protocolo, y el servidor se contaba a sí mismo como «ReconStudio está abierto».
+
+**Protocolo 2026-07-28** (sigue hablando los anteriores): `server/discover`, versión y capacidades en cada petición, `resultType`,
+`subscriptions/listen`. Y lo que aporta:
+- **Tareas**: `request_processing` y `request_photos` devuelven una; la IA se entera sola al terminar. No se guarda nada: el
+  identificador dice el escaneo y la petición, y el estado se lee del disco. Para programas sin tareas, `processing_status` con
+  `wait_minutes`.
+- **`ask_measurement`**: un cuadro para teclear una medida, si el programa sabe; si no, que la pregunte la IA.
+- Cada herramienta dice si solo mira (`readOnlyHint`).
+
+**Fotos que faltan** (`PhotoRequest`). Las pide la IA (`request_photos`) o el botón de Diagnóstico (zonas poco vistas y huecos grandes). Al
+iPhone le llega cada vista con una imagen de cómo tiene que verse; tres fotos de cada una. Vuelven como un escaneo corto
+(`complements`) que no sale en la lista: se suma al original y se procesa. Como la pieza ya no está donde estaba, esas fotos van con el
+fondo quitado, sin gravedad, y no cuentan para la escala de la hoja. El resultado dice cuántas han encajado.
+
+**Enlace**
+- Señal cada 2 s y aviso del sistema cuando la red deja de servir: el corte se nota en ~8 s (antes ~25) y se vuelve a enlazar a los
+  0,4 s, 0,8 s, 1,6 s…; al volver la app o la red, al momento. Un Mac que deja de oír a un iPhone lo da por ido a los 20 s.
+- Clave propia por iPhone: el código de 6 cifras solo se usa la primera vez (ver README, «Seguridad del enlace»). El Mac tiene siempre
+  claves de reserva ya aceptadas, así que emparejar no reinicia el receptor. Solo con la app firmada por un equipo: con la firma suelta de
+  una compilación de desarrollo, macOS pide permiso para leer el Llavero y la app se queda parada.
+- `features` en el saludo: cada equipo solo usa lo que el otro entiende. No hace falta actualizar las dos apps a la vez.
+
+**Un fallo que ya estaba**: `ShotRecord.mergedFrom` no se escribía en `session.json`. Al combinar dos escaneos y volver a sincronizar el
+iPhone, las fotos añadidas se perdían. Una prueba compara ahora todos los campos con lo que se escribe.
+
+**Probado**: de punta a punta con la app de pruebas del Mac, el simulador y un cliente MCP escrito para esto (petición → iPhone → tres fotos →
+suma → proceso → la tarea termina sola con «0 de 3 colocadas», porque la pieza del simulador es otra). El iPhone vuelve en 1,5 s con el Mac
+reiniciado, otro código y la app recompilada.
+
+Y con fotos reales, si RealityKit encaja las de otro día: 6 fotos a 48 MP del aerosol de las 16:20 sumadas a su escaneo guiado de las
+17:23 (60 fotos a 12 MP, la pieza en otro sitio). Colocadas todas las que se usaron (62 de 62), y el resultado pasa de
+66,1 × 68,1 × 207,9 mm con 28.000 triángulos a 61,2 × 60,9 × 212,0 con 90.000 (el diámetro real ronda los 57). De ahí salió otro
+arreglo: la poda tiraba 2 de las 6 por comparar su nitidez con la de la otra cámara; ahora cada tanda se compara consigo misma.
+
+**Sin probar**: el iPhone real y Claude Code con el protocolo nuevo.
