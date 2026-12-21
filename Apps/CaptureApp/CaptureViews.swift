@@ -217,7 +217,7 @@ struct GuidedScreen: View {
                         DomeOverlay(controller: g).allowsHitTesting(false)
                     }
                     if g.phase == .aiming || g.phase == .scanning {
-                        Reticle(progress: g.overlay.holdProgress, active: g.phase == .scanning)
+                        Reticle(overlay: g.overlay, active: g.phase == .scanning)
                             .position(x: geo.size.width / 2, y: geo.size.height / 2)
                             .allowsHitTesting(false)
                     }
@@ -243,8 +243,7 @@ struct GuidedScreen: View {
             VStack(spacing: 12) {
                 TopBar(sheet: $sheet) { LayersMenu(controller: g) }
                 PhotoRequestPill(sheet: $sheet)
-                HintCapsule(symbol: g.hintSymbol, text: g.hintText, progress: g.overlay.holdProgress,
-                            warning: g.trackingProblem != nil)
+                HintCapsule(symbol: g.hintSymbol, text: g.hintText, warning: g.trackingProblem != nil)
                 if let message = model.message, g.phase == .scanning || g.phase == .aiming || model.messageIsWarning && (g.phase == .turnPhone || g.phase == .front) {
                     Text(message)
                         .font(.footnote)
@@ -658,10 +657,12 @@ struct CameraBackground: View {
 
 /// Central reticle: it fills up while the phone stays still on a point.
 struct Reticle: View {
-    var progress: Double
+    /// It is read here and not in the screen: it changes 30 times per second and redrew everything.
+    var overlay: GuidedOverlay
     var active: Bool
 
     var body: some View {
+        let progress = overlay.holdProgress
         ZStack {
             Circle().stroke(.white.opacity(0.85), lineWidth: 1.5).frame(width: 34, height: 34)
             Circle().fill(.white).frame(width: 4, height: 4)
@@ -680,7 +681,6 @@ struct Reticle: View {
 struct HintCapsule: View {
     var symbol: String
     var text: String
-    var progress: Double
     var warning: Bool
 
     var body: some View {
@@ -896,8 +896,8 @@ struct DomeRadar: View {
             guard let shutter = controller.shutter else { return }
             let c = CGPoint(x: size.width / 2, y: size.height / 2), R = min(size.width, size.height) / 2 - 8
             var camAz = 0.0, camEl = 20.0
-            if let frame = controller.overlay.frame {
-                let v = CaptureDome.direction(camera: frame.position, center: shutter.center)
+            if let position = controller.overlay.mapPosition {
+                let v = CaptureDome.direction(camera: position, center: shutter.center)
                 camAz = v.azimuthDegrees
                 camEl = v.elevationDegrees
             }
@@ -943,12 +943,18 @@ struct ARCameraView: UIViewRepresentable {
     func makeUIView(context: Context) -> ARView {
         let view = ARView(frame: .zero, cameraMode: .ar, automaticallyConfigureSession: false)
         view.session = session
-        view.renderOptions = [.disableMotionBlur, .disableDepthOfField, .disablePersonOcclusion, .disableGroundingShadows]
+        // It only shows the camera: no effect of a 3D scene is needed.
+        view.renderOptions = [.disableMotionBlur, .disableDepthOfField, .disablePersonOcclusion, .disableGroundingShadows, .disableHDR,
+                              .disableCameraGrain, .disableAREnvironmentLighting, .disableFaceMesh]
+        // The video is 1920 pixels tall and the screen of a Plus, 2796: at 3× the GPU painted more than twice the pixels
+        // without adding any detail.
+        view.contentScaleFactor = min(view.contentScaleFactor, 2)
         return view
     }
 
     func updateUIView(_ view: ARView, context: Context) {
         if view.session !== session { view.session = session }
+        if view.contentScaleFactor > 2 { view.contentScaleFactor = 2 }
     }
 }
 #endif

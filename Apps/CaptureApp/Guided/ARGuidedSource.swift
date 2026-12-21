@@ -13,10 +13,14 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
     private let session = ARSession()
     var arSession: ARSession? { session }
     var onPreview: ((CGImage) -> Void)?
+    var previewInterval: Double?
     var onFrame: ((GuidedFrame) -> Void)?
     var onInterruption: (() -> Void)?
     var onFailure: ((String) -> Void)?
     private(set) var photoSize: PixelSize?
+    var video: String? {
+        configuration.map { "\(Int($0.videoFormat.imageResolution.width))×\(Int($0.videoFormat.imageResolution.height)) at \($0.videoFormat.framesPerSecond)" }
+    }
     private var lastIntrinsics: (fx: Double, videoLongSide: Double)?
 
     /// Focal length of the photos in pixels: the video's scaled to the long side of the photo (12 MP if there is none yet).
@@ -55,6 +59,7 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
 
     func resetWorld() {
         guard let configuration else { return }
+        configuration.planeDetection = [.horizontal]
         session.run(configuration, options: [.resetTracking, .removeExistingAnchors])
     }
 
@@ -111,9 +116,9 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         sendPreview(frame)
     }
 
-    /// Small frames for the live link with the Mac (~7 per second, without blocking the interface).
+    /// Small frames for the live link with the Mac (7 per second at most, without blocking the interface).
     private func sendPreview(_ frame: ARFrame) {
-        guard onPreview != nil, !previewBusy, frame.timestamp - lastPreviewTime >= 0.14 else { return }
+        guard let previewInterval, onPreview != nil, !previewBusy, frame.timestamp - lastPreviewTime >= previewInterval else { return }
         lastPreviewTime = frame.timestamp
         previewBusy = true
         let buffer = PixelBufferBox(frame.capturedImage), context = context
@@ -151,7 +156,8 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         if let sheet = lastSheet, frame.timestamp - sheet.time < 1.5 { hint.background = Array(sheet.centers.values) }
         let buffer = PixelBufferBox(frame.capturedImage)
         let mask = try? await PartSegmenter.segment(buffer.buffer, orientation: .right, hint: hint, context: context)?.mask
-        if let mask { appearance = Self.appearance(of: mask, frame: frame, buffer: buffer) }
+        // Only before starting: that is when the advice about the part is given.
+        if let mask, expected == nil { appearance = Self.appearance(of: mask, frame: frame, buffer: buffer) }
         return mask
     }
 
@@ -315,6 +321,9 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
     func lockOptics(meteringAt point: SIMD3<Double>?) async -> LockedCameraParameters? {
         guard let configuration, let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera else { return nil }
         configuration.isAutoFocusEnabled = false
+        // The table has already been found: ARKit keeps the planes it has and stops looking for more, which is work it does
+        // on every frame of the scan. A new world looks for it again.
+        configuration.planeDetection = []
         session.run(configuration)
         // First time: exposure metered on the part (like tapping it in the Camera app) and wait for it to settle.
         if device.exposureMode != .locked, let point, let poi = sensorPoint(point), device.isExposurePointOfInterestSupported,
@@ -366,6 +375,7 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
     func unlockOptics() {
         if let configuration {
             configuration.isAutoFocusEnabled = true
+            configuration.planeDetection = [.horizontal]
             session.run(configuration)
         }
         guard let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera,

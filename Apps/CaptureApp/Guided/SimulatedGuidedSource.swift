@@ -17,6 +17,7 @@ import simd
 final class SimulatedGuidedSource: GuidedSource {
     var arSession: ARSession? { nil }
     var onPreview: ((CGImage) -> Void)?
+    var previewInterval: Double? = 0.12
     var onFrame: ((GuidedFrame) -> Void)?
     var onInterruption: (() -> Void)?
     var onFailure: ((String) -> Void)?

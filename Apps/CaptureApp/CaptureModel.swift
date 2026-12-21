@@ -546,10 +546,12 @@ final class CaptureModel {
         let battery: Double? = level < 0 ? nil : (level * 100).rounded() / 100
         let time = ((now - usageStart) * 10).rounded() / 10
         let cpu = (read.cpu * 100).rounded() / 100
+        usage.video = guidedVideo ?? usage.video
         usage.add(CaptureUsage.Sample(time: time, megabytes: read.megabytes, cpu: cpu, thermal: ProcessInfo.processInfo.thermalState.rawValue,
                                       battery: battery, shots: manifest.shots.count))
     }
     @ObservationIgnored private var usage = CaptureUsage()
+    @ObservationIgnored var guidedVideo: String?
     @ObservationIgnored private var usageMeter = UsageMeter()
     @ObservationIgnored private var usageSession: UUID?
     @ObservationIgnored private var usageStart = 0.0
@@ -1083,6 +1085,9 @@ final class CaptureModel {
     }
 
     /// Guided capture frames to the Mac (JPEG encoding happens off the main thread).
+    /// A Mac is connected to see the live view.
+    var wantsPreview: Bool { link != nil }
+
     func relayPreview(_ image: CGImage) {
         guard link != nil else { return }
         let relay = previewRelay

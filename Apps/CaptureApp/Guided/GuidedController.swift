@@ -11,6 +11,8 @@ import simd
 @Observable
 final class GuidedOverlay {
     var frame: GuidedFrame?
+    /// Where the camera is, for the small map: it needs far fewer drawings than the dome.
+    var mapPosition: SIMD3<Double>?
     var holdProgress = 0.0
 }
 
@@ -309,6 +311,7 @@ final class GuidedController {
         do {
             try source.start()
             errorText = nil
+            model?.guidedVideo = source.video
         } catch {
             errorText = error.localizedDescription
         }
@@ -335,11 +338,12 @@ final class GuidedController {
             while !Task.isCancelled {
                 guard let self, let source = self.source else { return }
                 // With a hot iPhone, the outline is refreshed less often (Vision competes with ARKit and the photo).
-                let hot = ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
-                let interval = (self.phase == .scanning ? 500 : 300) * (hot ? 3 : 1)
+                self.updatePace()
+                let interval = self.pace.outline
                 // Only when it is visible: with the scan finished it kept looking for the part three times per second.
                 let looking = self.phase == .aiming || self.phase == .scanning || self.phase == .paused || self.phase == .locating
-                if looking, self.layers.outline || self.phase == .aiming {
+                if interval == nil, self.maskImage != nil { self.maskImage = nil }
+                if looking, interval != nil, self.layers.outline || self.phase == .aiming {
                     // With the part fixed, look around its cylinder; while aiming, around the last silhouette if it is
                     // still under the focus point (if not, search the whole image again).
                     let expected = self.shutter.map {
@@ -359,10 +363,28 @@ final class GuidedController {
                     }
                     self.maskImage = mask?.overlayImage(red: 0.25, green: 0.7, blue: 1)
                 }
-                try? await Task.sleep(for: .milliseconds(interval))
+                try? await Task.sleep(for: .seconds(interval ?? 1))
             }
         }
     }
+
+    /// What is only for looking at goes at the pace the temperature allows, and the live view only if a Mac is listening.
+    private func updatePace() {
+        let thermal = ProcessInfo.processInfo.thermalState
+        let next = CapturePace(thermal: thermal, aiming: phase != .scanning)
+        if next != pace { pace = next }
+        source?.previewInterval = isSimulated ? 0.12 : model?.wantsPreview == true ? pace.preview : nil
+        if thermal == .critical, phase == .scanning, !warnedHot {
+            warnedHot = true
+            model?.say("The iPhone is very hot: tap pause and let it cool down for a minute, away from the sun", warning: true)
+        } else if thermal.rawValue <= ProcessInfo.ThermalState.fair.rawValue {
+            warnedHot = false
+        }
+    }
+    @ObservationIgnored private var pace = CapturePace(thermal: .nominal, aiming: true)
+    @ObservationIgnored private var warnedHot = false
+    @ObservationIgnored private var lastDomeTime = 0.0
+    @ObservationIgnored private var lastMapTime = 0.0
 
     /// Looks for the calibration sheet once per second while aiming (before starting or continuing).
     private func startSheetLoop() {
@@ -827,7 +849,14 @@ final class GuidedController {
     // MARK: Frames and shutter
 
     private func handle(_ frame: GuidedFrame) {
-        overlay.frame = frame
+        if frame.time - lastDomeTime >= pace.dome * 0.9 || frame.time < lastDomeTime {
+            lastDomeTime = frame.time
+            overlay.frame = frame
+        }
+        if frame.time - lastMapTime >= pace.map || frame.time < lastMapTime {
+            lastMapTime = frame.time
+            overlay.mapPosition = frame.position
+        }
         // Only if it changes: every assignment (even of the same value) redraws whatever reads it.
         if frame.trackingProblem != trackingProblem { trackingProblem = frame.trackingProblem }
         if frame.lowLight != lowLight { lowLight = frame.lowLight }

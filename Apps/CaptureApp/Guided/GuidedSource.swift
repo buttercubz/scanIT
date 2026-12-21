@@ -40,11 +40,15 @@ protocol GuidedSource: AnyObject {
     var arSession: ARSession? { get }
     /// Last small frame (simulator: it is the preview; iPhone: it goes to the live link with the Mac).
     var onPreview: ((CGImage) -> Void)? { get set }
+    /// Seconds between two of those frames; `nil`, none (nobody is watching: rendering them only heats the iPhone).
+    var previewInterval: Double? { get set }
     var onFrame: ((GuidedFrame) -> Void)? { get set }
     /// The camera was interrupted (a call, another app): on return, ARKit may start a new world.
     var onInterruption: (() -> Void)? { get set }
     /// The camera stopped with an error and does not come back on its own.
     var onFailure: ((String) -> Void)? { get set }
+    /// Size and rate of the video it works with, for the record of what the scan used.
+    var video: String? { get }
     /// Photo resolution (portrait), known after the first one.
     var photoSize: PixelSize? { get }
     /// Focal length of the photos in pixels (approx. before the first one), to compute how much they can move.
@@ -84,6 +88,7 @@ protocol GuidedSource: AnyObject {
 }
 
 extension GuidedSource {
+    var video: String? { nil }
     var minimumFocusDistance: Double? { nil }
     var appearance: PartAppearance? { nil }
     func lensSmudge() async -> Float? { nil }

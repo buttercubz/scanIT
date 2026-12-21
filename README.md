@@ -589,7 +589,8 @@ Averaged over a whole scan, TrueDepth itself is off by 0.5–0.7 mm, which is wh
 - **The base** is only seen if you flip the part, and on smooth or dark parts those photos rarely fit with the rest: then it is assumed flat and
   the AI looks at them. Paper tends to stick to it in the model: lifting the part on three risers (`scanit risers`, or *File › Save risers to
   print…*) avoids it. So far this has only been tried on synthetic scenes.
-- **The iPhone gets hot** in long scans.
+- **The iPhone gets hot** in long guided scans. The app now does less for show, and even less once hot, but how much that helps has not been measured
+  on a real phone yet.
 - **Exact models** have curved outlines, but not surfaces curved in every direction: those are better imported or touched up.
 - The interface of the two apps has few automatic tests; it is checked by hand and in the simulator.
 - Connecting an AI has been tried with Claude Code. Codex and Gemini should work the same way, but have not been tried on real parts.

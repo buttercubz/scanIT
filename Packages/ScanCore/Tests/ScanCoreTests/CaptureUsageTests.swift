@@ -16,10 +16,23 @@ struct CaptureUsageTests {
         #expect(usage.samples.count <= CaptureUsage.limit && usage.samples.first?.time == 0 && usage.samples.last!.time > 9000)
         #expect(usage.peakMegabytes > 1250)
         var m = SessionManifest(name: "P", captureMode: .heif48)
+        usage.video = "1920×1440 at 60"
         m.usage = usage
         let back = try ScanJSON.decoder().decode(SessionManifest.self, from: ScanJSON.encoder().encode(m))
         #expect(back.usage == usage)
         // What the Mac already had does not cover it: the iPhone sends it.
         #expect(SessionManifest(sessionID: m.sessionID, name: "P", captureMode: .heif48).mergingCapture(from: m).usage == usage)
+    }
+
+    @Test("The hotter the iPhone, the less it does just for show; while aiming, the outline stays") func pace() {
+        let states: [ProcessInfo.ThermalState] = [.nominal, .fair, .serious, .critical]
+        for aiming in [true, false] {
+            let paces = states.map { CapturePace(thermal: $0, aiming: aiming) }
+            #expect(paces[0] == paces[1], "warm is normal while scanning: nothing gets worse yet")
+            for (a, b) in zip(paces.dropFirst(), paces.dropFirst(2)) {
+                #expect(b.dome > a.dome && b.map > a.map && b.preview > a.preview && (b.outline ?? .infinity) > a.outline!)
+            }
+        }
+        #expect(CapturePace(thermal: .critical, aiming: true).outline != nil && CapturePace(thermal: .critical, aiming: false).outline == nil)
     }
 }

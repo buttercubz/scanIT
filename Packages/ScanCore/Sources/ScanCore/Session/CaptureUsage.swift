@@ -22,6 +22,8 @@ public struct CaptureUsage: Codable, Sendable, Equatable {
     }
 
     public var samples: [Sample] = []
+    /// Video ARKit works with ("1920×1440 at 60"): tracking and drawing run once per frame.
+    public var video: String?
     public init() {}
 
     static let limit = 240

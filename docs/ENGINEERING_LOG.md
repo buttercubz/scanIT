@@ -1404,3 +1404,20 @@ Two tests failed about once in fifteen runs because their noise was different ev
   what is set in Export stands, and sending the scan again from the iPhone does not change it.
 
 Not tried yet with a real part on risers.
+
+## A cooler iPhone in the guided scan
+
+The only real scan with measurements (iPhone 15 Plus, 9 minutes): the guided part took 0.75–1.2 cores and the phone was hot ("serious") after
+40 s; the front camera pass that followed, 0.15. So it is the guided part that has to do less:
+
+- **ARKit stops looking for tables** once the part is fixed; a new world (flipped part) looks again.
+- **The camera view is drawn at 2×**, not 3×, and without the effects of a 3D scene: the video is 1920 pixels tall and the screen 2796.
+- **The live view for the Mac** is only rendered if a Mac is connected; before, always, 7 times per second.
+- The small map is drawn 8 times per second instead of 30, holding still no longer redraws the whole screen, and the texture and brightness of
+  the part are only worked out while aiming, when the advice is given.
+- `CapturePace`: when hot, the dome, the map, the outline and the live view slow down further; when very hot, the outline goes away and the
+  app asks for a pause. The photos, the pose and the decision to shoot are never touched.
+
+**Not measured on an iPhone yet.** In the simulator it makes no difference (0.26 → 0.27 cores), because there is no ARKit there and what costs is
+drawing the synthetic scene. The next real scan will tell, by comparing `usage` in its `session.json` with the figures above. It now also says at what rate
+ARKit's video runs: if it is 60, moving to 30 is the next thing to try, minding that in low light the exposure could get longer.
