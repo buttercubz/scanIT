@@ -532,6 +532,7 @@ public enum AutoPipeline {
 
                 try await step(.scale) {
                     var done: [String] = []
+                    var sheetExplained = false
                     let current = try folder.readManifest()
                     if current.hasDepth {
                         let metric = current.depthSourcesUsed.filter(\.isMetric)
@@ -559,7 +560,9 @@ public enum AutoPipeline {
                     try checkCancelled()
                     if await MarkerFusion.sessionHasSheet(folder: folder, manifest: current) {
                         do {
-                            let r = try await MarkerFusion.estimateAndStore(folder: folder, sheet: options.sheet)
+                            let (r, warning) = try await MarkerFusion.estimateCheckingSize(folder: folder, sheet: options.sheet)
+                            if let warning { report.warnings.append(warning) }
+                            sheetExplained = warning != nil
                             done.append("sheet" + (r.result.estimate.checks.map { String(format: " (checked ±%.2f%%)", $0.scaleRMS * 100) } ?? ""))
                         }
                         catch { report.warnings.append("Calibration sheet: \(error.localizedDescription)") }
@@ -572,7 +575,7 @@ public enum AutoPipeline {
                     }
                     // Same criterion as the inspector: only if they differ by more than the two sources can explain (ARKit
                     // 2.5% off the sheet is normal; LiDAR 1.5% off is not).
-                    if let precision = ScalePrecision.estimate(m), precision.sourcesDisagree {
+                    if !sheetExplained, let precision = ScalePrecision.estimate(m), precision.sourcesDisagree {
                         report.warnings.append("The scale sources differ by \(ScalePrecision.percent(precision.disagreement ?? 0)), more than expected: check the sheet or measure with calipers")
                     }
                     return done.joined(separator: " · ")

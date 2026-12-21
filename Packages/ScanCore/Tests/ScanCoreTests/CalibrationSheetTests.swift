@@ -151,7 +151,7 @@ struct CalibrationSheetTests {
 
     /// Check points: the scale computed without two opposite markers and measured with them.
     @Test func checkPointsMeasureTheRealScaleError() throws {
-        let sheet = CalibrationSheetInfo(measuredHorizontalMillimeters: 140, measuredVerticalMillimeters: 140)
+        let sheet = CalibrationSheetInfo(measuredHorizontalMillimeters: 140, measuredVerticalMillimeters: 140, method: .calipers)
         let good = try MarkerScaleEstimator.estimate(observations: Self.scene(trueFactor: 0.2063), sheet: sheet).estimate
         let checks = try #require(good.checks)
         #expect(checks.pairs == 4)

@@ -521,12 +521,13 @@ struct SheetStatusChip: View {
                 chip("Remove the sheet: with the part flipped it's no longer useful", symbol: "exclamationmark.triangle", tint: .orange)
             } else if let size = controller.sheetSize {
                 Button(action: openWizard) {
-                    chip(String(format: "The sheet seems to be printed at %.0f%%: measure it with a ruler", size * 100), symbol: "ruler", tint: .orange)
+                    chip(model.calculatedSheet.map { "A–B on the sheet measures about \(SheetSizeEvidence.describe($0)), not \(SheetSizeEvidence.describe(model.sheetProfile ?? CalibrationSheetInfo())): measure it" }
+                         ?? String(format: "The sheet seems to be printed at %.0f%%: measure it with a ruler", size * 100), symbol: "ruler", tint: .orange)
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Open the assistant to measure the sheet; without this the whole scan comes out at a different size")
             } else if model.sheetReady {
-                chip("Calibration sheet detected · scale ±0.2%", symbol: "checkmark.seal.fill", tint: .green)
+                chip("Calibration sheet detected · scale ±\(ScalePrecision.percent(model.sheetProfile?.relativeUncertainty ?? 0.012))", symbol: "checkmark.seal.fill", tint: .green)
             } else {
                 Button(action: openWizard) {
                     chip("Unmeasured sheet detected · Measure now", symbol: "ruler", tint: .orange)
@@ -1368,7 +1369,7 @@ struct SettingsView: View {
     private var sheetStatus: String {
         guard let p = model.sheetProfile, model.sheetReady else { return "Not measured" }
         let d = (p.maxDeviation ?? 0) * 100
-        return String(format: "%@ · %.1f%%", model.sheetPaper.displayName, d)
+        return String(format: "%@ · %.1f%%", model.sheetPaper.displayName, d) + (p.isMeasuredByHand ? "" : " · calculated")
     }
 
     private var macStatus: String {

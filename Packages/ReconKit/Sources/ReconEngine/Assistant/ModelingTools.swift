@@ -82,9 +82,10 @@ extension AssistantToolbox {
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["path", "title", "reason"],
                                    "properties": ["path": ["type": "string"], "title": ["type": "string"], "reason": ["type": "string"]]]),
             ToolSpec(name: "set_scale",
-                     description: "APPLIES the scale (the real size of the whole part). mode sheet: with what A–B and C–D on the printed sheet really measure with a ruler (nominal 140 mm; if it was printed reduced, everything comes out large). mode reference: with a real measurement of the part (real_mm) and what it measures now (measured_mm). mode source: use another source that is already computed (markers, lidar, arkit, caliper). Only with measurements the user gives you: do not make them up. The exact model is rescaled with everything. Undone with undo_edit.",
+                     description: "APPLIES the scale (the real size of the whole part). mode sheet: with what A–B and C–D on the printed sheet really measure with a ruler (nominal 140 mm; if it was printed reduced, everything comes out large); how: what they were measured with. mode reference: with a real measurement of the part (real_mm) and what it measures now (measured_mm). mode source: use another source that is already computed (markers, lidar, arkit, caliper). Only with measurements the user gives you: do not make them up. The exact model is rescaled with everything. Undone with undo_edit.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["mode", "reason"],
                                    "properties": ["mode": ["type": "string", "enum": ["sheet", "reference", "source"]], "ab_mm": ["type": "number"], "cd_mm": ["type": "number"],
+                                                  "how": ["type": "string", "enum": ["ruler", "calipers"]],
                                                   "real_mm": ["type": "number"], "measured_mm": ["type": "number"],
                                                   "source": ["type": "string", "enum": ["markers", "lidar", "arkit", "caliper"]], "reason": ["type": "string"]]]),
             ToolSpec(name: "export_part",
@@ -481,7 +482,8 @@ extension AssistantToolbox {
         switch args["mode"]?.string {
         case "sheet":
             guard let ab = args["ab_mm"]?.double, let cd = args["cd_mm"]?.double else { throw ToolError.badArguments("ab_mm and cd_mm: what A–B and C–D on the sheet measure, with a ruler") }
-            let sheet = CalibrationSheetInfo(measuredHorizontalMillimeters: ab, measuredVerticalMillimeters: cd)
+            let sheet = CalibrationSheetInfo(measuredHorizontalMillimeters: ab, measuredVerticalMillimeters: cd,
+                                             method: args["how"]?.string == "calipers" ? .calipers : .ruler)
             try sheet.validate()
             try await MarkerFusion.estimateAndStore(folder: folder, sheet: sheet)
             try folder.updateManifest { $0.preferredScaleSource = .markers }

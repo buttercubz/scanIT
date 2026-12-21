@@ -190,17 +190,20 @@ public enum CalibrationSheet {
     }
 }
 
-/// Measurements of the printed sheet taken with calipers.
+/// Measurements of the printed sheet, and what they were taken with.
 public struct CalibrationSheetInfo: Codable, Sendable, Equatable {
     public var layoutVersion: Int
     public var measuredHorizontalMillimeters: Double?
     public var measuredVerticalMillimeters: Double?
+    /// `nil` in measurements from before it was asked.
+    public var method: SheetMeasureMethod?
 
     public init(layoutVersion: Int = CalibrationSheet.layoutVersion, measuredHorizontalMillimeters: Double? = nil,
-                measuredVerticalMillimeters: Double? = nil) {
+                measuredVerticalMillimeters: Double? = nil, method: SheetMeasureMethod? = nil) {
         self.layoutVersion = layoutVersion
         self.measuredHorizontalMillimeters = measuredHorizontalMillimeters
         self.measuredVerticalMillimeters = measuredVerticalMillimeters
+        self.method = method
     }
 
     public var isMeasured: Bool { measuredHorizontalMillimeters != nil && measuredVerticalMillimeters != nil }

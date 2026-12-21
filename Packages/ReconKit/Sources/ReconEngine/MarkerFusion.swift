@@ -145,4 +145,26 @@ public enum MarkerFusion {
         }
         return report
     }
+
+    /// Like `estimateAndStore`, and it also looks at whether the size of the sheet is believable, against the other scale
+    /// sources of the scan (compute those first).
+    ///
+    /// Nobody measured it and depth or ARKit say it was printed at another size: that size is used, marked as calculated. If
+    /// someone measured it, the measurement stands and it only warns.
+    public static func estimateCheckingSize(folder: SessionFolder, sheet: CalibrationSheetInfo? = nil, force: Bool = false,
+                                            progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> (report: Report, warning: String?) {
+        let manifest = try folder.readManifest()
+        var told = sheet ?? manifest.calibrationSheet ?? manifest.markerScale?.sheet ?? CalibrationSheetInfo()
+        // What was calculated in another scan or another run is worked out again from what this one says, if it says anything.
+        let calculated = told.method == .estimated ? told : nil
+        if calculated != nil, manifest.availableScales.contains(where: { $0.source != .markers }) { told = CalibrationSheetInfo() }
+        let first = try await estimateAndStore(folder: folder, sheet: told, force: force, progress: progress)
+        guard let evidence = SheetSizeEvidence(try folder.readManifest()), let warning = evidence.warning else {
+            return (first, told.method == .estimated ? "The size of the sheet (\(SheetSizeEvidence.describe(told))) is calculated: measure A–B and C–D with a ruler to be sure." : nil)
+        }
+        guard !told.isMeasured, let corrected = evidence.corrected else { return (first, warning) }
+        let second = try await estimateAndStore(folder: folder, sheet: corrected)
+        return (second, "The sheet was not printed at its size: A–B and C–D measure about \(SheetSizeEvidence.describe(corrected)) instead of 140. "
+                + "That calculated size was used (±1.5%). Measure them with a ruler to be sure.")
+    }
 }

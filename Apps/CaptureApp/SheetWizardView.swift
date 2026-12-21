@@ -2,14 +2,15 @@ import ScanCore
 import SwiftUI
 import UIKit
 
-/// Calibration sheet assistant: print it at actual size, measure A–B and C–D with calipers and save it. This is done once
-/// per printed sheet; the measurements travel with each scan and the Mac uses them for the scale (±0.2%).
+/// Calibration sheet assistant: print it at actual size, measure A–B and C–D and save it. This is done once per printed
+/// sheet; the measurements travel with each scan and the Mac uses them for the scale (±0.2% with calipers).
 struct SheetWizardView: View {
     @Environment(CaptureModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @State private var step = 0
     @State private var horizontal = ""
     @State private var vertical = ""
+    @State private var method = SheetMeasureMethod.ruler
     @State private var pdfURL: URL?
     @State private var printError: String?
     @FocusState private var focused: Field?
@@ -18,7 +19,7 @@ struct SheetWizardView: View {
 
     private var info: CalibrationSheetInfo {
         func parse(_ s: String) -> Double? { Double(s.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)) }
-        return CalibrationSheetInfo(measuredHorizontalMillimeters: parse(horizontal), measuredVerticalMillimeters: parse(vertical))
+        return CalibrationSheetInfo(measuredHorizontalMillimeters: parse(horizontal), measuredVerticalMillimeters: parse(vertical), method: method)
     }
 
     var body: some View {
@@ -39,6 +40,7 @@ struct SheetWizardView: View {
                 if let p = model.sheetProfile {
                     horizontal = p.measuredHorizontalMillimeters.map { Self.format($0) } ?? ""
                     vertical = p.measuredVerticalMillimeters.map { Self.format($0) } ?? ""
+                    method = p.method ?? .ruler
                 }
                 makePDF()
             }
@@ -74,7 +76,7 @@ struct SheetWizardView: View {
                     .controlSize(.large)
                 }
                 if let printError { Text(printError).font(.footnote).foregroundStyle(.red) }
-                Text("Also from the Mac: ReconStudio › File › Save calibration sheet.")
+                Text("Also from the Mac: ReconStudio › File › Calibration sheet…")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 24)
@@ -86,11 +88,19 @@ struct SheetWizardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 StepHeader(number: 2, title: "Measure A–B and C–D", symbol: "ruler")
-                Text("With the calipers, from center to center of the crosses. Both should read about 140 mm; whatever they are off by is how much your printer stretches or shrinks the paper.")
+                Text("With calipers or a ruler, from center to center of the crosses. Both should read about 140 mm; whatever they are off by is how much your printer stretches or shrinks the paper.")
                     .font(.callout).foregroundStyle(.secondary)
                 VStack(spacing: 10) {
                     MeasureField(label: "A–B (horizontal)", text: $horizontal, focused: $focused, field: .horizontal)
                     MeasureField(label: "C–D (vertical)", text: $vertical, focused: $focused, field: .vertical)
+                    Picker("Measured with", selection: $method) {
+                        Text(SheetMeasureMethod.ruler.displayName).tag(SheetMeasureMethod.ruler)
+                        Text(SheetMeasureMethod.calipers.displayName).tag(SheetMeasureMethod.calipers)
+                        if method == .estimated { Text(SheetMeasureMethod.estimated.displayName).tag(SheetMeasureMethod.estimated) }
+                    }
+                    .pickerStyle(.segmented)
+                    // Typing over a calculated size makes it a measured one.
+                    .onChange(of: focused) { if focused != nil, method == .estimated { method = .ruler } }
                 }
                 .padding(14)
                 .glassEffect(in: RoundedRectangle(cornerRadius: 20))
@@ -98,6 +108,19 @@ struct SheetWizardView: View {
                     Label(check.message, systemImage: Self.symbol(check))
                         .font(.callout)
                         .foregroundStyle(Self.color(check))
+                }
+                if let calculated = model.calculatedSheet, method != .estimated {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("According to the camera, they measure about **\(SheetSizeEvidence.describe(calculated))** (±1.5%). If you have nothing to measure with, you can start with that.")
+                            .font(.callout)
+                        Button("Use \(SheetSizeEvidence.describe(calculated)) (calculated)") {
+                            focused = nil
+                            horizontal = calculated.measuredHorizontalMillimeters.map { Self.format($0) } ?? ""
+                            vertical = calculated.measuredVerticalMillimeters.map { Self.format($0) } ?? ""
+                            method = .estimated
+                        }
+                        .buttonStyle(.glass)
+                    }
                 }
                 // Below the fields: with the keyboard open, what matters is seeing what you type.
                 SheetIllustration(paper: model.sheetPaper, highlight: true)
@@ -128,7 +151,7 @@ struct SheetWizardView: View {
                         LabeledContent("Paper", value: model.sheetPaper.displayName)
                         LabeledContent("A–B", value: horizontal + " mm")
                         LabeledContent("C–D", value: vertical + " mm")
-                        LabeledContent("Scale accuracy", value: "±0.2%")
+                        LabeledContent("Scale accuracy", value: "±" + ScalePrecision.percent(info.relativeUncertainty))
                     }
                     .padding(14)
                     .glassEffect(in: RoundedRectangle(cornerRadius: 20))

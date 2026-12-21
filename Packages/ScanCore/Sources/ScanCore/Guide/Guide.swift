@@ -55,7 +55,8 @@ public enum Guide {
                     "Shiny, smooth black or transparent parts: a thin coat of matte spray (or talc). Disconnect any cables.",
                     "Put the part on a table you can walk around, with free space and a clear background.",
                     "Small or smooth parts: manual mode at 48 MP (Settings) gets more detail than guided capture (12 MP).",
-                    "For maximum accuracy (±0.2%), rest it on the calibration sheet: Settings › Calibration sheet guides you to print it and measure A–B and C–D with calipers (only once).",
+                    "For maximum accuracy (±0.2%), rest it on the calibration sheet: Settings › Calibration sheet guides you to print it and measure A–B and C–D with calipers, or with a ruler (only once).",
+                    "If the printer fitted the sheet to the page and it came out smaller, there is no need to reprint it: what matters is typing what A–B and C–D really measure. The app warns if its own calculation does not match.",
                 ]),
             GuideStep(
                 id: "link", symbol: "desktopcomputer", title: "Pair with the Mac",
@@ -183,7 +184,8 @@ public enum Guide {
             text: "Inspector › **Scale**. All available sources are used and compared with each other.",
             points: [
                 "**ARKit**: comes out on its own with guided capture, on any iPhone (approx. ±1–2%).",
-                "**Calibration sheet**: enter the measured A–B and C–D and press “Detect sheet and compute scale” (±0.2%). “Checked” is the real error: the scale is recalculated setting aside two opposite markers and they are measured with it; if it comes out worse than assumed, the app shows the checked one, and a marker far from its place gives away a sheet that wasn't flat.",
+                "**Calibration sheet**: enter the measured A–B and C–D and press “Detect sheet and compute scale” (±0.2% with calipers, ±0.5% with a ruler). “Checked” is the real error: the scale is recalculated setting aside two opposite markers and they are measured with it; if it comes out worse than assumed, the app shows the checked one, and a marker far from its place gives away a sheet that wasn't flat.",
+                "**Sheet printed at another size**: if depth or ARKit say that A–B does not measure what was entered, the app tells you how many millimeters it should be. If nobody measured the sheet, it uses that calculated size (±1.5%) and marks it as calculated until you measure it.",
                 "**LiDAR** (iPhone Pro) and **Calipers**: two points on the model and their real distance.",
                 "Without LiDAR, in the iPhone's manual mode the **Stereo** button saves the depth from the two rear cameras: the Mac uses it to check the scale (it appears in the processing log), not to scale, until we know how accurate it is on your iPhone; with the sheet underneath you can see the difference.",
                 "In manual mode, **volume up or down** also takes the photo (on releasing the button and with the phone already still): useful with TrueDepth, when the screen faces the part.",

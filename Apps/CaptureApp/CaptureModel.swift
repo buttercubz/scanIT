@@ -215,7 +215,7 @@ final class CaptureModel {
     private(set) var cameraInterrupted = false
 
     // MARK: Calibration sheet
-    /// The user's printed sheet, with A–B and C–D measured with calipers. Measured once, it travels with every scan.
+    /// The user's printed sheet, with A–B and C–D measured. Measured once, it travels with every scan.
     var sheetProfile: CalibrationSheetInfo? = CaptureModel.loadSheetProfile() {
         didSet {
             UserDefaults.standard.set(sheetProfile.flatMap { try? JSONEncoder().encode($0) }, forKey: "sheetProfile")
@@ -236,6 +236,8 @@ final class CaptureModel {
         UserDefaults.standard.data(forKey: "sheetProfile").flatMap { try? JSONDecoder().decode(CalibrationSheetInfo.self, from: $0) }
     }
 
+    /// Size the camera gives the sheet when it does not match what is known about it (`SheetSizeCheck`).
+    var calculatedSheet: CalibrationSheetInfo?
     /// Sheet measured and valid.
     var sheetReady: Bool { sheetProfile?.printCheck?.isUsable == true }
     private var sharpnessHistory: [Double] = []

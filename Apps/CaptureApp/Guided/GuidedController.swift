@@ -84,6 +84,8 @@ final class GuidedController {
     /// Actual size of the printed sheet compared with its measurements (only if it clearly deviates).
     private(set) var sheetSize: Double?
     @ObservationIgnored private var sheetCheck = SheetSizeCheck()
+    /// Measurements `sheetCheck` compares with: if they change (the user measured the sheet), it starts over.
+    @ObservationIgnored private var sheetChecked: CalibrationSheetInfo?
     /// Advice about the part before starting (plain, dark) and whether TrueDepth would help.
     private(set) var partAdvice: String?
     @ObservationIgnored private var appearances: [PartAppearance] = []
@@ -369,10 +371,15 @@ final class GuidedController {
                     if visible, !self.flipped {
                         self.sheetSeen = true
                         let info = self.model?.sheetProfile
+                        if info != self.sheetChecked { (self.sheetChecked, self.sheetCheck) = (info, SheetSizeCheck()) }
                         self.sheetCheck.add(world: await source.sheetMarkersInWorld(), nominal: CalibrationSheet.centers(
                             measuredHorizontal: info?.measuredHorizontalMillimeters, measuredVertical: info?.measuredVerticalMillimeters))
                         let size: Double? = if case .wrongSize(let s) = self.sheetCheck.verdict { (s * 100).rounded() / 100 } else { nil }
-                        if size != self.sheetSize { self.sheetSize = size }
+                        if size != self.sheetSize {
+                            self.sheetSize = size
+                            let calculated = size.map { (info ?? CalibrationSheetInfo()).resized(by: $0) }
+                            self.model?.calculatedSheet = calculated.flatMap { (try? $0.validate()) == nil ? nil : $0 }
+                        }
                     }
                 }
                 try? await Task.sleep(for: .seconds(1))

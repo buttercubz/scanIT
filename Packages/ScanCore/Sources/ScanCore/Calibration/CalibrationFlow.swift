@@ -9,7 +9,7 @@ public enum SheetPrintCheck: Sendable, Equatable {
     case exact(deviation: Double)
     /// Up to 2%: normal for home printers; the measurements correct it.
     case normal(deviation: Double)
-    /// More than 2%: almost certainly not printed at 100%.
+    /// More than 2%: not printed at 100% (signed: −0.08 = 8% smaller). It is still usable if the measurement is real.
     case suspicious(deviation: Double)
     /// Impossible measurement (mistyped, cm instead of mm…).
     case invalid(String)
@@ -26,7 +26,7 @@ public enum SheetPrintCheck: Sendable, Equatable {
         case .normal(let d):
             "Your printer is off by \(ScalePrecision.percent(d)): that is normal and your measurements correct it."
         case .suspicious(let d):
-            "Off by \(ScalePrecision.percent(d)): check that you printed at actual size (100%, without “fit to page”) and measure again."
+            "The sheet came out \(ScalePrecision.percent(abs(d))) \(d < 0 ? "smaller" : "larger") (the printer fitted it to the page). It works all the same if this is what a ruler says: there is no need to reprint it."
         case .invalid(let m): m
         }
     }
@@ -40,7 +40,7 @@ extension CalibrationSheetInfo {
         let d = maxDeviation ?? 0
         if d < 0.005 { return .exact(deviation: d) }
         if d <= 0.02 { return .normal(deviation: d) }
-        return .suspicious(deviation: d)
+        return .suspicious(deviation: printedScale < 1 ? -d : d)
     }
 }
 
@@ -71,8 +71,8 @@ extension CalibrationSheet {
 
 /// The accuracy to expect from the scale the STL is exported with, depending on where it came from.
 ///
-/// These are typical uncertainties (not guarantees): the sheet measured with calipers ±0.2%; unmeasured, however far off
-/// the printer is (±1.2%); LiDAR ±0.5%; ARKit ±1.5% (the IMU); calipers on two points of the model ±0.5 mm over what was
+/// These are typical uncertainties (not guarantees): the sheet measured with calipers ±0.2%, with a ruler ±0.5%, calculated by
+/// the app ±1.5% (`SheetMeasureMethod`); unmeasured, however far off the printer is (±1.2%); LiDAR ±0.5%; ARKit ±1.5% (the IMU); calipers on two points of the model ±0.5 mm over what was
 /// measured. Whatever the calculation itself reports about its spread is added.
 public struct ScalePrecision: Sendable, Equatable {
     public var source: ScaleSource
@@ -128,13 +128,19 @@ public struct ScalePrecision: Sendable, Equatable {
             // What the calculation used, not what is in the session now: measuring the sheet afterwards does not improve a
             // scale already computed.
             let measured = e.sheet.isMeasured
-            let base = measured ? 0.002 : 0.012
+            let base = e.sheet.relativeUncertainty
+            let how = switch e.sheet.method {
+            case _ where !measured: "Calibration sheet not measured (100% printing is assumed)"
+            case .calipers?: "Calibration sheet measured with calipers"
+            case .estimated?: "Size of the sheet calculated by the app, not measured"
+            case .ruler?, nil: "Calibration sheet measured with a ruler"
+            }
             let claimed = (base * base + e.relativeMAD * e.relativeMAD).squareRoot()
             // Checked with held-out markers: if the measured error is larger than the assumed one, the measured one wins.
             if let checks = e.checks, checks.scaleRMS > claimed {
-                return (checks.scaleRMS, (measured ? "Measured sheet" : "Unmeasured sheet") + String(format: "; checked with %d pair(s) of held-out markers", checks.pairs))
+                return (checks.scaleRMS, how + String(format: "; checked with %d pair(s) of held-out markers", checks.pairs))
             }
-            return (claimed, (measured ? "Calibration sheet measured with calipers" : "Calibration sheet not measured (100% printing is assumed)")
+            return (claimed, how
                     + (e.checks.map { String(format: "; checked with %d pair(s) of held-out markers (±%.2f%%)", $0.pairs, $0.scaleRMS * 100) } ?? ""))
         case .lidar:
             let sources = m.depthSourcesUsed.filter(\.isMetric)

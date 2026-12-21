@@ -324,5 +324,25 @@ struct MarkerFusionTests {
         #expect(stl.source == .markers && stl.alignedToSheet)
         #expect(simd_length(stl.summary.size - SIMD3(40, 40, 30)) < 0.2)
         #expect(abs(stl.summary.boundsMin.z) < 1e-3)
+
+        // The same scan if the printer had shrunk the sheet to 92% without anyone measuring it, and the depth sensor saying so.
+        func scale(depth: Double, sheet: CalibrationSheetInfo) async throws -> (factor: Double, sheet: CalibrationSheetInfo, warning: String?) {
+            try folder.updateManifest {
+                $0.depthScale = DepthScaleEstimate(factor: depth, relativeMAD: 0.002, samplesUsed: 1000, shotsUsed: 10, residualRMSMillimeters: 0.3, residualP90Millimeters: 0.5)
+            }
+            let r = try await MarkerFusion.estimateCheckingSize(folder: folder, sheet: sheet)
+            let m = try #require(try folder.readManifest().markerScale)
+            return (m.factor, m.sheet, r.warning)
+        }
+        let unmeasured = try await scale(depth: trueFactor * 0.92, sheet: CalibrationSheetInfo())
+        #expect(abs(unmeasured.factor / (trueFactor * 0.92) - 1) < 0.002)
+        #expect(unmeasured.sheet.method == .estimated && unmeasured.warning?.contains("129 mm") == true)
+        // What was calculated once is worked out again: with the depth of another scan that says 100%, it goes back to 140.
+        let again = try await scale(depth: trueFactor, sheet: unmeasured.sheet)
+        #expect(abs(again.factor / trueFactor - 1) < 0.002 && !again.sheet.isMeasured && again.warning == nil)
+        // If someone measured it, the measurement stands, with a warning.
+        let told = CalibrationSheetInfo(measuredHorizontalMillimeters: 140, measuredVerticalMillimeters: 140, method: .ruler)
+        let measured = try await scale(depth: trueFactor * 0.92, sheet: told)
+        #expect(abs(measured.factor / trueFactor - 1) < 0.002 && measured.sheet == told && measured.warning?.contains("129 mm") == true)
     }
 }

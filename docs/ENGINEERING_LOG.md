@@ -1353,3 +1353,22 @@ Another fix came out of that: pruning threw out 2 of the 6 for comparing their s
 each batch is compared with itself.
 
 **Not tested**: the real iPhone and Claude Code with the new protocol.
+
+## The badly printed sheet explains itself
+
+Problem: the user's three scans were made on an A4 sheet printed on Letter paper. Unmeasured, the parts came out 8% large, and all the app
+said was "the scale sources differ by 7.9%": it did not say what to do, nor whether the 129 mm in the app came from a ruler or a calculation.
+
+- `SheetSizeEvidence` (ScanCore): with the scale of the sheet and the others (depth, ARKit, calipers), it works out how long A–B really
+  is, weighting each source by its uncertainty. It only speaks if the difference is more than 2σ of both, counting the error that the
+  sheet's own held-out markers give.
+- `MarkerFusion.estimateCheckingSize`: unmeasured sheet → the calculated size is used and marked `estimated` (±1.5%); measured sheet → the
+  measurement stands, with a warning in millimeters. What was calculated in one scan is worked out again in the next.
+- `SheetMeasureMethod` (calipers ±0.2%, ruler ±0.5%, calculated ±1.5%) is asked in both assistants and in `set_scale` (`how`). Old measurements
+  count as a ruler, so their accuracy now shows as ±0.5% instead of ±0.2%.
+- iPhone: the notice before starting says millimeters instead of a percentage, and the assistant offers the size the camera calculates.
+
+On copies of the real scans: brake lever, depth and ARKit agree with 129 mm (0.1% and 0.9%); blower (front camera only), depth says 132 mm
+(2.4% more), and the sheet itself checks worse there (±0.55%); can, nothing to compare with. **Only a ruler settles it.** Reading the
+paper size from its edges in the photos was considered and left out: it only recognizes one specific mistake.
+

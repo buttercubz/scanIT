@@ -11,7 +11,7 @@ struct SheetWizardSheet: View {
     @ViewState private var step = 0
     @ViewState private var paper: CalibrationSheet.Paper = .a4
     /// Measurements on opening: "Cancel" restores them (the fields write directly to the Mac's settings).
-    @ViewState private var original: (String, String)?
+    @ViewState private var original: (String, String, SheetMeasureMethod?)?
 
     var body: some View {
         @Bindable var model = model
@@ -44,6 +44,7 @@ struct SheetWizardSheet: View {
                     if let original {
                         model.sheetMeasuredHorizontal = original.0
                         model.sheetMeasuredVertical = original.1
+                        model.sheetMethod = original.2
                     }
                     dismiss()
                 }
@@ -62,7 +63,7 @@ struct SheetWizardSheet: View {
             .padding(16)
         }
         .frame(width: 640, height: 470)
-        .onAppear { original = (model.sheetMeasuredHorizontal, model.sheetMeasuredVertical) }
+        .onAppear { original = (model.sheetMeasuredHorizontal, model.sheetMeasuredVertical, model.sheetMethod) }
     }
 
     private var printStep: some View {
@@ -89,14 +90,15 @@ struct SheetWizardSheet: View {
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: 14) {
             Header(number: 2, title: "Measure A–B and C–D", symbol: "ruler")
-            Text("With calipers, from center to center of the crosses (nominal 140 mm). Any deviation is how much your printer stretches or shrinks the paper.")
+            Text("With calipers or a ruler, from center to center of the crosses (nominal 140 mm). Any deviation is how much your printer stretches or shrinks the paper.")
                 .foregroundStyle(.secondary)
             Form {
                 TextField("A–B (horizontal, mm)", text: $model.sheetMeasuredHorizontal)
                 TextField("C–D (vertical, mm)", text: $model.sheetMeasuredVertical)
+                SheetMethodPicker()
             }
             .formStyle(.grouped)
-            .frame(height: 110)
+            .frame(height: model.sheetInfo.isMeasured ? 150 : 110)
             if let check = model.sheetInfo.printCheck {
                 Label(check.message, systemImage: check.isUsable ? (isSuspicious(check) ? "exclamationmark.triangle.fill" : "checkmark.circle.fill") : "xmark.octagon.fill")
                     .foregroundStyle(check.isUsable ? (isSuspicious(check) ? .orange : .green) : .red)
@@ -110,7 +112,7 @@ struct SheetWizardSheet: View {
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 GridRow { Text("A–B").foregroundStyle(.secondary); Text(model.sheetMeasuredHorizontal + " mm") }
                 GridRow { Text("C–D").foregroundStyle(.secondary); Text(model.sheetMeasuredVertical + " mm") }
-                GridRow { Text("Accuracy").foregroundStyle(.secondary); Text("±0.2% on the scale") }
+                GridRow { Text("Accuracy").foregroundStyle(.secondary); Text("±\(ScalePrecision.percent(model.sheetInfo.relativeUncertainty)) on the scale") }
             }
             Label("Put the part inside the dotted box without covering the codes. The iPhone recognizes it when you point at it and the Mac uses it automatically.",
                   systemImage: "rectangle.dashed")

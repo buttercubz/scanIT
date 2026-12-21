@@ -314,13 +314,25 @@ public final class StudioModel {
 
     // MARK: Calibration sheet and scale
 
-    /// Caliper measurements of the printed sheet (remembered across sessions: it is the same sheet).
+    /// Measurements of the printed sheet (remembered across sessions: it is the same sheet).
     public var sheetMeasuredHorizontal = UserDefaults.standard.string(forKey: "sheetMeasuredHorizontal") ?? "" {
-        didSet { UserDefaults.standard.set(sheetMeasuredHorizontal, forKey: "sheetMeasuredHorizontal") }
+        didSet {
+            UserDefaults.standard.set(sheetMeasuredHorizontal, forKey: "sheetMeasuredHorizontal")
+            sheetTyped()
+        }
     }
     public var sheetMeasuredVertical = UserDefaults.standard.string(forKey: "sheetMeasuredVertical") ?? "" {
-        didSet { UserDefaults.standard.set(sheetMeasuredVertical, forKey: "sheetMeasuredVertical") }
+        didSet {
+            UserDefaults.standard.set(sheetMeasuredVertical, forKey: "sheetMeasuredVertical")
+            sheetTyped()
+        }
     }
+    /// What they were measured with (`nil`: from before it was asked).
+    public var sheetMethod = UserDefaults.standard.string(forKey: "sheetMethod").flatMap(SheetMeasureMethod.init(rawValue:)) {
+        didSet { UserDefaults.standard.set(sheetMethod?.rawValue, forKey: "sheetMethod") }
+    }
+    /// Typing over a calculated size makes it a measured one.
+    private func sheetTyped() { if sheetMethod == .estimated { sheetMethod = .ruler } }
     public var markerProgress: Double?
     /// Calibration sheet assistant open.
     public var showSheetWizard = false
@@ -330,16 +342,34 @@ public final class StudioModel {
     public var sheetInfo: CalibrationSheetInfo {
         func parse(_ s: String) -> Double? { Double(s.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)) }
         return CalibrationSheetInfo(measuredHorizontalMillimeters: parse(sheetMeasuredHorizontal),
-                                    measuredVerticalMillimeters: parse(sheetMeasuredVertical))
+                                    measuredVerticalMillimeters: parse(sheetMeasuredVertical), method: sheetMethod)
+    }
+
+    /// The sheet a session is computed with: a measurement made by hand (here, or on the iPhone) before a calculated size.
+    private func sheet(for folder: SessionFolder) -> CalibrationSheetInfo? {
+        if sheetInfo.isMeasuredByHand { return sheetInfo }
+        if let own = (try? folder.readManifest())?.calibrationSheet, own.isMeasuredByHand { return own }
+        return sheetInfo.isMeasured ? sheetInfo : nil
+    }
+
+    private func remember(_ sheet: CalibrationSheetInfo) {
+        guard let h = sheet.measuredHorizontalMillimeters, let v = sheet.measuredVerticalMillimeters else { return }
+        sheetMeasuredHorizontal = String(format: "%.2f", h)
+        sheetMeasuredVertical = String(format: "%.2f", v)
+        sheetMethod = sheet.method
+    }
+
+    /// Uses the size that depth or ARKit give the sheet, until someone measures it.
+    public func useCalculatedSheet(_ sheet: CalibrationSheetInfo, for folder: SessionFolder) async {
+        remember(sheet)
+        await estimateMarkerScale(for: folder, using: sheet)
     }
 
     /// Warning text if the typed sheet measurements are not believable or deviate far from nominal.
     public var sheetWarning: String? {
         let info = sheetInfo
         do { try info.validate() } catch { return error.localizedDescription }
-        if let d = info.maxDeviation, d > 0.02 {
-            return String(format: "The sheet deviates %.1f%% from nominal size: check the measurement (0.5–1.5%% is usual).", d * 100)
-        }
+        if case .suspicious? = info.printCheck { return info.printCheck?.message }
         return nil
     }
 
@@ -1432,7 +1462,7 @@ public final class StudioModel {
         let id = autoQueue.removeFirst()
         guard let item = sessions.first(where: { $0.id == id }) else { startNextAuto(); return }
         var options = AutoPipeline.Options()
-        if sheetInfo.isMeasured { options.sheet = sheetInfo }
+        options.sheet = sheet(for: item.folder)
         options.detail = detailOverride.removeValue(forKey: id)
         makeRoomForReconstruction()
         let run = AutoPipeline.Run(folder: item.folder, options: options)
@@ -1607,10 +1637,10 @@ public final class StudioModel {
         }
     }
 
-    public func estimateMarkerScale(for folder: SessionFolder? = nil, quiet: Bool = false) async {
+    public func estimateMarkerScale(for folder: SessionFolder? = nil, quiet: Bool = false, using chosen: CalibrationSheetInfo? = nil) async {
         guard let folder = folder ?? selected?.folder, markerProgress == nil else { return }
         // Without measurements typed here, those saved in the session are used (if any).
-        let sheet: CalibrationSheetInfo? = sheetInfo.isMeasured ? sheetInfo : nil
+        let sheet = chosen ?? sheet(for: folder)
         markerProgress = 0
         defer { markerProgress = nil }
         let report: @Sendable (Int, Int) -> Void = { [weak self] done, total in
@@ -1620,13 +1650,16 @@ public final class StudioModel {
             }
         }
         do {
-            let r = try await MarkerFusion.estimateAndStore(folder: folder, sheet: sheet, progress: report)
+            let r: MarkerFusion.Report, warning: String?
+            if chosen != nil { (r, warning) = (try await MarkerFusion.estimateAndStore(folder: folder, sheet: sheet, progress: report), nil) }
+            else { (r, warning) = try await MarkerFusion.estimateCheckingSize(folder: folder, sheet: sheet, progress: report) }
             let e = r.result.estimate
             let text = String(format: "Sheet scale ×%.5f · residual %.2f mm · %d markers in %d photos",
                               e.factor, e.residualRMSMillimeters, e.markersUsed, r.framesWithMarkers)
                 + (e.checks.map { String(format: " · checked with held-out markers ±%.2f%%", $0.scaleRMS * 100) } ?? "")
             log.append(LogLine(kind: .info, text: text))
-            if !quiet { say(text) }
+            if let warning { log.append(LogLine(kind: .warning, text: warning)) }
+            if !quiet { say(warning ?? text) }
             ai.invalidate(folder: folder)
             refresh(folder.root)
         } catch {
@@ -1638,11 +1671,10 @@ public final class StudioModel {
     /// If the iPhone measured the sheet and it has not been measured here yet, its measurements are adopted: it is the same
     /// printed sheet.
     private func adoptSheetMeasurements(from folder: SessionFolder) {
-        guard !sheetInfo.isMeasured, let remote = sessions.first(where: { $0.id == folder.root })?.manifest.calibrationSheet,
-              remote.printCheck?.isUsable == true, let h = remote.measuredHorizontalMillimeters, let v = remote.measuredVerticalMillimeters
+        guard !sheetInfo.isMeasuredByHand, let remote = sessions.first(where: { $0.id == folder.root })?.manifest.calibrationSheet,
+              remote.isMeasuredByHand, remote.printCheck?.isUsable == true, let h = remote.measuredHorizontalMillimeters, let v = remote.measuredVerticalMillimeters
         else { return }
-        sheetMeasuredHorizontal = String(format: "%.2f", h)
-        sheetMeasuredVertical = String(format: "%.2f", v)
+        remember(remote)
         log.append(LogLine(kind: .info, text: String(format: "Sheet measurements received from the iPhone: A–B %.2f mm · C–D %.2f mm", h, v)))
     }
 

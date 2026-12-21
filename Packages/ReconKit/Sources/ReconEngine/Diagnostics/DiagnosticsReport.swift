@@ -291,7 +291,7 @@ public enum Diagnostics {
             entries.append(.init(source: "markers", factor: m.factor, note: String(
                 format: "sheet: residual %.2f mm RMS (max %.2f), %d markers, H/V distortion %@, sheet %@",
                 m.residualRMSMillimeters, m.residualMaxMillimeters, m.markersUsed,
-                m.anisotropy.map { String(format: "%+.2f%%", $0 * 100) } ?? "—", m.sheet.isMeasured ? "measured" : "NOT measured")))
+                m.anisotropy.map { String(format: "%+.2f%%", $0 * 100) } ?? "—", !m.sheet.isMeasured ? "NOT measured" : m.sheet.isMeasuredByHand ? "measured" : "with its size calculated, not measured")))
         }
         if let d = manifest.depthScale {
             entries.append(.init(source: "lidar", factor: d.factor, note: String(
@@ -315,13 +315,19 @@ public enum Diagnostics {
         let totalArea = r.mesh.surfaceArea
 
         // Scale
+        let sheetSize = r.scale.source == "markers" ? SheetSizeEvidence(manifest) : nil, sheetWarning = sheetSize?.warning
         switch r.scale.source {
         case "none":
             add(.critical, "scale", "The mesh has no metric scale: the measurements are not real millimeters.", [],
                 "Use the calibration sheet (any iPhone), LiDAR or the 2-point caliper calibration.")
         case "markers":
             if let m = manifest.markerScale {
-                if !m.sheet.isMeasured {
+                if let sheetWarning {
+                    add(abs((sheetSize?.ratio ?? 1) - 1) > 0.04 ? .critical : .warning, "scale", sheetWarning, [], "Measure A–B and C–D with a ruler and enter them in Inspector › Scale: the size of the whole part depends on it.")
+                } else if m.sheet.method == .estimated {
+                    add(.warning, "scale", "The size of the calibration sheet is calculated (A–B and C–D of about \(SheetSizeEvidence.describe(m.sheet)) instead of 140), not measured: ±1.5%.",
+                        [], "Measure A–B and C–D with a ruler and enter them in Inspector › Scale.")
+                } else if !m.sheet.isMeasured {
                     add(.warning, "scale", "The calibration sheet is not measured: the scale inherits the printer's error (usually 0.5–1.5%).",
                         [], "Measure A–B and C–D with calipers and compute the sheet scale again.")
                 }
@@ -339,7 +345,7 @@ public enum Diagnostics {
         if r.scale.available.count == 1 {
             add(.info, "scale", "There is only one scale source: there is no cross-check.", [],
                 "Measure a known dimension with calipers (Model tab) to verify the scale.")
-        } else if let d = r.scale.maxCrossCheckDifference, d > 0.01 {
+        } else if sheetWarning == nil, let d = r.scale.maxCrossCheckDifference, d > 0.01 {
             add(.warning, "scale", String(format: "The scale sources disagree by %.1f%%.", d * 100), [],
                 "Check the caliper measurement and the sheet one; use the source with the smaller residual.")
         }

@@ -350,7 +350,7 @@ uses the best one:
 
 | Priority | Source | Typical accuracy | Needs |
 |:---:|---|---|---|
-| 1 | Calibration sheet | ±0.2% measured with calipers · ±1.2% unmeasured | A printer |
+| 1 | Calibration sheet | ±0.2% measured with calipers · ±0.5% with a ruler · ±1.2% unmeasured | A printer |
 | 2 | LiDAR or TrueDepth | ±0.5% | The sensor |
 | 3 | Calipers between two points of the model | ±0.5 mm over what you measured | Calipers |
 | 4 | ARKit trajectory | ±1.5% | Nothing |
@@ -368,7 +368,10 @@ Eight QR codes at known positions around a free rectangle, plus two pairs of cro
   rigid body. The result is the scale, the residual in millimeters, the difference between axes and the plane of the paper.
 - Some pairs of codes are kept out of the calculation to check it: that is the figure shown as *Checked*.
 - **Printers lie.** They are usually off by 0.5–1.5%, and "fit to page" shrinks everything by several percent. Measure A–B and C–D once and
-  type the values: the scale follows them.
+  type the values: the scale follows them, so a sheet that came out small does not have to be printed again.
+- **A wrong size gives itself away.** Depth sensors and ARKit measure in real meters, so scanIT knows how long A–B should be and says it in
+  millimeters: *"A–B and C–D on the sheet measure about 129 mm, and it was assumed to be printed at 100%"*. If nobody measured the sheet,
+  that calculated size is used (±1.5%) and marked as calculated; if somebody did, their measurement stands and the app only warns.
 
 ---
 
@@ -557,8 +560,8 @@ Averaged over a whole scan, TrueDepth itself is off by 0.5–0.7 mm, which is wh
 ## Limits and open issues
 
 - **A badly printed sheet is the easiest way to get a wrong size.** The three examples above were scanned on an A4 sheet printed on Letter
-  paper, where 140 mm came out as about 129. The app corrects it if you type the measurement; it does not yet explain clearly what
-  happened when you do not.
+  paper, where 140 mm came out as about 129. The apps notice when there is a depth sensor or a guided capture to compare with; in manual mode
+  with neither, only a ruler can tell.
 - **The base** is only seen if you flip the part, and paper tends to stick to it in the model.
 - **The iPhone gets hot** in long scans.
 - **Exact models** do not have free curves (splines) yet, so shapes like the lever are better imported or touched up.

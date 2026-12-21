@@ -300,7 +300,7 @@ struct ScalePane: View {
                 if let precision = ScalePrecision.estimate(manifest) {
                     LabeledContent("Estimated accuracy") {
                         Text(StudioModel.precisionText(item) ?? "")
-                            .foregroundStyle(precision.relative <= 0.005 ? .green : precision.relative <= 0.012 ? .orange : .secondary)
+                            .foregroundStyle(precision.relative <= 0.006 ? .green : precision.relative <= 0.012 ? .orange : .secondary)
                     }
                     Text(precision.basis).font(.caption).foregroundStyle(.secondary)
                     if precision.sourcesDisagree {
@@ -402,6 +402,21 @@ struct ScalePane: View {
     func format(_ p: SIMD3<Float>) -> String { String(format: "%.4f, %.4f, %.4f", p.x, p.y, p.z) }
 }
 
+/// What the sheet was measured with: it decides how much the scale can be trusted.
+struct SheetMethodPicker: View {
+    @Environment(StudioModel.self) private var model
+
+    var body: some View {
+        if model.sheetInfo.isMeasured {
+            Picker("Measured with", selection: Binding(get: { model.sheetMethod ?? .ruler }, set: { model.sheetMethod = $0 })) {
+                Text(SheetMeasureMethod.calipers.displayName).tag(SheetMeasureMethod.calipers)
+                Text(SheetMeasureMethod.ruler.displayName).tag(SheetMeasureMethod.ruler)
+                if model.sheetMethod == .estimated { Text("Not measured: calculated").tag(SheetMeasureMethod.estimated) }
+            }
+        }
+    }
+}
+
 /// Calibration sheet with markers: printed sheet measurements, detection and result.
 struct SheetSection: View {
     @Environment(StudioModel.self) private var model
@@ -420,9 +435,23 @@ struct SheetSection: View {
             }
             TextField("Measured A–B (mm)", text: $model.sheetMeasuredHorizontal)
             TextField("Measured C–D (mm)", text: $model.sheetMeasuredVertical)
+            SheetMethodPicker()
+            if let evidence = SheetSizeEvidence(item.manifest), let warning = evidence.warning {
+                Label(warning, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+                if let corrected = evidence.corrected {
+                    Button("Use \(SheetSizeEvidence.describe(corrected)) (calculated)") {
+                        Task { await model.useCalculatedSheet(corrected, for: item.folder) }
+                    }
+                    .disabled(model.markerProgress != nil)
+                    .help("Until you measure the sheet: the scale of this part is recomputed with the size that the other sources give the sheet (±1.5%)")
+                }
+            }
             if let check = model.sheetInfo.printCheck {
                 Text(check.message).font(.caption)
                     .foregroundStyle(check.isUsable ? (model.sheetWarning == nil ? .green : .orange) : .red)
+            } else if let own = item.manifest.calibrationSheet, own.isMeasured {
+                Text("This scan carries its own: \(SheetSizeEvidence.describe(own)), \(own.isMeasuredByHand ? "measured on the iPhone or in a previous process" : "calculated by the app").")
+                    .font(.caption).foregroundStyle(.secondary)
             } else if model.sheetInfo.isMeasured == false {
                 Text("If not measured, printing at 100% is assumed (printers are usually off by 0.5–1.5%).")
                     .font(.caption).foregroundStyle(.orange)
@@ -451,7 +480,7 @@ struct SheetSection: View {
         } header: {
             Text("Calibration sheet")
         } footer: {
-            Text("Print at 100%, measure A–B and C–D with calipers (nominal 140 mm) and put the part in the box. Works with any iPhone.")
+            Text("Print at 100%, measure A–B and C–D with calipers or a ruler (nominal 140 mm) and put the part in the box. Works with any iPhone.")
         }
     }
 }

@@ -421,10 +421,12 @@ extension AssistantToolbox {
             lines.append("- \(other.source.rawValue): ×\(String(format: "%.5f", other.factor)) · differs by \(pct(d)) (up to \(pct(expected)) expected)\(d > expected ? " → DOESN'T MATCH" : "")")
         }
         if let e = m.markerScale {
-            let measured = e.sheet.isMeasured ? String(format: "caliper measurement A–B %.2f / C–D %.2f mm", e.sheet.measuredHorizontalMillimeters ?? 0, e.sheet.measuredVerticalMillimeters ?? 0) : "NOT measured (assumes printing at 100%)"
+            let measured = e.sheet.isMeasured ? String(format: (e.sheet.isMeasuredByHand ? "measured by the user (\(e.sheet.method?.rawValue ?? "ruler"))" : "size CALCULATED by the app, not measured (±1.5%%): ask the user for")
+                + " A–B %.2f / C–D %.2f mm", e.sheet.measuredHorizontalMillimeters ?? 0, e.sheet.measuredVerticalMillimeters ?? 0) : "NOT measured (assumes printing at 100%)"
             lines.append(String(format: "- Sheet: %d markers in %d photos · residual %.2f mm RMS (max %.2f) · H/V distortion %@ · %@",
                                 e.markersUsed, e.shotsUsed, e.residualRMSMillimeters, e.residualMaxMillimeters,
                                 e.anisotropy.map { pct($0) } ?? "—", measured))
+            if let warning = SheetSizeEvidence(m)?.warning { lines.append("  SIZE OF THE SHEET: \(warning) Ask the user (ask_measurement) before trusting any size.") }
             if let c = e.checks {
                 lines.append(String(format: "  Check points (scale recomputed leaving out %d pairs of opposite markers and measured with them): scale error %@ RMS (max %@), left-out markers %.2f mm RMS (max %.2f) from their place",
                                     c.pairs, pct(c.scaleRMS), pct(c.scaleMax), c.positionRMSMillimeters, c.positionMaxMillimeters))

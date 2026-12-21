@@ -420,6 +420,7 @@ func main() async throws {
         var sheet = manifest.calibrationSheet ?? manifest.markerScale?.sheet ?? CalibrationSheetInfo()
         if let h = rest.options["sheet-h"].flatMap(Double.init) { sheet.measuredHorizontalMillimeters = h }
         if let v = rest.options["sheet-v"].flatMap(Double.init) { sheet.measuredVerticalMillimeters = v }
+        if rest.options["sheet-h"] != nil || rest.options["sheet-v"] != nil { sheet.method = .calipers }
         MarkerFusion.cornerWeightOverride = rest.options["corner-weight"].flatMap(Double.init)
         let r = try await MarkerFusion.estimateAndStore(folder: folder, sheet: sheet, force: rest.flags.contains("force")) { done, total in
             FileHandle.standardOutput.write(Data("\r  looking for the sheet \(done)/\(total)".utf8))
@@ -430,6 +431,7 @@ func main() async throws {
         for (src, f) in m.availableScales where src != .markers {
             say(String(format: "  vs %@: ×%.5f (difference %.2f%%)", src.rawValue, f, (m.scaleDifference(src, .markers) ?? 0) * 100))
         }
+        if let warning = SheetSizeEvidence(m)?.warning { say("  " + warning) }
 
     case "stl":
         let (folder, _) = try openSession(try rest.url(0))
