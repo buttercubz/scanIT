@@ -39,6 +39,38 @@ struct CapturedPhoto: @unchecked Sendable {
     var uprightSize: PixelSize
     /// Intrínsecos conocidos aunque no haya profundidad (cámara simulada).
     var intrinsics: CameraIntrinsics?
+    /// Exposición real de la foto (s), de sus metadatos: para saber si el bloqueo se respetó.
+    var exposureSeconds: Double? = nil
+}
+
+extension CapturedDepth {
+    /// Distancia a la pieza (m) en una foto de la frontal. Según el iPhone el mapa viene en metros o en disparidad: a
+    /// menos de 80 cm los metros son < 0,8 y la disparidad > 1,4.
+    func partDistance() -> Double? {
+        let values: [Float], width: Int, height: Int
+        switch storage {
+        case .values(let v, let w, let h): (values, width, height) = (v, w, h)
+        case .buffer(let buffer):
+            guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_DepthFloat32 else { return nil }
+            CVPixelBufferLockBaseAddress(buffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+            width = CVPixelBufferGetWidth(buffer); height = CVPixelBufferGetHeight(buffer)
+            let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
+            var v = [Float](repeating: 0, count: width * height)
+            for y in 0..<height {
+                let row = base.advanced(by: y * rowBytes).assumingMemoryBound(to: Float.self)
+                for x in 0..<width { v[y * width + x] = row[x] }
+            }
+            values = v
+        }
+        let center = stride(from: height * 2 / 5, to: height * 3 / 5, by: 3).flatMap { y in
+            stride(from: width * 2 / 5, to: width * 3 / 5, by: 3).map { values[y * width + $0] }
+        }.filter { $0.isFinite && $0 > 0 }.sorted()
+        guard !center.isEmpty else { return nil }
+        let encoding: DepthEncoding = center[center.count / 2] > 1.1 ? .inverseMeters : .meters
+        return encoding.partDistance(values: values, width: width, height: height)
+    }
 }
 
 enum CameraError: LocalizedError {
@@ -112,6 +144,8 @@ protocol CameraSource: AnyObject, Sendable {
     func start()
     func stop()
     func focus(at devicePoint: CGPoint)
+    /// Mide exposición y foco en el centro de la imagen (la pieza) y espera a que se asienten, antes de bloquear.
+    func meterCenter() async
     func lockOptics() async throws -> LockedCameraParameters
     func unlockOptics()
     func capture(mode: CaptureMode, depthShot: Bool) async throws -> CapturedPhoto
@@ -131,5 +165,6 @@ protocol CameraSource: AnyObject, Sendable {
 extension CameraSource {
     func simulatedMotion() -> MotionSnapshot? { nil }
     func setRing(_ ring: CaptureRing) {}
+    func meterCenter() async {}
     func setStatusHandler(_ handler: (@Sendable (CameraStatus) -> Void)?) {}
 }

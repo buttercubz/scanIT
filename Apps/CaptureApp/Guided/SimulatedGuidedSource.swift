@@ -200,6 +200,18 @@ final class SimulatedGuidedSource: GuidedSource {
     /// En el simulador la pieza se sitúa siempre con los vértices de la escena: no hace falta la hoja.
     func locateSheet() async -> SheetPlacement? { nil }
 
+    /// `-simSheetScale 0.94`: como una hoja impresa encogida. `-simPlainPart YES`: pieza oscura y lisa.
+    func sheetMarkersInWorld() async -> [Int: SIMD3<Double>] {
+        let scale = UserDefaults.standard.object(forKey: "simSheetScale") == nil ? 1 : UserDefaults.standard.double(forKey: "simSheetScale")
+        return Dictionary(uniqueKeysWithValues: CalibrationSheet.markers.map { m in
+            (m.id, SIMD3(m.center.x / 1000 * scale, 0, -m.center.y / 1000 * scale))
+        })
+    }
+
+    var appearance: PartAppearance? {
+        UserDefaults.standard.bool(forKey: "simPlainPart") ? PartAppearance(features: 4, brightness: 0.1) : PartAppearance(features: 80, brightness: 0.5)
+    }
+
     /// En la escena se conoce la pieza: sus vértices hacen de los puntos que ARKit vería sobre ella.
     func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate? {
         guard let scene else { return nil }

@@ -53,6 +53,19 @@ public enum DepthEncodingCheck {
         return Vote(inside: m1, outside: m2, says: m1 < m2 ? .meters : .inverseMeters)
     }
 
+    /// Sin fondo con el que comparar (nada detrás a su alcance), por el valor: una pieza escaneada con la frontal está a
+    /// menos de 80 cm, así que en metros vale < 0,8 y en disparidad > 1,4. `nil` con pocos datos.
+    public static func magnitudeVote(values: [Float], width: Int, height: Int, inside: (Int, Int) -> Bool) -> Vote? {
+        var a: [Float] = []
+        for y in 0..<height { for x in 0..<width where inside(x, y) {
+            let v = values[y * width + x]
+            if v.isFinite, v > 0 { a.append(v) }
+        } }
+        guard a.count >= max(20, width * height / 200) else { return nil }
+        let m = median(a)
+        return Vote(inside: m, outside: .nan, says: m > 1.1 ? .inverseMeters : .meters)
+    }
+
     /// Mayoría de votos; `nil` sin votos o con empate.
     public static func decide(_ votes: [Vote]) -> DepthEncoding? {
         let inverse = votes.filter { $0.says == .inverseMeters }.count
@@ -68,14 +81,13 @@ public enum DepthEncodingCheck {
             guard let file = shot.depthFile, let url = try? folder.resolve(file),
                   let (values, w, h) = try? AuxiliaryImageIO.readDepthValues(from: url) else { continue }
             let mask = shot.maskFile.flatMap { try? folder.resolve($0) }.flatMap { readMaskGrid(from: $0, width: w, height: h) }
-            let vote: Vote? = if let mask {
-                Self.vote(values: values, width: w, height: h) { x, y in mask[y * w + x] }
+            let inside: (Int, Int) -> Bool = if let mask {
+                { x, y in mask[y * w + x] }
             } else {
-                Self.vote(values: values, width: w, height: h) { x, y in
-                    abs(Double(x) / Double(w) - 0.5) < 0.2 && abs(Double(y) / Double(h) - 0.5) < 0.2
-                }
+                { x, y in abs(Double(x) / Double(w) - 0.5) < 0.2 && abs(Double(y) / Double(h) - 0.5) < 0.2 }
             }
-            if let vote { votes.append(vote) }
+            if let vote = Self.vote(values: values, width: w, height: h, inside: inside)
+                ?? Self.magnitudeVote(values: values, width: w, height: h, inside: inside) { votes.append(vote) }
         }
         return (decide(votes) ?? .meters, votes)
     }

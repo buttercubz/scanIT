@@ -190,9 +190,11 @@ struct GuidedScreen: View {
             // Cámara, contorno y cúpula comparten el mismo marco (pantalla completa): las proyecciones coinciden con la imagen.
             GeometryReader { geo in
                 ZStack {
-                    CameraBackground(controller: g)
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
+                    Group {
+                        if model.frontPassActive { FrontCameraBackground() } else { CameraBackground(controller: g) }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
                     if g.layers.outline, let image = g.maskImage, g.phase != .finished {
                         Image(decorative: image, scale: 1)
                             .resizable()
@@ -244,7 +246,16 @@ struct GuidedScreen: View {
                 if let error = g.errorText {
                     Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.yellow)
                 }
-                if g.phase == .aiming { SheetStatusChip(controller: g) { sheet = .sheetWizard } }
+                if g.phase == .aiming {
+                    SheetStatusChip(controller: g) { sheet = .sheetWizard }
+                    if let advice = g.partAdvice {
+                        Label(advice, systemImage: "wand.and.sparkles")
+                            .font(.footnote.weight(.medium))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .glassEffect(in: .capsule)
+                    }
+                }
                 if g.lowLight, g.phase == .aiming || g.phase == .scanning {
                     Label(g.iso.map { "Poca luz (ISO \($0)): acércate a una ventana o enciende una lámpara; el flash no ayuda" }
                           ?? "Hay poca luz: acércate a una ventana o enciende una lámpara",
@@ -258,7 +269,7 @@ struct GuidedScreen: View {
                 if g.phase == .aiming, let note = model.processingNote { ProcessingBanner(text: note, done: model.processingDone) }
                 if g.canChooseReach { ReachPicker(controller: g) }
                 HStack(alignment: .bottom) {
-                    if g.layers.radar, g.shutter != nil, g.phase != .finished { DomeRadar(controller: g) }
+                    if g.layers.radar, g.shutter != nil, [.scanning, .paused, .passComplete].contains(g.phase) { DomeRadar(controller: g) }
                     Spacer()
                     MacFeedbackCard { sheet = .macPreview }
                 }
@@ -276,6 +287,10 @@ struct GuidedScreen: View {
             .padding(.bottom, 8)
         }
         .background(.black)
+        // Con la pantalla hacia la pieza, los botones de volumen también disparan.
+        .onCameraCaptureEvent(isEnabled: g.phase == .front, defaultSoundDisabled: true) { event in
+            if event.phase == .ended { Task { await model.captureFromHardwareButton() } }
+        }
         .confirmationDialog("¿Descartar este escaneo?", isPresented: $confirmCancel, titleVisibility: .visible) {
             Button("Descartar \(model.shotCount) fotos", role: .destructive) { g.cancel() }
         } message: {
@@ -358,12 +373,25 @@ struct GuidedScreen: View {
         case .passComplete:
             CompletionCard(
                 title: g.flipped ? "Base completa" : g.canRotateForSkipped ? "Lado accesible completo" : "Cúpula completa",
-                detail: g.flipped ? "\(model.shotCount) fotos en total."
+                detail: !g.domeReview.isClean
+                    ? g.domeReview.issues.map(\.text).joined(separator: ". ") + ". No muevas la pieza todavía."
+                    : g.flipped ? "\(model.shotCount) fotos en total."
                     : g.canRotateForSkipped
                     ? "\(model.shotCount) fotos; saltaste \(g.skipped.count) puntos. Gira la pieza media vuelta sin moverla de sitio (si está sobre la hoja, gira la hoja con ella) y fotografíalos desde aquí."
-                    : "\(model.shotCount) fotos. Si la base importa, voltea la pieza y haz una pasada más.",
-                symbol: "checkmark.seal.fill",
+                    : "\(model.shotCount) fotos, todas nítidas. "
+                        + (g.frontReason.map { "\($0): sigue con TrueDepth sin mover la pieza." } ?? "Si la base importa, voltea la pieza y haz una pasada más."),
+                symbol: g.domeReview.isClean ? "checkmark.seal.fill" : "exclamationmark.triangle.fill",
                 lead: {
+                    if !g.blurryTargets.isEmpty {
+                        Button { g.repeatBlurry() } label: {
+                            Label(g.blurryTargets.count == 1 ? "Repetir la foto movida" : "Repetir las \(g.blurryTargets.count) movidas",
+                                  systemImage: "arrow.counterclockwise").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.glassProminent)
+                    }
+                    if g.canUseFront, !g.flipped, !g.frontStarted {
+                        FrontPassButton(recommended: g.frontReason != nil) { g.prepareFrontPass() }
+                    }
                     if g.canRotateForSkipped {
                         Button { g.rotatePart() } label: {
                             Label("Girar la pieza y completar", systemImage: "arrow.trianglehead.clockwise.rotate.90").frame(maxWidth: .infinity)
@@ -372,6 +400,41 @@ struct GuidedScreen: View {
                     }
                 }
             ) {
+                if !g.flipped {
+                    Button { g.flipPart() } label: { Label("Voltear", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") }
+                        .buttonStyle(.glass)
+                }
+                Button { g.finish() } label: { Label("Terminar", systemImage: "checkmark").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glassProminent)
+            }
+        case .turnPhone:
+            CompletionCard(title: "Gira el teléfono",
+                           detail: "La pantalla, mirando a la pieza, a un palmo (15–25 cm). Rodéala despacio y párate un momento en cada vista: te guío con la voz, y vibra en cada foto. No muevas la pieza.",
+                           symbol: "arrow.trianglehead.2.clockwise.rotate.90.camera") {
+                Button { g.endFrontPass() } label: { Text("Saltar") }.buttonStyle(.glass)
+                Button { g.startFrontPass() } label: {
+                    Label(g.frontReady ? "Empezar" : "Abriendo la cámara…", systemImage: "faceid").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(!g.frontReady)
+            }
+        case .front:
+            VStack(spacing: 12) {
+                FrontPassProgress(guide: g.frontGuide, distance: g.frontGuide.lastDistance)
+                Button { g.endFrontPass() } label: { Label("Terminar TrueDepth", systemImage: "checkmark").frame(maxWidth: .infinity) }
+                    .buttonStyle(.glassProminent).controlSize(.extraLarge)
+            }
+        case .review:
+            CompletionCard(title: g.finalReview.isClean ? "Todo listo" : "Antes de recoger la pieza",
+                           detail: g.finalReview.isClean
+                               ? "\(model.shotCount) fotos en un solo escaneo. Ya puedes recoger la pieza, o voltearla para fotografiar la base."
+                               : g.finalReview.issues.map(\.text).joined(separator: "\n"),
+                           symbol: g.finalReview.isClean ? "checkmark.seal.fill" : "checklist",
+                           lead: {
+                               if g.canUseFront, !g.frontGuide.isComplete {
+                                   FrontPassButton(recommended: g.frontReason != nil, resuming: g.frontStarted) { g.prepareFrontPass() }
+                               }
+                           }) {
                 if !g.flipped {
                     Button { g.flipPart() } label: { Label("Voltear", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") }
                         .buttonStyle(.glass)
@@ -441,6 +504,12 @@ struct SheetStatusChip: View {
         if controller.sheetVisible {
             if controller.flipped {
                 chip("Retira la hoja: con la pieza volteada ya no sirve", symbol: "exclamationmark.triangle", tint: .orange)
+            } else if let size = controller.sheetSize {
+                Button(action: openWizard) {
+                    chip(String(format: "La hoja parece impresa al %.0f %%: mídela con regla", size * 100), symbol: "ruler", tint: .orange)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Abre el asistente para medir la hoja; sin esto todo el escaneo sale con otro tamaño")
             } else if model.sheetReady {
                 chip("Hoja de calibración detectada · escala ±0,2 %", symbol: "checkmark.seal.fill", tint: .green)
             } else {
@@ -477,6 +546,66 @@ struct ProcessingBanner: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 9)
             .glassEffect(in: .capsule)
+    }
+}
+
+/// Vista de la cámara frontal en la pasada TrueDepth.
+struct FrontCameraBackground: View {
+    @Environment(CaptureModel.self) private var model
+
+    var body: some View {
+        if let session = model.camera.captureSession {
+            CameraPreview(session: session) { _ in }
+        } else if let image = model.simulatedPreview {
+            Image(decorative: image, scale: 1).resizable().scaledToFill()
+        } else {
+            Color.black
+        }
+    }
+}
+
+/// Entrada a la pasada TrueDepth: destacada si aporta a esta pieza, discreta si no.
+struct FrontPassButton: View {
+    var recommended: Bool
+    var resuming = false
+    var action: () -> Void
+
+    var body: some View {
+        let label = Label(resuming ? "Completar TrueDepth" : "Seguir con TrueDepth", systemImage: "faceid").frame(maxWidth: .infinity)
+        if recommended {
+            Button(action: action) { label }.buttonStyle(.glassProminent)
+        } else {
+            Button(action: action) { label }.buttonStyle(.glass)
+        }
+    }
+}
+
+/// Avance de la pasada TrueDepth, en grande: se mira de reojo o en el Mac.
+struct FrontPassProgress: View {
+    var guide: FrontPassGuide
+    var distance: Double?
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Text("\(guide.completed) de \(guide.total)").font(.system(size: 54, weight: .bold, design: .rounded)).monospacedDigit()
+            HStack(spacing: 16) {
+                ForEach(DomeBand.allCases, id: \.self) { band in
+                    VStack(spacing: 4) {
+                        ProgressView(value: Double(guide.done(band)), total: Double(max(1, guide.goals[band] ?? 1)))
+                            .tint(guide.currentBand == band ? .accentColor : .green)
+                        Text("\(band.displayName) \(guide.done(band))/\(guide.goals[band] ?? 0)").font(.caption.monospacedDigit())
+                    }
+                }
+            }
+            if let distance {
+                Text(String(format: "A %.0f cm", distance * 100)).font(.callout.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(FrontPassGuide.goodDistance.contains(distance) ? .green : .orange)
+            }
+        }
+        .padding(18)
+        .frame(maxWidth: .infinity)
+        .glassEffect(in: RoundedRectangle(cornerRadius: 28))
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -1119,6 +1248,11 @@ struct SettingsView: View {
                 }
 
                 if model.captureStyle == .guided {
+                    Section {
+                        Toggle(isOn: $guided.voiceEnabled) { Label("Guía por voz", systemImage: "speaker.wave.2") }
+                    } footer: {
+                        Text("En la pasada TrueDepth la pantalla mira a la pieza: la voz dice si acercarte, subir o seguir rodeando.")
+                    }
                     Section("Capas") {
                         Toggle(isOn: $guided.layers.outline) { Label("Contorno de la pieza", systemImage: "lasso") }
                         Toggle(isOn: $guided.layers.dome) { Label("Cúpula de puntos", systemImage: "circle.dotted") }

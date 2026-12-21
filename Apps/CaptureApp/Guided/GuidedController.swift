@@ -24,8 +24,14 @@ final class GuidedController {
         case locating
         case scanning
         case paused
-        /// Cúpula completa: voltear la pieza o terminar.
+        /// Cúpula completa: repetir lo movido, seguir con TrueDepth, voltear la pieza o terminar.
         case passComplete
+        /// Pasada TrueDepth: explica que hay que girar el teléfono mientras se abre la cámara frontal.
+        case turnPhone
+        /// Pasada TrueDepth en marcha (guiada por voz: la pantalla mira a la pieza).
+        case front
+        /// Antes de recoger la pieza: qué salió mal y qué se puede repetir.
+        case review
         /// Terminado: se está sincronizando o ya está en el Mac.
         case finished
     }
@@ -58,6 +64,42 @@ final class GuidedController {
     private(set) var iso: Int?
     /// Cuándo se avisó de que no se encuentra la pieza: un segundo «Empezar» poco después sigue igualmente.
     private var blindStartAskedAt: Date?
+    // MARK: Captura única
+    let voice = VoiceGuide()
+    var voiceEnabled = VoiceGuide.isEnabled {
+        didSet { voice.enabled = voiceEnabled }
+    }
+    private(set) var frontGuide = FrontPassGuide()
+    /// Se hizo (o se empezó) la pasada TrueDepth en este escaneo.
+    private(set) var frontStarted = false
+    private(set) var frontReady = false
+    @ObservationIgnored private var frontNudge: Task<Void, Never>?
+    @ObservationIgnored private var lastFrontShot = Date()
+    /// Puntos de la pasada cuya foto salió poco nítida.
+    private(set) var blurryTargets: Set<Int> = []
+    /// Cuánto se movió la hoja (con la pieza encima) entre el principio y el final de la cúpula.
+    private(set) var sheetShift: (meters: Double, degrees: Double)?
+    /// Tamaño real de la hoja impresa frente a sus medidas (solo si se aparta claramente).
+    private(set) var sheetSize: Double?
+    @ObservationIgnored private var sheetCheck = SheetSizeCheck()
+    /// Consejo sobre la pieza antes de empezar (lisa, oscura) y si TrueDepth ayudaría.
+    private(set) var partAdvice: String?
+    @ObservationIgnored private var appearances: [PartAppearance] = []
+    @ObservationIgnored private var sheetSeen = false
+
+    private var appearance: PartAppearance? {
+        guard appearances.count >= 4 else { return nil }
+        return PartAppearance(features: appearances.map(\.features).sorted()[appearances.count / 2],
+                              brightness: appearances.map(\.brightness).sorted()[appearances.count / 2])
+    }
+    var canUseFront: Bool { model?.hasTrueDepth == true }
+    var frontReason: String? { canUseFront ? PartAppearance.frontPassReason(appearance, hasSheet: sheetSeen) : nil }
+    /// Lo que conviene repetir de la cúpula, con la pieza aún en su sitio.
+    var domeReview: CaptureReview { CaptureReview(blurry: Array(blurryTargets), shift: sheetShift) }
+    var finalReview: CaptureReview {
+        CaptureReview(shift: sheetShift, exposureLost: model?.exposureLostShots ?? 0, front: frontStarted ? frontGuide : nil)
+    }
+
     /// La hoja de calibración está a la vista (≥ 2 marcadores) mientras se apunta.
     private(set) var sheetVisible = false
     private var sheetTask: Task<Void, Never>?
@@ -160,6 +202,8 @@ final class GuidedController {
         notify.notificationOccurred(.success)
         phase = .passComplete
         source?.follow(nil)
+        measureSheetShift()
+        voice.say(canTurnPart ? "Giro listo. Mira la pantalla" : "Listo. Mira la pantalla", now: true)
         if canTurnPart {
             let done = "Giro \(turn + 1) listo"
             model?.say("\(done): faltan \(remainingInPart) puntos. \(turnInstruction)")
@@ -283,6 +327,12 @@ final class GuidedController {
                     let mask = await source.detectObject(focus: self.focus, expected: self.phase == .aiming ? nil : expected,
                                                          previous: previous)
                     self.mask = mask
+                    if self.phase == .aiming, mask != nil, let a = source.appearance {
+                        self.appearances.append(a)
+                        if self.appearances.count > 12 { self.appearances.removeFirst() }
+                        let advice = self.appearance?.advice
+                        if advice != self.partAdvice { self.partAdvice = advice }
+                    }
                     self.maskImage = mask?.overlayImage(red: 0.25, green: 0.7, blue: 1)
                 }
                 try? await Task.sleep(for: .milliseconds(interval))
@@ -299,6 +349,14 @@ final class GuidedController {
                 if self.phase == .aiming {
                     let visible = CalibrationSheet.isDetected(markerIDs: await source.detectSheet())
                     if visible != self.sheetVisible { self.sheetVisible = visible }
+                    if visible, !self.flipped {
+                        self.sheetSeen = true
+                        let info = self.model?.sheetProfile
+                        self.sheetCheck.add(world: await source.sheetMarkersInWorld(), nominal: CalibrationSheet.centers(
+                            measuredHorizontal: info?.measuredHorizontalMillimeters, measuredVertical: info?.measuredVerticalMillimeters))
+                        let size: Double? = if case .wrongSize(let s) = self.sheetCheck.verdict { (s * 100).rounded() / 100 } else { nil }
+                        if size != self.sheetSize { self.sheetSize = size }
+                    }
                 }
                 try? await Task.sleep(for: .seconds(1))
             }
@@ -472,7 +530,11 @@ final class GuidedController {
 
     /// Segunda pasada con la pieza volteada (para la base). ARKit empieza un mundo nuevo y hay que volver a fijarla.
     func flipPart() {
-        guard phase == .passComplete else { return }
+        guard phase == .passComplete || phase == .review else { return }
+        // Tras la pasada TrueDepth, ARKit está parado.
+        if !active { activate() }
+        blurryTargets = []
+        sheetShift = nil
         pass += 1
         flipped = true
         shutter = nil
@@ -482,7 +544,119 @@ final class GuidedController {
         model?.say("Voltea la pieza, apunta a ella y toca «Seguir»")
     }
 
+    // MARK: Pasada TrueDepth y revisión
+
+    /// Vuelve a pedir los puntos cuya foto salió movida (la pieza sigue en su sitio y ARKit en el mismo mundo).
+    func repeatBlurry() {
+        guard phase == .passComplete, active, shutter != nil, !blurryTargets.isEmpty else { return }
+        let targets = blurryTargets
+        blurryTargets = []
+        model?.discardGuidedShots(pass: pass, targets: targets)
+        doneInPart.subtract(targets)
+        shutter?.reopen(targets)
+        phase = .scanning
+        model?.say("Repite \(targets.count == 1 ? "1 foto" : "\(targets.count) fotos"): sigue la cúpula")
+    }
+
+    /// Cuánto se movió la hoja desde que se empezó (solo si sigue a la vista y no se giró nada a propósito).
+    private func measureSheetShift() {
+        guard let reference = sheetReference, turn == 0, !flipped, let source else { return }
+        Task {
+            guard let now = await source.locateSheet() else { return }
+            let d = now.center - reference.placement.center
+            sheetShift = (hypot(d.x, d.z), abs(now.turnDegrees(since: reference.placement)))
+        }
+    }
+
+    /// Para ARKit y abre la cámara frontal en el mismo escaneo; mientras, la pantalla explica qué hacer.
+    func prepareFrontPass() {
+        guard phase == .passComplete || phase == .review, canUseFront, let model else { return }
+        if !frontStarted { frontGuide = FrontPassGuide(reach: reach) }
+        frontReady = false
+        phase = .turnPhone
+        deactivate()
+        maskImage = nil
+        voice.say("Ahora con la cámara frontal. Toca empezar y gira el teléfono: la pantalla, hacia la pieza", now: true)
+        Task {
+            // ARKit suelta la cámara al pausarse, pero no al instante.
+            try? await Task.sleep(for: .milliseconds(400))
+            do {
+                try await model.enterFrontPass()
+                frontReady = true
+            } catch is CancellationError {
+                return
+            } catch {
+                model.say("No se pudo abrir la cámara frontal: \(error.localizedDescription)", warning: true)
+                phase = .review
+            }
+        }
+    }
+
+    func startFrontPass() {
+        guard phase == .turnPhone, frontReady, let model else { return }
+        frontStarted = true
+        lastFrontShot = Date()
+        phase = .front
+        model.armFrontPass()
+        if let band = frontGuide.currentBand { model.camera.setRing(band.ring(flipped: false)) }
+        voice.say("Gira la pantalla hacia la pieza, a un palmo de distancia. Rodéala despacio y párate un momento en cada vista", now: true)
+        frontNudge?.cancel()
+        frontNudge = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, self.phase == .front else { return }
+                // Sin fotos nuevas un rato: se dice qué falta con la inclinación de ahora.
+                if Date().timeIntervalSince(self.lastFrontShot) > 7 {
+                    self.voice.say(self.frontAdvice.spoken, every: 9)
+                }
+            }
+        }
+    }
+
+    var frontAdvice: FrontPassGuide.Advice { frontGuide.advice(elevationDegrees: model?.live?.elevationDegrees ?? -20) }
+
+    /// Una foto de la frontal quedó guardada en el escaneo.
+    func frontShotStored(elevationDegrees: Double, distance: Double?) {
+        guard phase == .front else { return }
+        lastFrontShot = Date()
+        let before = frontGuide.currentBand
+        frontGuide.record(elevationDegrees: elevationDegrees, distance: distance)
+        guard let band = frontGuide.currentBand else {
+            notify.notificationOccurred(.success)
+            voice.say(FrontPassGuide.Advice.complete.spoken, now: true)
+            endFrontPass()
+            return
+        }
+        if band != before {
+            notify.notificationOccurred(.success)
+            model?.camera.setRing(band.ring(flipped: false))
+        }
+        let advice = frontGuide.advice(elevationDegrees: elevationDegrees)
+        // La distancia y el cambio de altura se dicen al momento; el «sigue rodeando», de vez en cuando.
+        if case .keepGoing(_, let n) = advice {
+            if n % 4 == 0 { voice.say(advice.spoken) }
+        } else {
+            voice.say(advice.spoken, every: 4, now: band != before)
+        }
+    }
+
+    /// Cierra la cámara frontal (completa o a medias) y pasa a la revisión.
+    func endFrontPass() {
+        frontNudge?.cancel()
+        frontNudge = nil
+        model?.exitFrontPass()
+        phase = .review
+    }
+
+    private func leaveFrontPass() {
+        frontNudge?.cancel()
+        frontNudge = nil
+        voice.stop()
+        model?.exitFrontPass()
+    }
+
     func finish() {
+        leaveFrontPass()
         source?.follow(nil)
         model?.finishScan()
         phase = .finished
@@ -497,6 +671,16 @@ final class GuidedController {
     /// Lista para una pieza nueva.
     func reset() {
         let newWorld = pass > 1
+        leaveFrontPass()
+        frontGuide = FrontPassGuide()
+        frontStarted = false
+        blurryTargets = []
+        sheetShift = nil
+        sheetCheck = SheetSizeCheck()
+        sheetSize = nil
+        sheetSeen = false
+        appearances = []
+        partAdvice = nil
         shutter = nil
         pass = 1
         pendingRotation = nil
@@ -513,6 +697,8 @@ final class GuidedController {
         lastCapturedTarget = nil
         source?.unlockOptics()
         source?.follow(nil)
+        // Tras la pasada TrueDepth ARKit está parado: vuelve para la pieza siguiente.
+        if !active, model?.captureStyle == .guided { activate() }
         if newWorld { source?.resetWorld() }
         phase = .aiming
     }
@@ -593,10 +779,14 @@ final class GuidedController {
                 lastFocusTime = Date()
             }
             let shot = try await source.capture()
-            if case .retry(let message) = model.sharpnessVerdict(shot.photo) {
+            switch model.sharpnessVerdict(shot.photo) {
+            case .retry(let message):
                 shutter?.shotRejected()
                 model.say(message, warning: true)
                 return
+            // Se guarda, pero al acabar la cúpula se ofrece repetirla.
+            case .soft: blurryTargets.insert(target.id)
+            case .ok: blurryTargets.remove(target.id)
             }
             let band = target.band
             let view = CaptureDome.direction(camera: shot.position, center: shutter?.center ?? shot.position + shot.forward * 0.3)
@@ -665,6 +855,9 @@ final class GuidedController {
         case .passComplete:
             if canTurnPart { return "Giro \(turn + 1) de \(turnsTotal) listo" }
             return flipped ? "Base completa" : skipped.isEmpty || isTurning ? "Cúpula completa" : "Lado accesible completo"
+        case .turnPhone: return "Gira el teléfono"
+        case .front: return frontAdvice.spoken
+        case .review: return "Antes de recoger la pieza"
         case .finished: return "Escaneo terminado"
         case .scanning: break
         }
@@ -691,6 +884,9 @@ final class GuidedController {
         case .aiming: return "viewfinder"
         case .locating: return "ruler"
         case .paused: return "pause"
+        case .turnPhone: return "arrow.trianglehead.2.clockwise.rotate.90.camera"
+        case .front: return "faceid"
+        case .review: return "checklist"
         case .passComplete, .finished: return "checkmark.circle"
         case .scanning: break
         }

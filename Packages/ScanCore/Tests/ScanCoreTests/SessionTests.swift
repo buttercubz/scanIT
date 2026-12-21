@@ -198,6 +198,13 @@ struct DepthEncodingTests {
         let i = DepthEncodingCheck.Vote(inside: 5, outside: 1.4, says: .inverseMeters)
         #expect(DepthEncodingCheck.decide([i, i, m]) == .inverseMeters)
         #expect(DepthEncodingCheck.decide([i, m]) == nil && DepthEncodingCheck.decide([]) == nil)
+        // Solo la pieza (nada detrás al alcance del sensor): decide el valor.
+        for truth in [DepthEncoding.meters, .inverseMeters] {
+            let s = Self.scene(truth)
+            let alone = s.values.enumerated().map { i, v in s.inside(i % s.w, i / s.w) ? v : Float.nan }
+            #expect(DepthEncodingCheck.vote(values: alone, width: s.w, height: s.h, inside: s.inside) == nil)
+            #expect(DepthEncodingCheck.magnitudeVote(values: alone, width: s.w, height: s.h, inside: s.inside)?.says == truth)
+        }
         // Pieza y fondo a la misma distancia: no vota.
         let flat = [Float](repeating: 0.5, count: 60 * 80)
         #expect(DepthEncodingCheck.vote(values: flat, width: 60, height: 80, inside: Self.scene(.meters).inside) == nil)

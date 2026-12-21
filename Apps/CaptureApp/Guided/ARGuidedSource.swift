@@ -144,7 +144,40 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         // Los códigos de la hoja vistos hace poco: lo que los contenga es la hoja, no la pieza.
         if let sheet = lastSheet, frame.timestamp - sheet.time < 1.5 { hint.background = Array(sheet.centers.values) }
         let buffer = PixelBufferBox(frame.capturedImage)
-        return try? await PartSegmenter.segment(buffer.buffer, orientation: .right, hint: hint, context: context)?.mask
+        let mask = try? await PartSegmenter.segment(buffer.buffer, orientation: .right, hint: hint, context: context)?.mask
+        if let mask { appearance = Self.appearance(of: mask, frame: frame, buffer: buffer) }
+        return mask
+    }
+
+    private(set) var appearance: PartAppearance?
+
+    /// Puntos de ARKit dentro de la silueta y brillo mediano de la pieza (plano de luma del fotograma).
+    private static func appearance(of mask: LiveObjectMask, frame: ARFrame, buffer: PixelBufferBox) -> PartAppearance? {
+        let camera = frame.camera, view = camera.viewMatrix(for: .portrait)
+        let viewport = CGSize(width: mask.width, height: mask.height)
+        var features = 0
+        for p in frame.rawFeaturePoints?.points ?? [] where (view * SIMD4(p, 1)).z < 0 {
+            let s = camera.projectPoint(p, orientation: .portrait, viewportSize: viewport)
+            if mask.contains(x: Int(s.x), y: Int(s.y)) { features += 1 }
+        }
+        let image = buffer.buffer
+        guard CVPixelBufferGetPlaneCount(image) > 0 else { return nil }
+        CVPixelBufferLockBaseAddress(image, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(image, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddressOfPlane(image, 0) else { return nil }
+        let w = CVPixelBufferGetWidthOfPlane(image, 0), h = CVPixelBufferGetHeightOfPlane(image, 0)
+        let rowBytes = CVPixelBufferGetBytesPerRowOfPlane(image, 0), luma = base.assumingMemoryBound(to: UInt8.self)
+        var values: [UInt8] = []
+        for my in stride(from: 0, to: mask.height, by: 2) {
+            for mx in stride(from: 0, to: mask.width, by: 2) where mask.contains(x: mx, y: my) {
+                // Vertical (u, v) → imagen del sensor (x, y): x = v, y = 1 − u.
+                let x = min(w - 1, my * w / mask.height), y = min(h - 1, (mask.width - 1 - mx) * h / mask.width)
+                values.append(luma[y * rowBytes + x])
+            }
+        }
+        guard values.count >= 30 else { return nil }
+        values.sort()
+        return PartAppearance(features: features, brightness: Double(values[values.count / 2]) / 255)
     }
 
     /// La cámara de ARKit como la de una foto guiada (vertical), para proyectar con `ShotCamera`.
@@ -181,9 +214,11 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         return Set(sightings.map(\.id))
     }
 
-    func locateSheet() async -> SheetPlacement? {
+    func locateSheet() async -> SheetPlacement? { CalibrationSheet.place(markers: await sheetMarkersInWorld()) }
+
+    func sheetMarkersInWorld() async -> [Int: SIMD3<Double>] {
         if lastSheet.map({ (session.currentFrame?.timestamp ?? 0) - $0.time > 1.5 }) ?? true { _ = await detectSheet() }
-        guard let sheet = lastSheet, sheet.centers.count >= 2 else { return nil }
+        guard let sheet = lastSheet, sheet.centers.count >= 2 else { return [:] }
         // Rayo desde cada marcador contra la mesa (los códigos dan a ARKit textura de sobra para estimar el plano).
         var world: [Int: SIMD3<Double>] = [:]
         for (id, c) in sheet.centers {
@@ -193,7 +228,7 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
                 world[id] = SIMD3(Double(t.x), Double(t.y), Double(t.z))
             }
         }
-        return CalibrationSheet.place(markers: world)
+        return world
     }
 
     func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate? {

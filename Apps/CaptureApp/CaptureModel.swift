@@ -132,7 +132,9 @@ final class CaptureModel {
 
     /// Fuente de la profundidad de las fotos manuales de ahora.
     var activeDepthSource: DepthSource {
-        if useTrueDepth && hasTrueDepth { return .truedepth }
+        if frontPassActive { return .truedepth }
+        // La elección de la frontal es del modo manual: las fotos de la cúpula son de la cámara trasera.
+        if captureStyle == .manual, useTrueDepth && hasTrueDepth { return .truedepth }
         if useLiDAR && hasLiDAR { return .lidar }
         if useStereo && hasStereo { return .stereo }
         return .none
@@ -179,12 +181,18 @@ final class CaptureModel {
     /// Direcciones de las fotos de la sesión (rumbo relativo + inclinación) por grupo de anillos, para el disparo libre:
     /// la pasada volteada ve otra cara de la pieza y el detalle mira de cerca, así que cada uno solo se compara con los suyos.
     private var viewDirections: [Int: [SIMD3<Double>]] = [:]
-    private static func viewGroup(_ ring: CaptureRing) -> Int { ring == .flipped ? 1 : ring == .detail ? 2 : 0 }
+    /// Las de la frontal aparte: sus vistas no se comparan con las de la cúpula.
+    private static func viewGroup(_ ring: CaptureRing, front: Bool) -> Int { (front ? 10 : 0) + (ring == .flipped ? 1 : ring == .detail ? 2 : 0) }
+    private var currentViews: [SIMD3<Double>] { viewDirections[Self.viewGroup(ring, front: cameraIsFront), default: []] }
 
     /// Disparo libre: con TrueDepth, la pantalla mira a la pieza y no se ve. En vez de anillos y sectores, AUTO dispara
     /// cada vez que el teléfono se para en una vista a más de 20° de todas las fotos hechas (`FreeViews`); el anillo
     /// sigue la inclinación solo para etiquetar las fotos.
-    var freeCapture: Bool { captureStyle == .manual && (cameraIsFront || Self.forceFreeCapture) }
+    var freeCapture: Bool { frontPassActive || captureStyle == .manual && (cameraIsFront || Self.forceFreeCapture) }
+    /// Pasada TrueDepth dentro de un escaneo guiado: la cámara de fotos (frontal) está abierta y ARKit, parado.
+    private(set) var frontPassActive = false
+    /// Fotos que salieron con otra exposición que la bloqueada (en esta pasada).
+    private(set) var exposureLostShots = 0
     /// Solo para pruebas en el simulador (no tiene TrueDepth): `-forceFreeCapture YES`.
     static let forceFreeCapture = UserDefaults.standard.bool(forKey: "forceFreeCapture")
     /// El anillo sigue la inclinación del teléfono (bajo, 45°, superior); volteada y detalle se eligen a mano.
@@ -453,7 +461,7 @@ final class CaptureModel {
             live = nil
         }
         // Anillo según la inclinación (modo manual): lo marcado coincide con lo que se fotografía.
-        if captureStyle == .manual, ringFollowsTilt || freeCapture, let s = snapshot,
+        if captureStyle == .manual && ringFollowsTilt || freeCapture, let s = snapshot,
            let next = ringFollower.update(elevation: s.elevationDegrees, time: ProcessInfo.processInfo.systemUptime, current: ring) {
             ring = next
             selectionHaptic.selectionChanged()
@@ -464,11 +472,13 @@ final class CaptureModel {
             if freeCapture {
                 // El «sector» es el número de fotos: cambia con cada foto guardada, así que no se repite la misma vista
                 // mientras la última aún se guarda. La primera no hace falta hacerla a mano (ni crear antes la sesión).
-                sector = shotCount == 0 && now - autoShutterArmedAt < Self.freeStartDelay ? nil : shotCount
+                let first = frontPassActive ? currentViews.isEmpty : shotCount == 0
+                sector = first && now - autoShutterArmedAt < Self.freeStartDelay ? nil : shotCount
                 // Sin rumbo de referencia solo se dispara la primera (una sesión retomada espera a una foto a mano).
-                covered = yawReference == nil ? shotCount > 0
+                covered = yawReference == nil ? !first
                     : !FreeViews.isNew(FreeViews.direction(yawDegrees: relativeYaw(s.headingDegrees), elevationDegrees: s.elevationDegrees),
-                                       among: viewDirections[Self.viewGroup(ring), default: []])
+                                       among: currentViews,
+                                       minimumSeparationDegrees: frontPassActive ? FrontPassGuide.separationDegrees : FreeViews.minimumSeparationDegrees)
             } else {
                 sector = self.sector(for: s)
                 covered = sector.map { coverage[ring, default: []].contains($0) } ?? true
@@ -498,7 +508,7 @@ final class CaptureModel {
         viewDirections = [:]
         for shot in manifest?.shots ?? [] {
             guard let yaw = shot.yawDegrees, let pitch = shot.pitchDegrees else { continue }
-            viewDirections[Self.viewGroup(shot.ring), default: []].append(FreeViews.direction(yawDegrees: yaw, elevationDegrees: pitch))
+            viewDirections[Self.viewGroup(shot.ring, front: shot.isFrontCamera), default: []].append(FreeViews.direction(yawDegrees: yaw, elevationDegrees: pitch))
         }
         for shot in manifest?.shots ?? [] {
             counts[shot.ring, default: 0] += 1
@@ -572,12 +582,13 @@ final class CaptureModel {
                 autoShutter.configuration = AutoShutter.Configuration()
                 autoShutter.configuration.limitMotionBlur(exposureSeconds: params.exposureDurationSeconds, focalPixels: focalPixels)
             }
-            if let folder, var manifest {
+            // Los ajustes del escaneo son los de la cámara trasera: los de la pasada frontal no los pisan.
+            if let folder, var manifest, !frontPassActive {
                 manifest.camera = params
                 try folder.writeManifest(manifest)
                 store(manifest)
             }
-            say("Óptica bloqueada: foco \(String(format: "%.2f", params.lensPosition)) · 1/\(Int(1 / max(params.exposureDurationSeconds, 0.0001))) s · ISO \(Int(params.iso))")
+            if !frontPassActive { say("Óptica bloqueada: foco \(String(format: "%.2f", params.lensPosition)) · 1/\(Int(1 / max(params.exposureDurationSeconds, 0.0001))) s · ISO \(Int(params.iso))") }
         } catch {
             say(error.localizedDescription, warning: true)
         }
@@ -636,7 +647,10 @@ final class CaptureModel {
                 return
             }
             if folder == nil { try newSession() }
-            if !isLocked { await lockOptics() }
+            if !isLocked {
+                if cameraIsFront { await camera.meterCenter() }
+                await lockOptics()
+            }
             guard let folder, let sessionID = manifest?.sessionID else { return }
             let wantsDepth = nextShotNeedsDepth
             let motionAtShutter = currentMotion()
@@ -651,6 +665,11 @@ final class CaptureModel {
 
             // QA en vivo con MPS (~1024 px en GPU, unos milisegundos): si sale movida se pide repetirla.
             var softWarning: String?
+            if isLocked, let expected = lockedParameters?.exposureDurationSeconds, let actual = photo.exposureSeconds,
+               !ExposureLock.holds(lockedSeconds: expected, photoSeconds: actual) {
+                exposureLostShots += 1
+                softWarning = "salió a 1/\(Int((1 / actual).rounded())) s en vez de 1/\(Int((1 / expected).rounded())): se vuelve a bloquear la exposición"
+            }
             switch sharpnessVerdict(photo) {
             case .retry(let message):
                 autoShutter.allowRetry()
@@ -667,7 +686,12 @@ final class CaptureModel {
                     shot.yawDegrees = self.relativeYaw(m.headingDegrees)
                     shot.pitchDegrees = m.elevationDegrees
                 }
+            }, update: { m in
+                guard self.frontPassActive else { return }
+                if m.depthSource == .none { m.depthSource = .truedepth }
+                if m.depthStrategy == nil { m.depthStrategy = .perPhoto }
             }) else { return }
+            if frontPassActive { guided.frontShotStored(elevationDegrees: shot.pitchDegrees ?? 0, distance: photo.depth?.partDistance()) }
 
             if wantsDepth, shot.depthFile == nil {
                 say("#\(shot.index) guardada, pero sin profundidad \(activeDepthSource.displayName)", warning: true)
@@ -747,6 +771,8 @@ final class CaptureModel {
             shot.depthAccuracy = photo.depth?.accuracy
             shot.depthSource = activeDepthSource == .none ? nil : activeDepthSource
         }
+        // También sin mapa: dice que la foto es de la frontal (gravedad y vistas).
+        if cameraIsFront { shot.depthSource = .truedepth }
         configure(&shot)
         manifest.shots.append(shot)
         update?(&manifest)
@@ -792,6 +818,74 @@ final class CaptureModel {
     }
 
     /// Puntos que se saltaron en la pasada (no se llegaba), para el Mac y el diagnóstico.
+    // MARK: Pasada TrueDepth
+
+    /// Abre la cámara frontal en el escaneo abierto (ARKit ya está parado) y empieza a disparar sola.
+    func enterFrontPass() async throws {
+        guard folder != nil, hasTrueDepth else { throw CameraError.configuration("este iPhone no tiene cámara TrueDepth") }
+        frontPassActive = true
+        do {
+            cameraConfig = try await camera.configure(useLiDAR: false, useStereo: false, useTrueDepth: true)
+        } catch {
+            exitFrontPass()
+            throw error
+        }
+        // «Saltar» mientras se abría la cámara: no se deja encendida.
+        guard frontPassActive else {
+            cameraConfig = nil
+            camera.stop()
+            throw CancellationError()
+        }
+        cameraIsFront = true
+        isLocked = false
+        exposureLostShots = 0
+        // Otra cámara y otra altura: ni la nitidez ni el rumbo de la cúpula sirven de referencia.
+        sharpnessHistory = []
+        blurryInARow = 0
+        yawReference = nil
+        lastFreeCovered = true
+        ring = .low
+        camera.setRing(.low)
+        autoShutter = AutoShutter(configuration: .free())
+        motion.start()
+        updatePreviewHandler()
+        camera.start()
+    }
+
+    /// Empieza a disparar sola: la primera foto espera a que gires el teléfono.
+    func armFrontPass() {
+        autoShutterEnabled = false
+        autoShutterEnabled = true
+    }
+
+    func exitFrontPass() {
+        guard frontPassActive else { return }
+        autoShutterEnabled = false
+        frontPassActive = false
+        camera.setPreviewHandler(nil)
+        camera.unlockOptics()
+        camera.stop()
+        motion.stop()
+        cameraIsFront = false
+        cameraConfig = nil
+        isLocked = false
+        simulatedPreview = nil
+        sharpnessHistory = []
+    }
+
+    /// Repetir puntos de la cúpula: sus fotos (movidas) dejan de contar.
+    func discardGuidedShots(pass: Int, targets: Set<Int>) {
+        guard let folder, var manifest else { return }
+        for i in manifest.shots.indices where manifest.shots[i].arkit?.pass == pass && manifest.shots[i].domeTarget.map(targets.contains) == true {
+            manifest.shots[i].excluded = true
+        }
+        if let i = manifest.guided?.passes.firstIndex(where: { $0.id == pass }) {
+            manifest.guided?.passes[i].capturedTargets.removeAll(where: targets.contains)
+        }
+        try? folder.writeManifest(manifest)
+        store(manifest)
+    }
+
     func updateGuidedSkipped(pass: Int, skipped: [Int]) {
         guard let folder, var manifest, let i = manifest.guided?.passes.firstIndex(where: { $0.id == pass }) else { return }
         manifest.guided?.passes[i].skippedTargets = skipped.isEmpty ? nil : skipped
@@ -1005,7 +1099,7 @@ final class CaptureModel {
     /// La cámara real solo entrega fotogramas mientras hay un Mac enlazado; la simulada, siempre (es la vista previa).
     private func updatePreviewHandler() {
         // En la captura guiada los fotogramas los manda ARKit (`relayPreview`).
-        guard captureStyle == .manual else { camera.setPreviewHandler(nil); return }
+        guard captureStyle == .manual || frontPassActive else { camera.setPreviewHandler(nil); return }
         let simulated = cameraConfig?.isSimulated == true
         guard simulated || link != nil else {
             camera.setPreviewHandler(nil)
@@ -1149,7 +1243,7 @@ final class CaptureModel {
             domeCaptured: guidedActive ? guided.captured.sorted() : nil)
     }
 
-    private var guidedActive: Bool { captureStyle == .guided && guided.shutter != nil }
+    private var guidedActive: Bool { captureStyle == .guided && guided.shutter != nil && !frontPassActive }
 
     /// Manda el estado al Mac si ha cambiado (como mucho ~3 veces por segundo).
     private func pushState(force: Bool = false) {

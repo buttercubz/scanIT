@@ -346,6 +346,12 @@ public struct GuidedShutter: Sendable {
         if referenceDistance == nil { referenceDistance = distance }
     }
 
+    /// Puntos ya hechos que hay que repetir (la foto salió movida): vuelven a estar pendientes.
+    public mutating func reopen(_ ids: some Sequence<Int>) {
+        captured.subtract(ids)
+        steadySince = nil
+    }
+
     /// Un disparo no sirvió (movido): el punto sigue pendiente y se exige otra vez quietud.
     public mutating func shotRejected() { steadySince = nil }
 

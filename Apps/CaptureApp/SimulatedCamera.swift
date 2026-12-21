@@ -34,7 +34,9 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
 
     var hasStereo: Bool { false }
 
-    var hasTrueDepth: Bool { false }
+    /// Hace de cámara frontal: misma escena, con la profundidad en disparidad y el desfase que da la real.
+    var hasTrueDepth: Bool { true }
+    private var front = false
 
     func configure(useLiDAR: Bool, useStereo: Bool, useTrueDepth: Bool) async throws -> CameraConfiguration {
         var options = SyntheticScene.Options()
@@ -43,9 +45,10 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
         lock.withLock {
             self.scene = scene
             self.useLiDAR = useLiDAR
+            self.front = useTrueDepth
         }
         return CameraConfiguration(
-            depthSupport: useLiDAR ? .perPhoto : .none, deviceType: "Simulada", highResDimensions: Self.photoSize,
+            depthSupport: useLiDAR || useTrueDepth ? .perPhoto : .none, deviceType: "Simulada", highResDimensions: Self.photoSize,
             depthShotDimensions: nil, bayerRAWAvailable: false, manualFocus: true, manualExposure: true, isSimulated: true)
     }
 
@@ -106,12 +109,14 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
     }
 
     private func orbit(at date: Date = Date()) -> OrbitState {
-        let (ring, started) = lock.withLock { (self.ring, self.started) }
-        let cycle = Self.holdSeconds + Self.moveSeconds
+        let (ring, started, front) = lock.withLock { (self.ring, self.started, self.front) }
+        // Pasada frontal: el usuario simulado va más ligero.
+        let hold = front ? 0.6 : Self.holdSeconds, move = front ? 0.3 : Self.moveSeconds
+        let cycle = hold + move
         let t = max(0, date.timeIntervalSince(started))
         let step = floor(t / cycle), phase = t - step * cycle
-        let moving = phase > Self.holdSeconds
-        let fraction = moving ? (phase - Self.holdSeconds) / Self.moveSeconds : 0
+        let moving = phase > hold
+        let fraction = moving ? (phase - hold) / move : 0
         let sector = 2 * Double.pi / Double(Self.sectors)
         // Medio sector de desfase: las paradas caen en el centro de cada sector.
         return OrbitState(azimuth: Float((step + fraction + 0.5) * sector), elevation: Self.elevation(for: ring), moving: moving)
@@ -139,7 +144,7 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
     // MARK: - Captura
 
     func capture(mode: CaptureMode, depthShot: Bool) async throws -> CapturedPhoto {
-        let (scene, useLiDAR) = lock.withLock { (self.scene, self.useLiDAR) }
+        let (scene, useLiDAR, front) = lock.withLock { (self.scene, self.useLiDAR, self.front) }
         guard let scene else { throw CameraError.noCamera }
         let o = orbit()
         return try await withCheckedThrowingContinuation { cont in
@@ -150,11 +155,13 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
                     let data = try Self.jpeg(image, focal35: scene.focalLength35mm(width: size.width, height: size.height))
                     let intrinsics = scene.intrinsics(width: size.width, height: size.height)
                     var depth: CapturedDepth?
-                    if depthShot, useLiDAR {
+                    if depthShot, useLiDAR || front {
                         let pose = scene.pose(azimuth: o.azimuth, elevationDegrees: o.elevation)
                         let d = Self.depthSize
-                        depth = CapturedDepth(storage: .values(scene.depth(pose: pose, width: d.width, height: d.height),
-                                                               width: d.width, height: d.height), intrinsics: intrinsics)
+                        var values = scene.depth(pose: pose, width: d.width, height: d.height)
+                        if front { values = values.map { $0 > 0 ? 1 / $0 + DepthEncoding.trueDepthOffset : .nan } }
+                        depth = CapturedDepth(storage: .values(values, width: d.width, height: d.height), intrinsics: intrinsics,
+                                              accuracy: "absolute")
                     }
                     cont.resume(returning: CapturedPhoto(fileData: data, fileExtension: "jpg", preview: nil, previewImage: image,
                                                          depth: depth, uprightSize: size, intrinsics: intrinsics))

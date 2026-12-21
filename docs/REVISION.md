@@ -978,3 +978,24 @@ Cambios:
   tres escaneos. Respecto a la hoja: 0,911 / 0,912 / 0,898 → 0,952 / 0,946 / 0,938. Con ella el bote mide Ø 52,7 mm (53
   nominal). Apunta a una hoja impresa al ~94 %, lo que da un A4 ajustado a Carta (A–B ≈ 132 mm); la medida por los bordes
   del papel daba ~92 %, con un exceso parejo de ~2,5 mm por lado. Falta la medida con regla.
+
+## Captura única: comprobación, cúpula, TrueDepth y revisión en un solo escaneo (petición del usuario)
+
+- **Un escaneo, dos cámaras**: ARKit y la frontal no pueden usar la cámara a la vez. Al completar la cúpula, «Seguir con
+  TrueDepth» para ARKit, abre la frontal y guarda sus fotos en la misma sesión (`CaptureModel.enterFrontPass`), con su
+  profundidad y sin pose de ARKit. Los ajustes de cámara del escaneo siguen siendo los de la trasera.
+- **Guía de la pasada frontal** (`FrontPassGuide`): 12 fotos abajo, 12 a media altura y 6 desde arriba (menos con «Media
+  vuelta» o «Solo de frente»), separadas 15°; distancia buena 14–26 cm, sacada de la profundidad de cada foto. Va por voz
+  (`VoiceGuide`, se apaga en Ajustes), con vibración, y los botones de volumen también disparan.
+- **Antes de empezar**: `SheetSizeCheck` compara dónde ve ARKit los códigos con las medidas de la hoja (avisa si se aparta más
+  de un 4 %) y `PartAppearance` mira cuántos puntos encuentra ARKit en la pieza y su brillo. Los umbrales (12 puntos, brillo
+  0,18) son una primera estimación: falta ajustarlos con el iPhone.
+- **Revisión**: al acabar la cúpula, con la pieza en su sitio, ofrece repetir las fotos movidas (`GuidedShutter.reopen`) y
+  avisa si la hoja se movió (> 15 mm o 5°); al final, resume lo que falta.
+- **Exposición de la frontal**: en el escaneo de las 18.36 se perdió el bloqueo (100 fotos a 1/24 s, ISO 200–640). Ahora se
+  mide sobre la pieza, se comprueba antes de cada foto y se vuelve a aplicar si se perdió (también al conectar la vista en vivo
+  del Mac, que cambia las salidas de la cámara), y si una foto sale con otra exposición se avisa. La causa exacta no está
+  confirmada: hay que verlo en el iPhone.
+- De paso: las fotos de la cúpula ya no pueden quedar marcadas como TrueDepth por tener ese modo elegido en el manual.
+- Simulador: `-simSheetScale 0.94`, `-simPlainPart YES`; la cámara simulada hace también de frontal.
+

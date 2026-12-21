@@ -281,6 +281,33 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         }
     }
 
+    /// Exposición y foco sobre el centro (la pieza), no sobre toda la escena: una pieza oscura sobre la hoja blanca salía
+    /// casi negra (soplador: brillo 31 de 255).
+    func meterCenter() async {
+        focus(at: CGPoint(x: 0.5, y: 0.5))
+        try? await Task.sleep(for: .milliseconds(250))
+        for _ in 0..<12 {
+            let busy = (try? await onQueue { self.device.map { $0.isAdjustingExposure || $0.isAdjustingFocus } ?? false }) ?? false
+            if !busy { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    /// Antes de cada foto: si la exposición bloqueada se perdió (la cámara volvió a automático al añadir la salida de vídeo
+    /// del enlace, tras una interrupción…), se vuelve a aplicar. En un escaneo TrueDepth real las 100 fotos salieron a
+    /// 1/24 s con el ISO cambiando y nadie avisó.
+    private func ensureLock() async {
+        let reapplied = (try? await onQueue { () -> Bool in
+            guard let d = self.device, let p = self.locked else { return false }
+            let automatic = d.exposureMode == .continuousAutoExposure || d.exposureMode == .autoExpose
+            guard automatic || !ExposureLock.holds(lockedSeconds: p.exposureDurationSeconds,
+                                                   photoSeconds: CMTimeGetSeconds(d.exposureDuration)) else { return false }
+            try self.apply(p, to: d)
+            return true
+        }) ?? false
+        if reapplied { try? await Task.sleep(for: .milliseconds(250)) }
+    }
+
     /// Bloqueo óptico total con los valores actuales: foco (lensPosition), exposición (duración + ISO) y balance de blancos.
     /// Así los intrínsecos y el color no cambian entre disparos.
     func lockOptics() async throws -> LockedCameraParameters {
@@ -304,7 +331,7 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             // Cámara frontal (TrueDepth): se sostiene al revés y tiembla más. Exposición de 1/100 s como mucho, subiendo
             // el ISO para que la foto quede igual de clara: nítida aunque la mano no esté del todo quieta. La
             // profundidad infrarroja no depende de esto.
-            if self.isFront, locked.exposureDurationSeconds > Self.frontMaxExposure, locked.iso > 0 {
+            if self.isFront, d.isExposureModeSupported(.custom), locked.exposureDurationSeconds > Self.frontMaxExposure, locked.iso > 0 {
                 let light = locked.exposureDurationSeconds * Double(locked.iso)
                 let iso = min(Double(d.activeFormat.maxISO), light / Self.frontMaxExposure)
                 locked.iso = Float(iso)
@@ -374,6 +401,7 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         let wantsDepth = depthShot && depthSupport != .none
         let switching = wantsDepth && depthSupport == .alternating
         if switching { try await switchTo(depth: true) }
+        await ensureLock()
         do {
             // El Bayer RAW no lleva profundidad: una toma con LiDAR siempre es HEIF.
             let photo = try await captureOnce(mode: wantsDepth ? .heif48 : mode, depth: wantsDepth)
@@ -468,7 +496,11 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         let attached = session.outputs.contains(videoOutput)
         guard wanted != attached, !session.inputs.isEmpty else { return }
         session.beginConfiguration()
-        defer { session.commitConfiguration() }
+        defer {
+            session.commitConfiguration()
+            // Cambiar las salidas puede devolver la exposición a automático.
+            reapplyLock()
+        }
         if wanted {
             guard session.canAddOutput(videoOutput) else { return }
             session.addOutput(videoOutput)
@@ -574,7 +606,9 @@ private final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate, @un
             depth: depth,
             uprightSize: rotated ? PixelSize(width: Int(dims.height), height: Int(dims.width))
                 : PixelSize(width: Int(dims.width), height: Int(dims.height)),
-            intrinsics: depth?.intrinsics
+            intrinsics: depth?.intrinsics,
+            exposureSeconds: ((photo.metadata[kCGImagePropertyExifDictionary as String] as? [String: Any])?[
+                kCGImagePropertyExifExposureTime as String] as? NSNumber)?.doubleValue
         )
     }
 
