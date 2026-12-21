@@ -84,12 +84,15 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         public var seen: [UInt16]
         public var outside: [UInt16]
         public var cameras: Int
+        /// Vértices junto a la base: votos de solo las fotos en las que se ven.
+        public var visible: [Int: (seen: Int, outside: Int)] = [:]
     }
 
     /// Cuenta los votos. `nil` si no hay poses o no hay bastantes fotos con máscara de la pieza.
     /// `poses`: otras poses que las de la sesión (las de una reconstrucción a medias, antes de pedir la malla).
     public static func votes(folder: SessionFolder, manifest: SessionManifest, mesh: TriangleMesh, tableUp: SIMD3<Double>?,
-                             poses: PoseFile? = nil, options: Options = Options()) -> Votes? {
+                             poses: PoseFile? = nil, options: Options = Options(),
+                             band: ((SIMD3<Float>) -> Bool)? = nil) -> Votes? {
         guard let poses = poses ?? (try? Data(contentsOf: folder.posesURL)).flatMap({ try? ScanJSON.decoder().decode(PoseFile.self, from: $0) })
         else { return nil }
         let shots = Dictionary(manifest.activeShots.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
@@ -105,6 +108,14 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         guard silhouettes.count >= options.minimumCameras, silhouettes.count * 2 >= cameras.count else { return nil }
 
         let points = mesh.positions.map { frame.apply($0) }
+        // Junto a la base (`band`), otro recuento con solo las fotos donde el vértice no queda tapado.
+        var visible: [Int: (seen: Int, outside: Int)] = [:]
+        if let band, !mesh.indices.isEmpty {
+            let candidates = mesh.positions.indices.filter { band(mesh.positions[$0]) }
+            let blocker = RayMesh(mesh: TriangleMesh(positions: points.map { SIMD3<Float>($0) }, indices: mesh.indices))
+            visible = Dictionary(uniqueKeysWithValues: zip(candidates, visibleVotes(silhouettes: silhouettes, points: points,
+                                                                                    mesh: blocker, candidates: candidates)))
+        }
         var seen = [UInt16](repeating: 0, count: points.count), outside = [UInt16](repeating: 0, count: points.count)
         for (camera, mask) in silhouettes {
             let w = camera.width, h = camera.height
@@ -116,15 +127,47 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
                 if !mask.inside(u: u, v: v) { outside[i] += 1 }
             }
         }
-        return Votes(seen: seen, outside: outside, cameras: silhouettes.count)
+        return Votes(seen: seen, outside: outside, cameras: silhouettes.count, visible: visible)
+    }
+
+    /// Votos de los vértices `candidates` contando solo las fotos en las que se ven de verdad (la malla no los tapa). Un
+    /// trozo de hoja bajo un voladizo o detrás de la pieza cae «dentro» de la silueta en casi todas las fotos porque la
+    /// pieza lo tapa; donde se ve, está fuera. Una base de verdad, donde se ve, está dentro.
+    static func visibleVotes(silhouettes: [(camera: PartCamera, mask: Raster)], points: [SIMD3<Double>], mesh: RayMesh,
+                             candidates: [Int], slack: Double = 2) -> [(seen: Int, outside: Int)] {
+        var out = [(seen: Int, outside: Int)](repeating: (0, 0), count: candidates.count)
+        out.withUnsafeMutableBufferPointer { buffer in
+            nonisolated(unsafe) let result = buffer
+            DispatchQueue.concurrentPerform(iterations: candidates.count) { n in
+                let p = points[candidates[n]]
+                var seen = 0, outside = 0
+                for (camera, mask) in silhouettes {
+                    guard let px = camera.pixel(p) else { continue }
+                    let u = px.x / camera.width, v = px.y / camera.height
+                    guard u >= 0, v >= 0, u < 1, v < 1 else { continue }
+                    let toPoint = p - camera.center, distance = simd_length(toPoint)
+                    let direction = SIMD3<Float>(toPoint / max(distance, 1e-9))
+                    if let hit = mesh.intersect(origin: SIMD3<Float>(camera.center), direction: direction),
+                       Double(hit.distance) < distance - slack { continue }
+                    seen += 1
+                    if !mask.inside(u: u, v: v) { outside += 1 }
+                }
+                result[n] = (seen, outside)
+            }
+        }
+        return out
     }
 
     /// Qué se quita con esos votos.
     public static func decide(_ votes: Votes, options: Options = Options()) -> [Bool] {
         let minSeen = max(options.minimumViews, votes.cameras / 4)
-        return zip(votes.seen, votes.outside).map { seen, out in
+        var remove = zip(votes.seen, votes.outside).map { seen, out in
             Int(seen) >= minSeen && Double(out) >= options.outsideFraction * Double(seen)
         }
+        for (i, v) in votes.visible where v.seen >= options.minimumViews {
+            remove[i] = Double(v.outside) >= options.outsideFraction * Double(v.seen)
+        }
+        return remove
     }
 
     /// Calcula, guarda y devuelve la limpieza de la reconstrucción actual. Sin máscaras de la pieza, sin poses o si
@@ -138,7 +181,14 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         let alignment = ARKitAlignmentFile.load(folder)
         guard let estimated = PartGeometry.currentCrop(folder: folder, manifest: manifest, alignment: alignment, rawMesh: mesh),
               estimated.enabled,
-              let votes = votes(folder: folder, manifest: manifest, mesh: mesh, tableUp: loaded.tableUp, options: options) else { return nil }
+              let votes = votes(folder: folder, manifest: manifest, mesh: mesh, tableUp: loaded.tableUp, options: options, band: { p in
+                  let q = SIMD3<Double>(p)
+                  return estimated.planes.contains { plane in
+                      guard plane.capsBase, let k = plane.millimetersPerUnit else { return false }
+                      let d = plane.distance(q)
+                      return d > -1 / k && d < baseBandMillimeters / k
+                  }
+              }) else { return nil }
         // mm por unidad del modelo: la hoja si se midió; si no, la escala de ARKit de la pasada principal.
         let primary = manifest.guided?.passes.first { !$0.flipped } ?? manifest.guided?.passes.first
         let k = manifest.markerScale.map { 1000 * $0.factor }

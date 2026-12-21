@@ -17,9 +17,14 @@ public enum DepthEncoding: String, Codable, Sendable, Equatable {
     public func meters(_ values: [Float]) -> [Float] {
         switch self {
         case .meters: values
-        case .inverseMeters: values.map { $0.isFinite && $0 > 0 ? 1 / $0 : 0 }
+        case .inverseMeters: values.map { $0.isFinite && $0 > Self.trueDepthOffset + 0.05 ? 1 / ($0 - Self.trueDepthOffset) : 0 }
         }
     }
+
+    /// Desfase (1/m) de la disparidad TrueDepth: valor = 1/distancia + 0,205. Ajustado contra el plano de la hoja en tres
+    /// escaneos reales (0,224, 0,190 y 0,203, iPhone 15 Plus); no depende de a qué tamaño se imprimiera la hoja. Sin
+    /// restarlo la distancia salía corta, y más cuanto más lejos (−4 % a 20 cm, −8 % a 40 cm).
+    public static let trueDepthOffset: Float = 0.205
 }
 
 public enum DepthEncodingCheck {

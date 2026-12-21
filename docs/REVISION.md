@@ -961,3 +961,20 @@ Cambios:
 - **Tiempo medido** en una pasada limpia de ese escaneo (100 fotos, primera vez): 218 s → 151 s (−31 %), contando los 8 s
   de rehacer las máscaras; de 91–97 fotos con máscara, las malas (IoU < 0,5) bajan de 23 a 6. Reparto actual: orientar
   las fotos ~33 s, malla y texturas ~74 s, intento con máscaras que falla ~14 s, fotos y máscaras 11 s + 8 s.
+
+## Hoja pegada a la base y cuánto aporta TrueDepth (petición del usuario)
+
+- **Hoja pegada bajo un voladizo**: los votos por silueta contaban todas las fotos, y donde la pieza tapaba el trozo de hoja
+  este caía «dentro». Junto a la base (8 mm) ahora solo votan las fotos en las que el vértice se ve
+  (`SilhouetteCarve.visibleVotes`, rayo cámara–vértice contra la malla; 0,7 s). Soplador: la lámina desaparece y la base
+  queda tapada. Bote guiado: 68,4 × 69,9 → 64,3 × 65,6 mm. Hub: mismas medidas.
+- **Precisión de TrueDepth**, medida contra algo conocido, tras calibrar y promediar todas las fotos: error repetible de
+  0,5–0,7 mm en la hoja (plana). En el bote (redondo) la malla sola se aparta 0,24 mm; corregida con la profundidad, 0,31.
+  En las caras del soplador difieren 0,6–0,8 mm (el error del sensor) y donde más discrepan (4 mm, rincón entre mango y
+  cabeza) es la profundidad la que redondea el rincón. **No se fusiona con la malla: la empeoraría.**
+- **Profundidad que recibe RealityKit**: calibrada o con su sesgo da la misma malla. Sin ella, el bote (22 fotos) empeora de
+  0,31 a 1,0 mm de falta de redondez; el soplador (100 fotos) queda igual. Ayuda cuando hay pocas fotos.
+- **Escala TrueDepth**: valor = 1/distancia + 0,205 (`DepthEncoding.trueDepthOffset`), ajustado contra el plano de la hoja en
+  tres escaneos. Respecto a la hoja: 0,911 / 0,912 / 0,898 → 0,952 / 0,946 / 0,938. Con ella el bote mide Ø 52,7 mm (53
+  nominal). Apunta a una hoja impresa al ~94 %, lo que da un A4 ajustado a Carta (A–B ≈ 132 mm); la medida por los bordes
+  del papel daba ~92 %, con un exceso parejo de ~2,5 mm por lado. Falta la medida con regla.

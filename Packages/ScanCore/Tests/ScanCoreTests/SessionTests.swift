@@ -180,7 +180,7 @@ struct DepthEncodingTests {
         var v = [Float](repeating: 0, count: w * h)
         for y in 0..<h { for x in 0..<w {
             let meters: Float = inside(x, y) ? 0.17 : (y < 5 ? .nan : 0.7)
-            v[y * w + x] = encoding == .meters ? meters : 1 / meters
+            v[y * w + x] = encoding == .meters ? meters : 1 / meters + DepthEncoding.trueDepthOffset
         } }
         return (v, w, h, inside)
     }
