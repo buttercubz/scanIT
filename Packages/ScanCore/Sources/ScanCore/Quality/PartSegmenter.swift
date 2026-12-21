@@ -30,6 +30,8 @@ public enum PartSegmenter {
     }
 
     public enum Method: String, Codable, Sendable {
+        /// Recuadro ajustado de la malla (en el Mac, tras reconstruir).
+        case box
         /// Recorte alrededor de donde se esperaba la pieza.
         case region
         /// Recorte alrededor del punto de enfoque (en la imagen entera salía la hoja).

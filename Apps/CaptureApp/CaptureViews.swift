@@ -260,6 +260,7 @@ struct GuidedScreen: View {
                             .glassEffect(in: .capsule)
                     }
                 }
+                if [.aiming, .scanning, .paused, .front].contains(g.phase) { LensWarning() }
                 if g.lowLight, g.phase == .aiming || g.phase == .scanning {
                     Label(g.iso.map { "Poca luz (ISO \($0)): acércate a una ventana o enciende una lámpara; el flash no ayuda" }
                           ?? "Hay poca luz: acércate a una ventana o enciende una lámpara",
@@ -533,6 +534,23 @@ struct SheetStatusChip: View {
             .padding(.horizontal, 12).padding(.vertical, 7)
             .glassEffect(.regular.tint(tint.opacity(0.15)), in: .capsule)
             .transition(.opacity.combined(with: .scale))
+    }
+}
+
+/// La lente de la cámara en uso parece sucia. Se quita solo al limpiarla.
+struct LensWarning: View {
+    @Environment(CaptureModel.self) private var model
+
+    var body: some View {
+        if let text = model.lensWarning {
+            Label(text, systemImage: "bubbles.and.sparkles")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.yellow)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .glassEffect(in: .capsule)
+                .transition(.opacity)
+        }
     }
 }
 
@@ -973,6 +991,7 @@ struct ManualScreen: View {
                         .padding(.horizontal, 14).padding(.vertical, 8)
                         .glassEffect(in: .capsule)
                 }
+                LensWarning()
                 Spacer()
                 if model.folder == nil, let note = model.processingNote { ProcessingBanner(text: note, done: model.processingDone) }
                 HStack { Spacer(); MacFeedbackCard { sheet = .macPreview } }

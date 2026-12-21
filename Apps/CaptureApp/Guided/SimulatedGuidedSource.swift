@@ -209,6 +209,9 @@ final class SimulatedGuidedSource: GuidedSource {
         })
     }
 
+    /// `-simDirtyLens YES`: como una lente con una huella (el simulador no puede crear el detector de Vision).
+    func lensSmudge() async -> Float? { UserDefaults.standard.bool(forKey: "simDirtyLens") ? 1 : 0 }
+
     var appearance: PartAppearance? {
         UserDefaults.standard.bool(forKey: "simPlainPart") ? PartAppearance(features: 4, brightness: 0.1) : PartAppearance(features: 80, brightness: 0.5)
     }

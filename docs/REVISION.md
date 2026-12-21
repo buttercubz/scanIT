@@ -1225,3 +1225,51 @@ Medido con la app de verdad (Instruments, `sample`, `footprint`, `leaks`, Thread
 
 **Para la prueba real**: el iPhone apunta cada 10 s memoria, CPU, temperatura y batería, y lo guarda en el escaneo (`usage` en
 `session.json`). Sin medir todavía: un escaneo entero en el iPhone.
+
+## Neural Engine: siluetas con recuadro y aviso de lente sucia (petición del usuario)
+
+**Qué usa ya el ANE** (medido con Instruments › Neural Engine y con el perfil del iPhone 15 Plus): la silueta en vivo, las
+máscaras de las fotos en el Mac, parte de la lectura de los códigos de la hoja y una red de la propia `PhotogrammetrySession`
+(lo decide Apple). Reparar, medir y exportar no son redes: van en CPU y GPU. De los 151 s de proceso del soplador, 147 son la
+reconstrucción de Apple, así que el ANE no acelera el proceso; donde ayuda es en la calidad de las siluetas.
+
+**Siluetas** (`BoxSegmenter`, macOS 27). `GenerateForegroundInstanceMaskRequest` separa «lo que destaca»: con el soplador negro
+delante de un ventilador negro se llevaba los dos. `GenerateIterativeSegmentationRequest` recibe un recuadro y devuelve ese
+objeto. Fotos con solape < 0,85 con la pieza reconstruida:
+
+| | Soplador (99) | Aerosol (96) |
+|---|---|---|
+| Máscaras del iPhone (a ciegas) | 38 | 0 |
+| Método anterior, con la malla | 19 | 0 |
+| Recuadro de la malla | **0** (solape medio 0,889 → 0,939) | 0 (0,949 → 0,951) |
+
+En el hub con cable coge el conector USB entero, que el anterior cortaba. Tarda 7–8 s por 100 fotos (antes 11): van 4 a la vez.
+- El recuadro tiene que ser ajustado: con un 15 % de holgura fallan 12 y con un 30 %, 80. Por eso no se usa con el cilindro del
+  iPhone ni antes de reconstruir, y antes de calcularlo se quitan los restos de hoja pegados a la malla (con ellos fallaban 12).
+- Cada silueta se comprueba con la malla: tiene que llenar el recuadro y contener el 75 % de la pieza. Si no, o si algo falla,
+  esa foto sale con el método anterior.
+- Si las máscaras de antes se salen del recuadro en más del 60 % de las fotos, a la malla le falta un trozo: se usa el método
+  anterior, porque el recuadro lo escondería.
+- El modelo (~50 MB) lo descarga Vision una vez para todo el Mac. Sin red o con macOS 26, método anterior.
+- Dos programas compilando el modelo a la vez (app y servidor MCP) fallan los dos y siguen fallando hasta cerrarse: el primer uso va
+  por turnos (`FirstUse`, cerrojo de archivo).
+- Los escaneos ya procesados rehacen sus siluetas al volver a procesar, una vez. Lo que hizo la IA se conserva igual.
+- La caché de `compare_with_photos` no se enteraba de que las máscaras habían cambiado: ahora sí.
+
+Probado y descartado: puntos de fondo en los códigos de la hoja (68 malas), un solo punto en vez de recuadro (44), recuadro sacado
+de la profundidad TrueDepth (83: el plástico negro devuelve muy poca señal), fundir el borde de los dos métodos (igual, y el doble de
+lento). Con siluetas buenas RealityKit sigue sin poder reconstruir el soplador con máscaras: no era culpa de ellas, sino de que sin el
+fondo la pieza negra no da puntos.
+
+**De paso, un fallo del segundo intento.** Cuando RealityKit no puede con las máscaras se repite sin ellas, acotado a una caja
+sacada de los puntos sueltos. Un aerosol de 207 mm salió de 166: la tapa, brillante, no tenía puntos. La caja incluye ahora también
+el casco visual de las siluetas (`AutoPipeline.maskHull`): 87 × 87 × 246 mm con margen en el aerosol y 113 × 136 × 205 en el soplador.
+
+**Lente sucia** (`LensCheck`, iPhone). `DetectLensSmudgeRequest` viene en el sistema. En 29 fotos reales limpias da 0,00–0,03 y con un
+velo simulado, 0,98–1,00; pero también salta con una imagen movida o muy desenfocada. Por eso:
+- apuntando, se mira un fotograma por segundo y solo con el teléfono quieto; escaneando, en las propias fotos (también con la frontal y
+  en modo manual);
+- avisa con 4 lecturas altas seguidas y se quita con una sola limpia; demostrado que está limpia, mira 1 de cada 6;
+- con la pantalla hacia la pieza lo dice la voz.
+
+**Sin probar**: el aviso con una lente sucia de verdad y su coste en el iPhone (en el simulador, `-simDirtyLens YES`).

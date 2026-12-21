@@ -67,6 +67,8 @@ protocol GuidedSource: AnyObject {
     func sheetMarkersInWorld() async -> [Int: SIMD3<Double>]
     /// Textura y luz de la pieza en la última silueta buscada.
     var appearance: PartAppearance? { get }
+    /// Suciedad de la lente (0…1) en el fotograma actual; `nil` si el teléfono se está moviendo o no se puede saber.
+    func lensSmudge() async -> Float?
     /// Bloquea exposición y balance de blancos. La primera vez mide la exposición sobre `meteringAt` (la pieza), no
     /// sobre toda la escena: una pieza blanca sobre una mesa oscura (o al revés) salía quemada o empastada. Si ya estaba
     /// bloqueada (pasadas siguientes) no se vuelve a medir: mismas luces y color en todas las fotos.
@@ -84,6 +86,7 @@ protocol GuidedSource: AnyObject {
 extension GuidedSource {
     var minimumFocusDistance: Double? { nil }
     var appearance: PartAppearance? { nil }
+    func lensSmudge() async -> Float? { nil }
     func sheetMarkersInWorld() async -> [Int: SIMD3<Double>] { [:] }
     func follow(_ hint: GuidedShutter.Hint?) {}
     func focus(on point: SIMD3<Double>, wait: Bool) async {}

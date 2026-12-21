@@ -12,8 +12,8 @@ public enum ForegroundMasker {
     /// Lado largo al que se decodifica la foto para generar la máscara (el Mac la reescala al tamaño de la muestra).
     public static let maskLongSide = 2048
 
-    /// Genera la máscara de una foto del disco, girada a vertical. Devuelve `nil` si Vision no ve primer plano.
-    public static func mask(forImageAt url: URL) async throws -> CVPixelBuffer? {
+    /// Una foto del disco, girada a vertical, a `maskLongSide`.
+    public static func decode(_ url: URL) throws -> CGImage {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -21,20 +21,13 @@ public enum ForegroundMasker {
                   kCGImageSourceThumbnailMaxPixelSize: maskLongSide,
               ] as CFDictionary)
         else { throw ScanCoreError.imageDecodingFailed(url.lastPathComponent) }
-        return try await mask(for: image)
+        return image
     }
 
     /// Máscara de la pieza (no de la hoja): Vision sobre un recorte alrededor de `hint.region` (donde la estimó la
     /// captura guiada). Con `findSheet`, los códigos de la hoja que se lean en la foto marcan el fondo y, si no se sabe
-    /// dónde está la pieza, el centro del recuadro. Mismo tamaño y orientación que `mask(forImageAt:)`.
-    public static func partMask(forImageAt url: URL, hint: PartSegmenter.Hint, findSheet: Bool) async throws -> LiveObjectMask? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                  kCGImageSourceCreateThumbnailFromImageAlways: true,
-                  kCGImageSourceCreateThumbnailWithTransform: true,
-                  kCGImageSourceThumbnailMaxPixelSize: maskLongSide,
-              ] as CFDictionary)
-        else { throw ScanCoreError.imageDecodingFailed(url.lastPathComponent) }
+    /// dónde está la pieza, el centro del recuadro. `image`, de `decode`.
+    public static func partMask(for image: CGImage, hint: PartSegmenter.Hint, findSheet: Bool) async throws -> LiveObjectMask? {
         var hint = hint
         if findSheet, let sightings = try? await MarkerDetector.detect(in: image), !sightings.isEmpty {
             let w = Double(image.width), h = Double(image.height)

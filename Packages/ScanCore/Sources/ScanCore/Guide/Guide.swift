@@ -51,6 +51,7 @@ public enum Guide {
                 points: [
                     "Luz difusa: junto a una ventana sin sol directo, o dos lámparas a los lados. Sin flash: se mueve con el teléfono y cada foto sale iluminada distinta (brillos que cambian de sitio).",
                     "Si la app avisa «Poca luz (ISO …)», busca más luz: con ISO alto la textura sale con ruido y cuesta separar la pieza del fondo (no la escanees a la sombra del monitor).",
+                    "Si avisa de que la lente está sucia, límpiala con un paño suave: una huella pone un velo en todas las fotos y en la pantalla casi no se nota. El aviso se quita solo.",
                     "Piezas brillantes, negras lisas o transparentes: una capa fina de spray mate (o talco). Desconecta los cables.",
                     "Pon la pieza sobre una mesa que puedas rodear, con espacio libre y fondo despejado.",
                     "Piezas pequeñas o lisas: el modo manual a 48 MP (Ajustes) saca más detalle que la captura guiada (12 MP).",
@@ -153,6 +154,7 @@ public enum Guide {
                 "Debajo están los ajustes de reconstrucción (detalle, máscaras…); «Volver a procesar» lo rehace con ellos.",
                 "**Volver a procesar no borra lo que hizo la IA** (ni lo que corregiste tú): la pieza se conserva, recolocada sobre la reconstrucción nueva, y es la que se imprime. Si prefieres la reconstrucción nueva, pulsa «Usar el escaneo nuevo» en el aviso o en la línea de tiempo del panel IA; «Volver aquí…» recupera la de antes.",
                 "Las máscaras de la pieza y su volumen dejan fuera la hoja, la mesa, el suelo y lo que haya alrededor.",
+                "Con macOS 27, al terminar de reconstruir rehace las siluetas sabiendo ya dónde está la pieza: no se lleva lo que haya detrás del mismo color. La primera vez, el Mac descarga un modelo de Apple (unos 50 MB); sin él usa el método anterior.",
                 "En capturas sobre la hoja hechas con una versión anterior del iPhone, el proceso recalcula antes las máscaras de la pieza (las antiguas abrazaban la hoja entera).",
                 "Con esas máscaras, al aislar la pieza también quita los trozos de hoja que se quedan pegados a la base: lo que, en la mayoría de las fotos, cae fuera de la silueta de la pieza.",
             ]),

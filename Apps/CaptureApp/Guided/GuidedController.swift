@@ -105,6 +105,7 @@ final class GuidedController {
     /// La hoja de calibración está a la vista (≥ 2 marcadores) mientras se apunta.
     private(set) var sheetVisible = false
     private var sheetTask: Task<Void, Never>?
+    private var lensTask: Task<Void, Never>?
     /// Estado interno del disparador: cambia en cada fotograma (30 por segundo), así que no se observa. Lo que ven las
     /// vistas (`dome`, `captured`) se copia aparte solo cuando cambia; antes, el mapa y la cúpula se redibujaban 30 veces
     /// por segundo aunque no cambiara nada.
@@ -303,6 +304,7 @@ final class GuidedController {
         }
         startMaskLoop()
         startSheetLoop()
+        startLensLoop()
     }
 
     func deactivate() {
@@ -311,6 +313,8 @@ final class GuidedController {
         maskTask = nil
         sheetTask?.cancel()
         sheetTask = nil
+        lensTask?.cancel()
+        lensTask = nil
         source?.stop()
     }
 
@@ -369,6 +373,23 @@ final class GuidedController {
                     }
                 }
                 try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    /// Mira si la lente está sucia mientras se apunta: cada segundo hasta que se demuestra limpia y luego cada seis. Ya
+    /// escaneando lo dicen las propias fotos (`MaskWorker`).
+    private func startLensLoop() {
+        lensTask?.cancel()
+        lensTask = Task { [weak self] in
+            var count = 0
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, let source = self.source, let model = self.model else { return }
+                guard self.phase == .aiming, ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue else { continue }
+                count += 1
+                guard model.rearLens.isDue(count), let dirt = await source.lensSmudge(), !Task.isCancelled else { continue }
+                model.lensRead(dirt, front: false)
             }
         }
     }

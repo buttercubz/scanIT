@@ -223,12 +223,42 @@ public enum AutoPipeline {
         }
         let (x, y, z) = (range(0), range(1), range(2))
         var lo = SIMD3(x.0, y.0, z.0), hi = SIMD3(x.1, y.1, z.1)
+        // Donde la pieza es lisa o brillante no hay puntos: un aerosol de 207 mm se quedó en 166 porque la tapa no tenía. Las
+        // siluetas sí la ven entera: se añade lo que cae dentro de ellas en casi todas las fotos.
+        if let hull = maskHull(folder: folder, manifest: manifest, poses: poses, around: (lo, hi)) {
+            lo = simd_min(lo, hull.lo)
+            hi = simd_max(hi, hull.hi)
+        }
         let margin = simd_length(hi - lo) * 0.05
         lo -= SIMD3(repeating: margin)
         hi += SIMD3(repeating: margin)
         var corners: [SIMD3<Float>] = []
         for cx in [lo.x, hi.x] { for cy in [lo.y, hi.y] { for cz in [lo.z, hi.z] { corners.append(SIMD3(cx, cy, cz)) } } }
         return .init(corners: corners, source: "máscaras")
+    }
+
+    /// Caja del casco visual: los centros de una rejilla alrededor de `around` que caen dentro de la silueta en casi todas
+    /// las fotos que los ven. Una silueta que se lleva algo del fondo no la agranda: en las demás fotos queda fuera.
+    static func maskHull(folder: SessionFolder, manifest: SessionManifest, poses: PoseFile,
+                         around: (lo: SIMD3<Float>, hi: SIMD3<Float>)) -> (lo: SIMD3<Float>, hi: SIMD3<Float>)? {
+        let size = around.hi - around.lo, center = (around.lo + around.hi) / 2
+        // Hasta el doble de la dimensión mayor en cada sentido: lo que falta puede ser casi toda la pieza.
+        let half = simd_max(size, SIMD3(repeating: size.max() * 0.5)) * 1.25
+        let n = 36, cell = half * 2 / Float(n)
+        var points: [SIMD3<Float>] = []
+        points.reserveCapacity(n * n * n)
+        for i in 0..<n { for j in 0..<n { for k in 0..<n {
+            points.append(center - half + cell * (SIMD3(Float(i), Float(j), Float(k)) + 0.5))
+        } } }
+        guard let votes = SilhouetteCarve.votes(folder: folder, manifest: manifest, mesh: TriangleMesh(positions: points, indices: []),
+                                                tableUp: nil, poses: poses) else { return nil }
+        let needed = max(3, votes.cameras / 2)
+        var lo = SIMD3<Float>(repeating: .infinity), hi = -lo
+        for i in points.indices where Int(votes.seen[i]) >= needed && Double(votes.outside[i]) <= 0.1 * Double(votes.seen[i]) {
+            lo = simd_min(lo, points[i] - cell / 2)
+            hi = simd_max(hi, points[i] + cell / 2)
+        }
+        return lo.x.isFinite ? (lo, hi) : nil
     }
 
     /// Acotar la reconstrucción al cilindro del iPhone solo si es de fiar y hace falta. Con máscaras de la pieza en casi
@@ -399,6 +429,9 @@ public enum AutoPipeline {
                     return "se quedan \(kept) de \(total) fotos" + masks
                 }
 
+                // El modelo de las siluetas se descarga y se prepara mientras RealityKit reconstruye: al llegar a él ya está.
+                Task.detached(priority: .utility) { _ = await BoxSegmenter.isReady() }
+
                 try await step(.reconstruct) {
                     // Las máscaras pudieron recalcularse al revisar las fotos (o aparecer donde no había).
                     if let current = try? folder.readManifest() {
@@ -543,9 +576,10 @@ public enum AutoPipeline {
                     guard crop.enabled else { return "desactivado por el usuario" }
                     // Escaneo manual, primera vez: las máscaras se hicieron sin saber dónde estaba la pieza y en parte de las
                     // fotos cogían la hoja o lo que hubiera detrás (soplador real: 23 de 91). Con la malla ya se sabe: se
-                    // rehacen antes de usarlas para quitar restos y ajustar la forma (2 de 99).
+                    // rehacen antes de usarlas para quitar restos y ajustar la forma (2 de 99). Las hechas con el segmentador
+                    // anterior también, una vez: con una pieza negra delante de algo negro se llevaba lo de detrás.
                     var redone = ""
-                    if PartMasks.madeWithoutRegion(folder: folder, manifest: m) {
+                    if PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: await BoxSegmenter.isReady()) {
                         do {
                             let masks = try await PartMasks.regenerate(folder: folder) { n, total in
                                 progress(Progress(stage: .crop, fraction: Stage.crop.span.lowerBound, detail: "Máscaras de la pieza \(n)/\(total)"))

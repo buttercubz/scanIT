@@ -24,8 +24,9 @@ USO
   scanit bench <sesión> --presets full,raw,custom [--masks on,off] [opciones]
   scanit reference [--out pieza.stl] | <sesión>  pieza de referencia: STL para imprimir, o comparar su escaneo con el diseño
   scanit bias <sesión>                        superficie inflada medida sobre la hoja (solo lectura)
-  scanit masks <sesión> [--no-mesh] [--out <carpeta>]
-                                              recalcula las máscaras de la pieza (no de la hoja); con --out
+  scanit masks <sesión> [--no-mesh] [--vision] [--out <carpeta>]
+                                              recalcula las máscaras de la pieza (no de la hoja); --vision usa el
+                                              segmentador anterior; con --out
                                               las deja en esa carpeta sin tocar la sesión
   scanit exact <sesión> <modelo.json> [--fit] [--apply]  modelo de formas exactas: compararlo con las fotos, ajustarlo y usarlo
   scanit mcp [carpeta-de-sesiones]            servidor MCP (stdio): cualquier IA que hable MCP mira, mide, repara y rehace las
@@ -673,7 +674,8 @@ func main() async throws {
     case "masks":
         let folder = SessionFolder(root: try rest.url(0))
         let out = rest.options["out"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-        let report = try await PartMasks.regenerate(folder: folder, useMesh: !rest.flags.contains("no-mesh"), outputDirectory: out) { done, total in
+        let report = try await PartMasks.regenerate(folder: folder, useMesh: !rest.flags.contains("no-mesh"), useBox: !rest.flags.contains("vision"),
+                                                    outputDirectory: out) { done, total in
             if done % 10 == 0 || done == total { say("  \(done)/\(total)") }
         }
         let methods = Dictionary(grouping: report.shots, by: \.method).mapValues(\.count)

@@ -220,6 +220,19 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         return Set(sightings.map(\.id))
     }
 
+    func lensSmudge() async -> Float? {
+        guard let before = session.currentFrame.map({ (time: $0.timestamp, pose: $0.camera.transform) }) else { return nil }
+        try? await Task.sleep(for: .milliseconds(90))
+        // Una imagen movida también parece sucia.
+        guard let frame = session.currentFrame,
+              LensCheck.isSteady(before.pose, frame.camera.transform, seconds: frame.timestamp - before.time) else { return nil }
+        let box = PixelBufferBox(frame.capturedImage), context = context
+        return await Task.detached(priority: .utility) {
+            guard let image = Self.upright(box.buffer, maxSide: CGFloat(LensSmudge.imageLongSide), context: context) else { return nil }
+            return await LensSmudge.confidence(in: image)
+        }.value
+    }
+
     func locateSheet() async -> SheetPlacement? { CalibrationSheet.place(markers: await sheetMarkersInWorld()) }
 
     func sheetMarkersInWorld() async -> [Int: SIMD3<Double>] {

@@ -54,18 +54,22 @@ final class MaskWorker: Sendable {
         /// Dónde se espera la pieza en la foto (captura guiada) y si hay que buscar la hoja.
         var hint = PartSegmenter.Hint()
         var findSheet = false
+        /// Mirar además si la lente está sucia (de paso: la foto ya está decodificada).
+        var checkLens = false
+        var front = false
     }
 
     private let continuation: AsyncStream<Job>.Continuation
 
-    init(onDone: @escaping @Sendable (Job, Result<String?, any Error>) async -> Void) {
+    init(onLens: @escaping @Sendable (Job, Float) async -> Void, onDone: @escaping @Sendable (Job, Result<String?, any Error>) async -> Void) {
         let (stream, continuation) = AsyncStream<Job>.makeStream()
         self.continuation = continuation
         Task.detached(priority: .utility) {
             for await job in stream {
                 do {
-                    guard let mask = try await ForegroundMasker.partMask(forImageAt: job.frameURL, hint: job.hint,
-                                                                         findSheet: job.findSheet) else {
+                    let image = try ForegroundMasker.decode(job.frameURL)
+                    if job.checkLens, let dirt = await LensSmudge.confidence(in: image) { await onLens(job, dirt) }
+                    guard let mask = try await ForegroundMasker.partMask(for: image, hint: job.hint, findSheet: job.findSheet) else {
                         await onDone(job, .success(nil))
                         continue
                     }
@@ -170,6 +174,7 @@ final class CaptureModel {
     private var autoShutter = AutoShutter()
     private var ringFollower = RingFollower()
     private let selectionHaptic = UISelectionFeedbackGenerator()
+    private let warningHaptic = UINotificationFeedbackGenerator()
     private let shotHaptic = UIImpactFeedbackGenerator(style: .rigid)
     /// Toque suave al entrar en una vista sin foto (disparo libre): es el momento de pararse.
     private let newViewHaptic = UIImpactFeedbackGenerator(style: .soft)
@@ -1050,6 +1055,9 @@ final class CaptureModel {
     /// «Nuevo escaneo» tras terminar: libera la sesión.
     func startNewScan() {
         closeSession()
+        // Entre un escaneo y otro se toca el teléfono: se vuelve a mirar.
+        rearLens = LensCheck()
+        frontLens = LensCheck()
         guided.reset()
         say("Listo para otra pieza")
     }
@@ -1083,9 +1091,11 @@ final class CaptureModel {
 
     private func scheduleMask(sessionID: UUID, folder: SessionFolder, shot: ShotRecord, frameURL: URL) {
         if maskWorker == nil {
-            maskWorker = MaskWorker { [weak self] job, result in
+            maskWorker = MaskWorker(onLens: { [weak self] job, dirt in
+                await self?.lensRead(dirt, front: job.front, sessionID: job.sessionID)
+            }, onDone: { [weak self] job, result in
                 await self?.maskFinished(job, result)
-            }
+            })
         }
         // En la captura guiada se sabe dónde está la pieza (el cilindro que se midió al empezar, visto desde la pose de
         // ARKit de esta foto): Vision mira solo alrededor y la hoja queda como fondo.
@@ -1096,7 +1106,30 @@ final class CaptureModel {
         let findSheet = manifest?.calibrationSheet != nil || manifest?.guided != nil
         maskWorker?.enqueue(.init(sessionID: sessionID, folder: folder, index: shot.index, frameSHA: shot.sha256,
                                   frameURL: frameURL, maskPath: SessionFolder.partMaskFileName(index: shot.index),
-                                  hint: hint, findSheet: findSheet))
+                                  hint: hint, findSheet: findSheet,
+                                  checkLens: (shot.isFrontCamera ? frontLens : rearLens).isDue(shot.index), front: shot.isFrontCamera))
+    }
+
+    // MARK: Lente sucia
+
+    private(set) var rearLens = LensCheck()
+    private(set) var frontLens = LensCheck()
+
+    /// Aviso que se enseña mientras la lente de la cámara en uso siga sucia.
+    var lensWarning: String? {
+        if cameraIsFront { return frontLens.isDirty ? "Parece que la cámara frontal está sucia: límpiala con un paño suave" : nil }
+        return rearLens.isDirty ? "Parece que la lente está sucia: límpiala con un paño suave" : nil
+    }
+
+    /// Una lectura del detector, de una foto (`sessionID`) o del visor mientras se apunta.
+    func lensRead(_ confidence: Float, front: Bool, sessionID: UUID? = nil) {
+        if let sessionID, sessionID != manifest?.sessionID { return }
+        let change = front ? frontLens.add(confidence) : rearLens.add(confidence)
+        guard change == .dirty, let text = lensWarning else { return }
+        warningHaptic.notificationOccurred(.warning)
+        // Con la pantalla hacia la pieza no se puede leer: se dice.
+        if frontPassActive { guided.speak(text) }
+        if UIAccessibility.isVoiceOverRunning { AccessibilityNotification.Announcement(text).post() }
     }
 
     private func maskFinished(_ job: MaskWorker.Job, _ result: Result<String?, any Error>) {

@@ -146,6 +146,8 @@ public enum PartFidelity {
         let manifest = try folder.readManifest()
         let key = folder.root.path + "|" + ((try? ScanJSON.encoder().encode(manifest.printPrep ?? PrintPrep())).map { String(decoding: $0, as: UTF8.self) } ?? "")
             + "|" + (AssistantEditLog.reconstructionStamp(folder) ?? "") + "|" + String(longSide) + "|" + CameraRefinement.stamp(folder)
+            + "|" + (((try? folder.root.appending(path: "masks").resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate)
+                .map { String($0.timeIntervalSince1970) } ?? "")
             + (PrintPart.checkingDraft ? "|borrador " + String(ExactModel.load(folder, id: ExactModel.draftID)?.date.timeIntervalSince1970 ?? 0) : "")
         if let hit = cacheLock.withLock({ cache[key] }) { return hit }
 
