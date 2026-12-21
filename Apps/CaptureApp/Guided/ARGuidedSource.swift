@@ -209,7 +209,7 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
     private var captureDevice: AVCaptureDevice? { ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera }
 
     /// Last markers seen (normalized centers in the portrait image) and their frame, to place the sheet.
-    private var lastSheet: (time: TimeInterval, frame: ARFrame, centers: [Int: CGPoint])?
+    private var lastSheet: (time: TimeInterval, frame: ARFrame, centers: [Int: CGPoint], corners: [Int: [CGPoint]])?
 
     func detectSheet() async -> Set<Int> {
         guard let frame = session.currentFrame else { return [] }
@@ -221,8 +221,12 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         let sightings = (try? await MarkerDetector.detect(in: image)) ?? []
         let w = Double(image.width), h = Double(image.height)
         var centers: [Int: CGPoint] = [:]
-        for s in sightings { centers[s.id] = CGPoint(x: s.center[0] / w, y: s.center[1] / h) }
-        lastSheet = (frame.timestamp, frame, centers)
+        var corners: [Int: [CGPoint]] = [:]
+        for s in sightings {
+            centers[s.id] = CGPoint(x: s.center[0] / w, y: s.center[1] / h)
+            corners[s.id] = s.corners.map { CGPoint(x: $0[0] / w, y: $0[1] / h) }
+        }
+        lastSheet = (frame.timestamp, frame, centers, corners)
         return Set(sightings.map(\.id))
     }
 
@@ -239,7 +243,21 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         }.value
     }
 
-    func locateSheet() async -> SheetPlacement? { CalibrationSheet.place(markers: await sheetMarkersInWorld()) }
+    func locateSheet(size: CalibrationSheetInfo) async -> SheetPlacement? {
+        let plane = CalibrationSheet.place(markers: await sheetMarkersInWorld())
+        guard let sheet = lastSheet else { return plane }
+        // The corners of the codes, with the known size of the sheet: it does not depend on ARKit having found the table.
+        let camera = Self.uprightCamera(sheet.frame.camera), known = size.corners
+        var directions: [SIMD3<Double>] = [], points: [SIMD2<Double>] = []
+        for (id, seen) in sheet.corners {
+            guard let real = known[id], real.count == seen.count else { continue }
+            directions += seen.map { camera.direction(normalized: $0) }
+            points += real
+        }
+        let y = Double(sheet.frame.camera.transform.columns.3.y)
+        return CalibrationSheet.best(plane: plane, size: CalibrationSheet.place(from: sheet.frame.camera.transform.position, directions: directions, points: points),
+                                     cameraHeight: y)
+    }
 
     func sheetMarkersInWorld() async -> [Int: SIMD3<Double>] {
         if lastSheet.map({ (session.currentFrame?.timestamp ?? 0) - $0.time > 1.5 }) ?? true { _ = await detectSheet() }
@@ -256,47 +274,40 @@ final class ARGuidedSource: NSObject, GuidedSource, ARSessionDelegate {
         return world
     }
 
-    func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate? {
-        guard let frame = session.currentFrame else { return nil }
-        let camera = frame.camera
-        let view = camera.viewMatrix(for: .portrait)
-        let viewport = CGSize(width: mask.width, height: mask.height)
+    func locateObject(mask: LiveObjectMask, sheet: SheetPlacement?) async -> ObjectLocator.Estimate? {
+        guard let frame = session.currentFrame, let box = mask.boundingBox else { return nil }
+        let camera = Self.uprightCamera(frame.camera), origin = frame.camera.transform.position
+        func ray(_ x: CGFloat, _ y: CGFloat) -> SIMD3<Double> { camera.direction(normalized: CGPoint(x: x, y: y)) }
+        func bySilhouette(_ table: Double) -> ObjectLocator.Estimate? {
+            ObjectLocator.estimate(rayOrigin: origin, bottom: ray(box.midX, box.maxY), top: ray(box.midX, box.minY),
+                                   left: ray(box.minX, box.midY), right: ray(box.maxX, box.midY), tableHeight: table, near: sheet?.center)
+        }
+        // A silhouette with codes inside is the sheet, not the part: the middle of the sheet is a better answer.
+        if sheet != nil, let codes = lastSheet?.centers.values, codes.count(where: { mask.contains(normalized: $0) }) >= 2 { return nil }
+        // With the sheet the height of the table is known: the silhouette is enough.
+        if let sheet, let estimate = bySilhouette(sheet.tableHeight) { return estimate }
         // ARKit points that fall inside the silhouette.
+        let view = frame.camera.viewMatrix(for: .portrait), viewport = CGSize(width: mask.width, height: mask.height)
         var points: [SIMD3<Double>] = []
         for p in frame.rawFeaturePoints?.points ?? [] where (view * SIMD4(p, 1)).z < 0 {
-            let s = camera.projectPoint(p, orientation: .portrait, viewportSize: viewport)
-            if mask.contains(x: Int(s.x), y: Int(s.y)) { points.append(SIMD3(Double(p.x), Double(p.y), Double(p.z))) }
+            let s = frame.camera.projectPoint(p, orientation: .portrait, viewportSize: viewport)
+            if mask.contains(x: Int(s.x), y: Int(s.y)) { points.append(SIMD3<Double>(p)) }
         }
-        let table = tableHeight(frame: frame, mask: mask)
-        if let estimate = ObjectLocator.estimate(points: points, tableHeight: table) { return estimate }
-        // Plain part (few points): ray to the center of the silhouette against the table and angular size of the
-        // silhouette.
-        guard let table, let box = mask.boundingBox, let c = mask.centroid else { return nil }
-        let k = camera.intrinsics, res = camera.imageResolution
-        // Portrait (u, v) → sensor image (x, y): x = v, y = 1 − u.
-        let px = Double(c.y) * Double(res.width), py = (1 - Double(c.x)) * Double(res.height)
-        let local = SIMD3<Float>(Float((px - Double(k[2][0])) / Double(k[0][0])), -Float((py - Double(k[2][1])) / Double(k[1][1])), -1)
-        let world = camera.transform * SIMD4(local, 0)
-        let width = 2 * atan(Double(box.width) * Double(res.height) / 2 / Double(k[1][1]))
-        let height = 2 * atan(Double(box.height) * Double(res.width) / 2 / Double(k[0][0]))
-        return ObjectLocator.estimate(rayOrigin: camera.transform.position,
-                                      rayDirection: simd_normalize(SIMD3(Double(world.x), Double(world.y), Double(world.z))),
-                                      tableHeight: table, maskWidthRadians: width, maskHeightRadians: height)
+        let table = tableHeight(frame: frame, base: CGPoint(x: box.midX, y: min(0.999, box.maxY + 0.01)), width: box.width)
+        return ObjectLocator.estimate(points: points, tableHeight: table) ?? table.flatMap(bySilhouette)
     }
 
-    /// Table height: ray from the base of the silhouette against the horizontal planes ARKit sees.
-    private func tableHeight(frame: ARFrame, mask: LiveObjectMask) -> Double? {
-        guard let box = mask.boundingBox else { return nil }
-        for u in [box.midX, box.minX + box.width * 0.25, box.maxX - box.width * 0.25] {
-            let v = min(0.999, box.maxY + 0.01)
-            let query = frame.raycastQuery(from: CGPoint(x: v, y: 1 - u), allowing: .estimatedPlane, alignment: .horizontal)
-            if let hit = session.raycast(query).first { return Double(hit.worldTransform.columns.3.y) }
+    /// Table height: ray from the base of the silhouette against the horizontal surface ARKit sees *there*. Any other surface it knows
+    /// is no use: it used to take the highest one below the camera, and on a glossy black table that was where the phone had been
+    /// lying before, 44 cm lower; the dome ended up behind the part and slid with the phone.
+    private func tableHeight(frame: ARFrame, base: CGPoint, width: CGFloat) -> Double? {
+        for target in [ARRaycastQuery.Target.existingPlaneGeometry, .estimatedPlane] {
+            for u in [base.x, base.x - width / 4, base.x + width / 4] {
+                let query = frame.raycastQuery(from: CGPoint(x: base.y, y: 1 - u), allowing: target, alignment: .horizontal)
+                if let hit = session.raycast(query).first { return Double(hit.worldTransform.columns.3.y) }
+            }
         }
-        // Without a ray: the highest detected horizontal plane that lies below the camera.
-        let cameraY = frame.camera.transform.columns.3.y
-        return frame.anchors.compactMap { $0 as? ARPlaneAnchor }
-            .filter { $0.alignment == .horizontal && $0.transform.columns.3.y < cameraY - 0.05 }
-            .map { Double($0.transform.columns.3.y) }.max()
+        return nil
     }
 
     // MARK: Optics

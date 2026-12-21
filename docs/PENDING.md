@@ -11,6 +11,7 @@ The code is done and tested with synthetic scenes or in the simulator, but nobod
 - [ ] **Heat**: a 60-photo guided scan before and after `e997055`. `session.json` keeps the consumption in `usage`. The reference is
       0.75–1.2 cores, with "serious" heat after 40 s. If it is still hot, the next thing to try is running ARKit's video at 30 fps.
 - [ ] **Photos requested** by the AI: that they arrive, fit with the rest and improve the part.
+- [ ] A guided scan on a **glossy black table**, with the sheet: that the dome stays on the part. Checked with the photos of the scan that failed.
 - [ ] The **part in points** while scanning: that it follows the part and does not add heat. Tried with the photos of a real guided scan, on the Mac.
 - [ ] The **dirty lens** warning: that it appears with a fingerprint on the lens, and not on a smooth part.
 - [ ] Measure the printed **sheet** with a ruler (A–B and C–D). ARKit and one part's depth say 129 mm instead of 140; another part's says 132.

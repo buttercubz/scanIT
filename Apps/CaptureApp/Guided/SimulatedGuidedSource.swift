@@ -203,7 +203,7 @@ final class SimulatedGuidedSource: GuidedSource {
     }
 
     /// In the simulator the part is always located using the scene's vertices: the sheet is not needed.
-    func locateSheet() async -> SheetPlacement? { nil }
+    func locateSheet(size: CalibrationSheetInfo) async -> SheetPlacement? { nil }
 
     /// `-simSheetScale 0.94`: like a shrunken printed sheet. `-simPlainPart YES`: dark, plain part.
     func sheetMarkersInWorld() async -> [Int: SIMD3<Double>] {
@@ -221,7 +221,7 @@ final class SimulatedGuidedSource: GuidedSource {
     }
 
     /// In the scene the part is known: its vertices stand in for the points ARKit would see on it.
-    func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate? {
+    func locateObject(mask: LiveObjectMask, sheet: SheetPlacement?) async -> ObjectLocator.Estimate? {
         guard let scene else { return nil }
         let step = max(1, scene.mesh.positions.count / 400)
         let points = stride(from: 0, to: scene.mesh.positions.count, by: step).map { toWorld(SIMD3<Double>(scene.mesh.positions[$0])) }

@@ -353,6 +353,13 @@ public struct ShotCamera: Sendable {
         return SIMD2(k.cx + k.fx * c.x / z, k.cy - k.fy * c.y / z)
     }
 
+    /// Direction (world) of the ray through a point of the photo (0…1, origin at top left).
+    public func direction(normalized p: CGPoint) -> SIMD3<Double> {
+        let k = intrinsics, a = (Double(p.x) * Double(size.width) - k.cx) / k.fx, b = (Double(p.y) * Double(size.height) - k.cy) / k.fy
+        let r = cameraToWorld * (size.height > size.width ? SIMD4(b, a, -1, 0) : SIMD4(a, -b, -1, 0))
+        return simd_normalize(SIMD3(r.x, r.y, r.z))
+    }
+
     /// Box (normalized, origin at top left) that a vertical cylinder occupies in the photo: the part as the iPhone
     /// estimated it. `nil` if it falls almost entirely outside the frame or behind.
     public func region(center: SIMD3<Double>, radius: Double, bottom: Double, top: Double) -> CGRect? {

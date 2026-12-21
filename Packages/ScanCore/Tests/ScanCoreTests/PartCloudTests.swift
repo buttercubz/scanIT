@@ -165,4 +165,36 @@ struct PartCloudTests {
         #expect(aspect > 2 && aspect < 3, "\(aspect)")
         #expect(PartCloud.Points().image(from: SIMD3(0, 0, 1), pixels: n) == nil)
     }
+
+    @Test("The part is placed from its silhouette and the height of the table", arguments: [20.0, 45, 70]) func placed(elevation: Double) throws {
+        for heading in [0.0, 50, 90] {
+            let c = Self.camera(heading: heading, elevation: elevation), box = try #require(Self.photo(c).mask.boundingBox)
+            let o = SIMD3(c.cameraToWorld.columns.3.x, c.cameraToWorld.columns.3.y, c.cameraToWorld.columns.3.z)
+            func ray(_ x: CGFloat, _ y: CGFloat) -> SIMD3<Double> { c.direction(normalized: CGPoint(x: x, y: y)) }
+            let e = try #require(ObjectLocator.estimate(rayOrigin: o, bottom: ray(box.midX, box.maxY), top: ray(box.midX, box.minY), left: ray(box.minX, box.midY),
+                                                        right: ray(box.maxX, box.midY), tableHeight: -Self.half.y))
+            #expect(simd_length(e.center) < 0.035, "\(heading)°, \(elevation)°: \(e)")
+            #expect(e.radius > 0.025 && e.radius < 0.075 && e.height >= 0.01 && e.height < 0.12, "\(heading)°, \(elevation)°: \(e)")
+            // Knowing more or less where it is, it is never placed worse.
+            let near = try #require(ObjectLocator.estimate(rayOrigin: o, bottom: ray(box.midX, box.maxY), top: ray(box.midX, box.minY), left: ray(box.minX, box.midY),
+                                                           right: ray(box.maxX, box.midY), tableHeight: -Self.half.y, near: .zero))
+            #expect(simd_length(SIMD2(near.center.x, near.center.z)) <= simd_length(SIMD2(e.center.x, e.center.z)) + 1e-9)
+        }
+    }
+
+    @Test("A wrong start is corrected when the photos agree on another place, never under the table") func wrongStart() throws {
+        let part = SIMD3<Double>(0.1, 0.42, -0.2)
+        func rays(_ aim: SIMD3<Double>, _ headings: [Double]) -> [(origin: SIMD3<Double>, direction: SIMD3<Double>)] {
+            headings.map { h in
+                let a = h * .pi / 180, o = part + SIMD3(sin(a) * 0.2, 0.15, cos(a) * 0.2)
+                return (o, simd_normalize(aim - o))
+            }
+        }
+        let far = part + SIMD3(0.2, -0.35, 0.2)
+        let fixed = try #require(ObjectLocator.refinedCenter(initial: far, rays: rays(part, [0, 20, 40, 60, 80, 100]), tableHeight: 0.4))
+        #expect(simd_distance(fixed, part) < 0.001)
+        #expect(ObjectLocator.refinedCenter(initial: far, rays: rays(part, [0, 5, 10, 15, 20, 25])) == nil, "all from the same side")
+        let low = try #require(ObjectLocator.refinedCenter(initial: part, rays: rays(part - SIMD3(0, 0.07, 0), [0, 30, 60, 90, 120, 150]), tableHeight: 0.4))
+        #expect(low.y >= 0.4)
+    }
 }

@@ -208,6 +208,44 @@ extension CalibrationSheet {
         guard residual <= maxResidual else { return nil }
         return SheetPlacement(center: center, tableHeight: table, rotation: theta, residual: residual)
     }
+
+    /// Places the sheet from how far apart its codes are seen, without anyone saying where the table is: ARKit knows which way is
+    /// down, so the size of the sheet gives the height of the camera above it. In a scan on a glossy black table, which ARKit does
+    /// not see, three photos agreed to the millimeter while the app had taken another surface 44 cm lower for the table.
+    /// - Parameters:
+    ///   - directions: from the camera toward points of the sheet (world, y up).
+    ///   - points: where those points are on the sheet (mm, y up, origin at its center).
+    public static func place(from origin: SIMD3<Double>, directions: [SIMD3<Double>], points: [SIMD2<Double>]) -> SheetPlacement? {
+        // On a plane one meter below the camera; from there everything grows with the height.
+        let pairs = zip(directions, points).filter { $0.0.y < -0.02 }.map { d, p in (seen: SIMD2(d.x, -d.z) / -d.y, sheet: p / 1000) }
+        guard pairs.count >= 4 else { return nil }
+        let n = Double(pairs.count), seenMean = pairs.map(\.seen).reduce(.zero, +) / n, sheetMean = pairs.map(\.sheet).reduce(.zero, +) / n
+        var dot = 0.0, cross = 0.0, spread = 0.0
+        for p in pairs {
+            let s = p.sheet - sheetMean, v = p.seen - seenMean
+            dot += s.x * v.x + s.y * v.y
+            cross += s.x * v.y - s.y * v.x
+            spread += s.x * s.x + s.y * s.y
+        }
+        let growth = (dot * dot + cross * cross).squareRoot() / max(spread, 1e-12)
+        guard growth > 0.05, growth < 100 else { return nil }
+        let height = 1 / growth, angle = atan2(cross, dot)
+        func toWorld(_ v: SIMD2<Double>) -> SIMD2<Double> { SIMD2(v.x * cos(angle) - v.y * sin(angle), v.x * sin(angle) + v.y * cos(angle)) }
+        let middle = seenMean * height - toWorld(sheetMean)
+        let residual = pairs.map { (middle + toWorld($0.sheet) - $0.seen * height).length }.reduce(0, +) / n
+        // 3% of the distance: a bent sheet or a misread code.
+        guard residual <= 0.03 * height else { return nil }
+        let table = origin.y - height
+        return SheetPlacement(center: SIMD3(origin.x + middle.x, table, origin.z - middle.y), tableHeight: table, rotation: -angle, residual: residual)
+    }
+
+    /// Which of the two to believe. If they more or less agree, the plane of ARKit: the sheet may be printed at another size. If they
+    /// do not, that plane is not the table.
+    public static func best(plane: SheetPlacement?, size: SheetPlacement?, cameraHeight y: Double) -> SheetPlacement? {
+        guard let size else { return plane }
+        guard let plane, abs((y - plane.tableHeight) / (y - size.tableHeight) - 1) < 0.15 else { return size }
+        return plane
+    }
 }
 
 private extension SIMD2 where Scalar == Double {

@@ -65,10 +65,10 @@ protocol GuidedSource: AnyObject {
     func detectObject(focus: CGPoint, expected: ObjectLocator.Estimate?, previous: CGRect?) async -> LiveObjectMask?
     /// Calibration sheet markers in sight (ids), to confirm the sheet before starting.
     func detectSheet() async -> Set<Int>
-    /// Center and size of the part in the ARKit world from its silhouette.
-    func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate?
-    /// The calibration sheet in the ARKit world (center and table height) from the markers in sight.
-    func locateSheet() async -> SheetPlacement?
+    /// Center and size of the part in the ARKit world from its silhouette. `sheet`: where the calibration sheet is, if it is in sight.
+    func locateObject(mask: LiveObjectMask, sheet: SheetPlacement?) async -> ObjectLocator.Estimate?
+    /// The calibration sheet in the ARKit world (center and table height) from the markers in sight. `size`: its measurements.
+    func locateSheet(size: CalibrationSheetInfo) async -> SheetPlacement?
     /// Where the codes in sight are in the ARKit world (m), to check at what size the sheet was printed.
     func sheetMarkersInWorld() async -> [Int: SIMD3<Double>]
     /// Texture and light of the part in the last silhouette searched.

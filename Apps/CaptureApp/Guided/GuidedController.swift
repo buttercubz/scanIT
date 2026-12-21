@@ -451,9 +451,9 @@ final class GuidedController {
         phase = .locating
         var estimate: ObjectLocator.Estimate?
         var notes: [String] = []
-        if let mask { estimate = await source.locateObject(mask: mask) }
-        // The sheet (if it is in sight): table, and on turns, how much it was really turned.
-        let sheetNow = sheetVisible || !flipped ? await source.locateSheet() : nil
+        // The sheet (if it is in sight) says better than anything where the table is, and on turns, how much it was really turned.
+        let sheetNow = sheetVisible || !flipped ? await source.locateSheet(size: model.sheetProfile ?? CalibrationSheetInfo()) : nil
+        if let mask { estimate = await source.locateObject(mask: mask, sheet: sheetNow) }
         // The calibration sheet says where the table is (and, if the part was not seen, where it is: in its box). Without a
         // table, the Mac does not know where to cut the base and the sheet ends up inside the STL.
         if estimate?.tableHeight == nil, let sheet = sheetNow {
@@ -649,7 +649,7 @@ final class GuidedController {
     private func measureSheetShift() {
         guard let reference = sheetReference, !partWasMoved, !flipped, let source else { return }
         Task {
-            guard let now = await source.locateSheet() else { return }
+            guard let now = await source.locateSheet(size: model?.sheetProfile ?? CalibrationSheetInfo()) else { return }
             let d = now.center - reference.placement.center
             sheetShift = (hypot(d.x, d.z), abs(now.turnDegrees(since: reference.placement)))
         }
@@ -1023,7 +1023,7 @@ final class GuidedController {
     private func refineCenter() {
         guard let shutter, let model else { return }
         let rays = model.guidedRays(pass: pass)
-        if let center = ObjectLocator.refinedCenter(initial: shutter.center, rays: rays),
+        if let center = ObjectLocator.refinedCenter(initial: shutter.center, rays: rays, tableHeight: tableHeight),
            simd_length(center - shutter.center) > 0.003 {
             self.shutter?.center = center
             model.updateGuidedCenter(pass: pass, center: center)

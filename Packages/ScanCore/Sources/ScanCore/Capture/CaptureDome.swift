@@ -510,6 +510,39 @@ public enum ObjectLocator {
                         tableHeight: tableHeight)
     }
 
+    /// From the silhouette and the height of the table. The lowest point of the silhouette is where the part touches the table in
+    /// front; its width gives the radius, and the ray through its top, the height at the far edge.
+    ///
+    /// A single silhouette does not tell a tall part from a long one lying down: it is taken as deep as it is wide, unless
+    /// `near`, where the part is expected (the middle of the sheet), fits the other one better.
+    /// - Parameters: directions from the camera toward the middle of the lower and upper edges of the silhouette and toward the
+    ///   middle of its sides.
+    public static func estimate(rayOrigin o: SIMD3<Double>, bottom: SIMD3<Double>, top: SIMD3<Double>, left: SIMD3<Double>, right: SIMD3<Double>,
+                                tableHeight: Double, near expected: SIMD3<Double>? = nil) -> Estimate? {
+        guard let front = intersect(origin: o, direction: bottom, planeHeight: tableHeight) else { return nil }
+        let above = o.y - tableHeight, flat = SIMD3(front.x - o.x, 0, front.z - o.z), near = simd_length(flat)
+        let ahead = near > 1e-6 ? flat / near : simd_normalize(SIMD3(top.x, 0, top.z))
+        let opening = tan(acos(min(1, simd_dot(simd_normalize(left), simd_normalize(right)))) / 2)
+        var radius = simd_length(front - o) * opening
+        radius = max(0.005, ((near + radius) * (near + radius) + above * above).squareRoot() * opening)
+        let slope = top.y / max(1e-6, simd_dot(SIMD3(top.x, 0, top.z), ahead))
+        func made(half: Double, height: Double) -> Estimate {
+            let height = min(max(0.01, height), 1), middle = SIMD3(o.x, 0, o.z) + ahead * (near + half)
+            return Estimate(center: SIMD3(middle.x, tableHeight + height / 2, middle.z), radius: max(radius, half), height: height, tableHeight: tableHeight)
+        }
+        let height = above + slope * (near + 2 * radius)
+        guard slope < 0 else { return made(half: radius, height: height) }
+        var lying = made(half: max(0.005, min(3 * radius, ((above - 0.01) / -slope - near) / 2)), height: 0.01)
+        // Lying down, the middle of the silhouette is the middle of the part, also if it is seen at an angle.
+        if let middle = intersect(origin: o, direction: simd_normalize(left) + simd_normalize(right), planeHeight: tableHeight + 0.005) { lying.center = middle }
+        guard height >= 0.01 else { return lying }
+        let standing = made(half: radius, height: height)
+        guard let expected else { return standing }
+        func away(_ e: Estimate) -> Double { simd_length(SIMD2(e.center.x - expected.x, e.center.z - expected.z)) }
+        // In doubt, standing: too much height does no harm, and too little would make the Mac cut the part.
+        return away(lying) + 0.02 < away(standing) ? lying : standing
+    }
+
     /// Intersection of a ray with the horizontal plane `y = planeHeight` (forward only).
     public static func intersect(origin: SIMD3<Double>, direction: SIMD3<Double>, planeHeight: Double) -> SIMD3<Double>? {
         guard abs(direction.y) > 1e-6 else { return nil }
@@ -533,15 +566,21 @@ public enum ObjectLocator {
     }
 
     /// Center refined with the optical axes of the photos already taken, if they are well spread (≥ 45° of heading) and the
-    /// result does not stray far from the initial estimate (the part does not move).
-    public static func refinedCenter(initial: SIMD3<Double>, rays: [(origin: SIMD3<Double>, direction: SIMD3<Double>)]) -> SIMD3<Double>? {
+    /// result does not stray far from the initial estimate (the part does not move), unless they all cross almost at one point:
+    /// then it was the estimate that was wrong. It is never under the table.
+    public static func refinedCenter(initial: SIMD3<Double>, rays: [(origin: SIMD3<Double>, direction: SIMD3<Double>)],
+                                     tableHeight: Double? = nil) -> SIMD3<Double>? {
         guard rays.count >= 6 else { return nil }
         let azimuths = rays.map { CaptureDome.direction(camera: $0.origin, center: initial).azimuthDegrees }
         var spread = 0.0
         for a in azimuths { for b in azimuths { spread = max(spread, abs(CaptureDome.signedAzimuthDelta(from: a, to: b))) } }
-        guard spread >= 45, let p = closestPoint(toRays: rays) else { return nil }
+        guard spread >= 45, var p = closestPoint(toRays: rays) else { return nil }
         let typical = rays.map { simd_length($0.origin - initial) }.sorted()[rays.count / 2]
-        return simd_length(p - initial) <= 0.35 * typical ? p : nil
+        let miss = rays.map { r in simd_length(simd_cross(simd_normalize(r.direction), p - r.origin)) }.sorted()[rays.count * 3 / 4]
+        let reach = rays.map { simd_length($0.origin - p) }.sorted()[rays.count / 2]
+        guard simd_length(p - initial) <= 0.35 * typical || miss < 0.06 * reach else { return nil }
+        if let tableHeight { p.y = max(p.y, tableHeight + 0.01) }
+        return p
     }
 
     static func percentile(_ sorted: [Double], _ q: Double) -> Double {

@@ -156,6 +156,8 @@ public struct SheetSizeCheck: Sendable, Equatable {
         }
         guard !ratios.isEmpty else { return }
         ratios.sort()
+        // Nobody prints it that badly: the rays have hit another surface, not the table.
+        guard (0.7...1.4).contains(ratios[ratios.count / 2]) else { return }
         readings.append(ratios[ratios.count / 2])
         if readings.count > 25 { readings.removeFirst() }
     }

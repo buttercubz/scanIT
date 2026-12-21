@@ -86,8 +86,8 @@ final class FakeSource: GuidedSource {
     }
     func detectSheet() async -> Set<Int> { seesSheet ? Set(CalibrationSheet.markers.map(\.id)) : [] }
     var appearance: PartAppearance? { PartAppearance(features: 80, brightness: 0.5) }
-    func locateSheet() async -> SheetPlacement? { nil }
-    func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate? {
+    func locateSheet(size: CalibrationSheetInfo) async -> SheetPlacement? { nil }
+    func locateObject(mask: LiveObjectMask, sheet: SheetPlacement?) async -> ObjectLocator.Estimate? {
         .init(center: center, radius: 0.04, height: 0.06, tableHeight: center.y - 0.03)
     }
     func lockOptics(meteringAt point: SIMD3<Double>?) async -> LockedCameraParameters? {

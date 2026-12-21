@@ -1476,3 +1476,18 @@ Both apps had always said "0.2 (1)", so there was no way to know whether the lat
   whole scan uses the same as before (0.25 cores). It stops if the iPhone gets critically hot. Not measured on a real iPhone yet.
 - The simulated camera gave its position upright; ARKit gives it in the axes of the sensor, lying on its side. It now imitates ARKit.
 
+## The dome slid with the phone
+
+First scan with version 0.3 (88), on a glossy black table: the dome followed the phone and the guided scan could not be done.
+
+- **Cause.** ARKit did not recognize the table, and the app then took the highest horizontal surface below the camera that it knew: another one, 44 cm lower. It placed
+  the part at 68 cm, when it was at 17. A dome fixed behind the part slides over it when moving. The fault was there from before; it needed a table that
+  ARKit does not see *and* another surface seen earlier.
+- **The sheet gives the height of the table** (`CalibrationSheet.place(from:directions:points:)`): ARKit knows which way is down, so the size at which two or more codes
+  are seen is enough. In the three photos of the failed scan it gives the same height to the millimeter, and in the ones of the lever it agrees with ARKit within
+  2 mm. ARKit's surface is still used when they agree within 15%, in case the sheet is printed at another size.
+- **The part is placed from its silhouette** over that height: where it touches the table, how wide it is and how high its top reaches. With the photos of the failed
+  scan: at 17 cm, 7 mm from the middle of the sheet, 39 mm wide and 52 tall. The nine first photos of the lever, within 2 cm.
+- Without a sheet, only the surface right under the part counts; if there is none and ARKit has no points on the part, the app says so instead of guessing.
+- After six photos, if they all look at one point, the dome moves there even if it is far from where it started, and never under the table.
+
