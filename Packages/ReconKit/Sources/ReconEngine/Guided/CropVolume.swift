@@ -213,6 +213,11 @@ public enum MeshCrop {
         }
         let before = triangles.count
 
+        // Cuánto seguía la malla por debajo de cada corte (papel, o la base de verdad).
+        let below = volume.planes.map { plane in
+            -(positions.lazy.filter { volume.containsLaterally($0) }.map { plane.distance($0) }.min() ?? 0)
+        }
+
         for plane in volume.planes { triangles = clip(triangles, positions: &positions, plane: plane) }
 
         // Lateral y altura: por el centro del triángulo (lo de fuera es entorno, lejos de la pieza).
@@ -242,12 +247,14 @@ public enum MeshCrop {
         }
 
         var capTriangles = 0
-        for plane in volume.planes where plane.capsBase {
+        for (plane, below) in zip(volume.planes, below) where plane.capsBase {
             let cap = capHoles(triangles, positions: &positions, plane: plane)
             capTriangles += cap.count
             triangles += cap
             // Base al nivel del papel reconstruido: baja el borde del corte y la tapa (la franja más baja se estira).
-            if let drop = plane.baseDrop, drop > 0, !cap.isEmpty {
+            // Si la malla acababa justo ahí (una base ya limpia, sin papel debajo), no se baja más de lo que había: al cambiar
+            // la escala, el corte la rozaba y la pieza crecía 1 mm de altura.
+            if let full = plane.baseDrop, case let drop = below < full / 2 ? max(0, below) : full, drop > 0, !cap.isEmpty {
                 let tolerance = max(volume.radius, 1e-9) * 1e-6
                 var onPlane = Set<UInt32>()
                 for t in triangles { for v in [t.x, t.y, t.z] where abs(plane.distance(positions[Int(v)])) <= tolerance { onPlane.insert(v) } }

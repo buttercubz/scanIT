@@ -68,7 +68,7 @@ struct SilhouetteFitTests {
         func radius(_ p: SIMD3<Float>) -> Double { Double(simd_length(SIMD2(p.x, p.y))) }
         let dent = zip(dented.positions, fixed.positions).filter { (a, _) in a.x > 0 && abs(atan2(a.y, a.x)) < 0.15 && abs(a.z - 30) < 3 }
         #expect(!dent.isEmpty)
-        #expect(dent.allSatisfy { radius($0.1) > 19.6 }, "rellenada hasta la silueta (antes \(dent.map { radius($0.0) }.min() ?? 0))")
+        #expect(dent.allSatisfy { radius($0.1) > 19.4 }, "rellenada hasta la silueta, a medio píxel (0,2 mm; antes \(dent.map { radius($0.0) }.min() ?? 0))")
         let notch = zip(dented.positions, fixed.positions).filter { (a, _) in a.x < 0 && abs(atan2(a.y, -a.x)) < 0.05 && abs(a.z - 30) < 1 }
         #expect(notch.allSatisfy { abs(radius($0.1) - radius($0.0)) < 0.2 }, "la muesca se queda")
         #expect(fixed.positions.map(\.z).max()! < 60.2, "la tapa de arriba no sube")

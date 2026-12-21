@@ -11,13 +11,16 @@ import ScanCore
 actor MCPServer {
     let root: URL
     private var open: [URL: AssistantToolbox] = [:]
+    /// Lo que se va haciendo, para que ReconStudio lo enseñe en vivo.
+    private let recorder = AIActivityRecorder()
 
     /// Las del asistente que no tienen sentido sin la app (propuestas con botón, informe para su panel).
     static let excluded: Set<String> = ["propose_dimension_match", "propose_action", "report_findings"]
     static let edits: Set<String> = ["apply_print_fix", "clean_remnants", "set_crop", "undo_edit", "edit_mesh", "perfect_shape",
-                                     "add_known_dimension"]
+                                     "add_known_dimension", "apply_model", "use_model", "import_model", "set_scale"]
     /// Cambian la malla recortada (o las cotas) de la que sale el diagnóstico: se vuelve a calcular.
-    static let reshaping: Set<String> = ["clean_remnants", "set_crop", "undo_edit", "add_known_dimension"]
+    static let reshaping: Set<String> = ["clean_remnants", "set_crop", "undo_edit", "add_known_dimension",
+                                         "apply_model", "use_model", "import_model", "set_scale"]
 
     static let instructions = """
     Herramientas de scanIT (escáner de piezas para imprimir en 3D: iPhone → RealityKit en el Mac). Empieza con \
@@ -37,7 +40,12 @@ actor MCPServer {
     (espesor, fidelidad, marcas de huecos, paredes finas y defectos) e inspect_topology da huecos, piezas sueltas, \
     agujeros pasantes y paredes finas. Si el escaneo trae profundidad (TrueDepth, LiDAR), compare_with_depth da una \
     segunda opinión sobre la forma (confirma o descarta bultos y huecos de varios mm; falla 0,5–0,7 mm: no la uses para \
-    afinar). Si el usuario te da una medida, add_known_dimension. No inventes medidas. Los \
+    afinar). SI LA PIEZA ESTÁ HECHA DE CARAS PLANAS, CILINDROS, CONOS O FORMAS DE REVOLUCIÓN, lo que más la acerca a la real \
+    no es retocar la malla sino rehacerla con formas exactas: lee modeling_guide y sigue su orden (section_part y face_photo \
+    para medir, build_model, fit_model para ajustar las medidas a las fotos a décimas de mm, detalles, apply_model). La \
+    meta es que al usuario le queden pocos retoques y rápidos: medidas con nombre, y dile qué no se ve en las fotos. \
+    El tamaño absoluto depende de la escala: si el usuario te da una medida real, set_scale (o add_known_dimension para \
+    comprobarla). No inventes medidas. Los \
     cambios solo tocan la preparación para imprimir (la reconstrucción no) y se pueden deshacer; el STL se rehace solo y \
     ReconStudio, si está abierto, lo muestra en unos segundos. Si hace falta volver a reconstruir (otro detalle, quitar \
     fotos malas), request_processing lo pide a ReconStudio y processing_status dice cuándo termina; tras eso, vuelve a \
@@ -60,6 +68,7 @@ actor MCPServer {
         var result: JSONValue
         switch method {
         case "initialize":
+            recorder.client = params["clientInfo"]?["name"]?.string ?? ""
             result = ["protocolVersion": .string(params["protocolVersion"]?.string ?? "2025-06-18"),
                       "capabilities": ["tools": ["listChanged": false]],
                       "serverInfo": ["name": "scanit", "version": "1.0"],
@@ -122,11 +131,20 @@ actor MCPServer {
             guard !Self.excluded.contains(name), AssistantToolbox.specs.contains(where: { $0.name == name }) else {
                 return ([Self.text("Herramienta desconocida: \(name)")], true)
             }
-            let folder = try resolve(args["session"]?.string ?? "latest")
-            let toolbox = try toolbox(for: folder)
+            let folder = try resolve(args["session"]?.string ?? "latest"), session = SessionFolder(root: folder)
+            let step = recorder.begin(session, tool: name, args: args)
+            let toolbox: AssistantToolbox
+            do { toolbox = try self.toolbox(for: folder) } catch {
+                recorder.end(session, step, parts: [.text(error.localizedDescription)], failed: true, look: nil)
+                throw error
+            }
             var arguments = args.object ?? [:]
             arguments.removeValue(forKey: "session")
+            toolbox.clearLook()
+            toolbox.onProgress = { [recorder] in recorder.progress(session, step, $0) }
             let output = await toolbox.execute(ToolCall(id: UUID().uuidString, name: name, argumentsJSON: try JSONValue.object(arguments).data()))
+            // Lo último que ve el usuario del paso: su resultado (y el STL, si cambió la pieza).
+            defer { recorder.end(session, step, parts: output.parts, failed: output.isError, look: toolbox.lastLook) }
             var content = output.parts.map { part -> JSONValue in
                 switch part {
                 case .text(let t): return Self.text(t)

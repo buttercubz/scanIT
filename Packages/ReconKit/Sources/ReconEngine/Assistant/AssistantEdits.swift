@@ -21,6 +21,21 @@ public struct AssistantEdit: Codable, Sendable, Equatable, Identifiable {
     public var undone: Bool
     /// Cotas antes de añadir una (`add_known_dimension`).
     public var previousDimensions: [KnownDimension]? = nil
+    /// Escala antes de cambiarla (`set_scale`).
+    public var previousScale: ScaleState? = nil
+
+    public struct ScaleState: Codable, Sendable, Equatable {
+        var markerScale: MarkerScaleEstimate?
+        var calibrationSheet: CalibrationSheetInfo?
+        var calibration: ScaleCalibration?
+        var preferred: ScaleSource?
+        init(_ m: SessionManifest) {
+            (markerScale, calibrationSheet, calibration, preferred) = (m.markerScale, m.calibrationSheet, m.calibration, m.preferredScaleSource)
+        }
+        func restore(_ m: inout SessionManifest) {
+            (m.markerScale, m.calibrationSheet, m.calibration, m.preferredScaleSource) = (markerScale, calibrationSheet, calibration, preferred)
+        }
+    }
 }
 
 /// Lo que se imprimiría (la malla preparada, en mm) resumido para comparar antes y después.
@@ -62,6 +77,33 @@ public enum AssistantEditLog {
         try ScanJSON.encoder().encode(edits).write(to: url(folder), options: .atomic)
     }
 
+    /// Añade un cambio y guarda cómo quedó la pieza (y, con el primero, cómo estaba): la línea de tiempo de la app la enseña
+    /// en cualquier punto sin rehacer nada. Hay que llamarlo con el cambio ya aplicado.
+    static func append(_ edit: AssistantEdit, folder: SessionFolder) throws {
+        var edits = load(folder)
+        edits.append(edit)
+        try save(edits, folder: folder)
+        guard let (_, mesh) = try? snapshot(folder: folder) else { return }
+        try? FileManager.default.createDirectory(at: historyDirectory(folder), withIntermediateDirectories: true)
+        try? ExactModel.write(mesh, to: historyURL(folder, edit.id))
+        // Las más antiguas se van: son unos MB cada una.
+        for old in edits.dropLast(40) { try? FileManager.default.removeItem(at: historyURL(folder, old.id)) }
+    }
+
+    static func historyDirectory(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "ai_history", directoryHint: .isDirectory) }
+    static func historyURL(_ folder: SessionFolder, _ id: String) -> URL { historyDirectory(folder).appending(path: "\(id).mesh") }
+
+    /// La pieza (mm, sistema del STL de entonces) justo después de ese cambio; con `"E0"`, antes del primero.
+    public static func historyMesh(_ folder: SessionFolder, _ id: String) -> TriangleMesh? { ExactModel.read(historyURL(folder, id)) }
+
+    /// Antes del primer cambio, la pieza tal como la dejó el escaneo.
+    static func keepOriginal(_ folder: SessionFolder) {
+        guard !FileManager.default.fileExists(atPath: historyURL(folder, "E0").path), load(folder).allSatisfy(\.undone),
+              let (_, mesh) = try? snapshot(folder: folder) else { return }
+        try? FileManager.default.createDirectory(at: historyDirectory(folder), withIntermediateDirectories: true)
+        try? ExactModel.write(mesh, to: historyURL(folder, "E0"))
+    }
+
     /// Deshace un cambio (`"last"`: el último sin deshacer) y, si no era el último, antes los que vinieron después (cada
     /// cambio guarda el estado de justo antes: deshacer uno intermedio sin los siguientes los borraría sin avisar).
     /// Devuelve el cambio pedido, o `nil` si no había.
@@ -76,6 +118,7 @@ public enum AssistantEditLog {
             if let prep = edit.previousPrep { try folder.updateManifest { $0.printPrep = prep } }
             if let enabled = edit.previousCropEnabled { try PartGeometry.setCropEnabled(enabled, folder: folder) }
             if let dims = edit.previousDimensions { try folder.updateManifest { $0.knownDimensions = dims } }
+            if let scale = edit.previousScale { try folder.updateManifest { scale.restore(&$0) } }
             if edit.touchedSilhouette {
                 if let previous = edit.previousSilhouette {
                     try ScanJSON.encoder().encode(previous).write(to: SilhouetteCarve.url(folder), options: .atomic)
@@ -274,6 +317,7 @@ extension AssistantToolbox {
     }
 
     private func applyEdit(_ name: String, _ args: JSONValue, folder: SessionFolder) async throws -> [ContentPart] {
+        AssistantEditLog.keepOriginal(folder)
         let manifest = try folder.readManifest()
         let (before, _) = try AssistantEditLog.snapshot(folder: folder)
         // Retoque local: desviación máxima en la zona antes (y después, al final).
@@ -401,9 +445,7 @@ extension AssistantToolbox {
         }
         let (after, _) = try AssistantEditLog.snapshot(folder: folder)
         edit.after = after
-        var edits = AssistantEditLog.load(folder)
-        edits.append(edit)
-        try AssistantEditLog.save(edits, folder: folder)
+        try AssistantEditLog.append(edit, folder: folder)
         markEdited()
         var local = ""
         if let zone = localZone, let now = try? Self.localDeviation(folder: folder, center: zone.center, radius: zone.radius) {

@@ -27,6 +27,8 @@ public struct PrintPrep: Codable, Sendable, Hashable {
     /// Ajustar la malla a las siluetas de la pieza en las fotos (envolvente visual): rellena abolladuras lisas de las zonas
     /// brillantes y mete lo que se sale de la silueta real. Necesita poses y máscaras de la pieza.
     public var silhouette: Bool = true
+    /// Imprimir una versión exacta de la pieza (`exports/exact/<id>`) en lugar de la malla escaneada. `nil`: la escaneada.
+    public var exactModel: String?
 
     public enum Revolution: String, Codable, Sendable, Hashable, CaseIterable {
         /// Solo si se ve claro que la pieza es de revolución (la mayor parte de su altura tiene secciones circulares).
@@ -47,7 +49,8 @@ public struct PrintPrep: Codable, Sendable, Hashable {
         revolution = (try? c.decodeIfPresent(Revolution.self, forKey: .revolution)) ?? .auto
         meshEdits = (try? c.decodeIfPresent([MeshEdit].self, forKey: .meshEdits)) ?? []
         silhouette = (try? c.decodeIfPresent(Bool.self, forKey: .silhouette)) ?? true
+        exactModel = try? c.decodeIfPresent(String.self, forKey: .exactModel)
     }
 
-    private enum CodingKeys: String, CodingKey { case repair, surface, fitToDimensions, straighten, revolution, meshEdits, silhouette }
+    private enum CodingKeys: String, CodingKey { case repair, surface, fitToDimensions, straighten, revolution, meshEdits, silhouette, exactModel }
 }

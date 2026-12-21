@@ -37,6 +37,8 @@ public struct PrintPrepReport: Codable, Sendable, Equatable {
     public var revolution: RevolutionFit.Report?
     /// Ajuste a las siluetas de las fotos (envolvente visual).
     public var silhouette: SilhouetteFit.Report?
+    /// Se imprime esta versión exacta (id) en lugar de la malla escaneada.
+    public var exactModel: String?
     /// Retoques locales aplicados y vértices (o huecos) que cambiaron.
     public var meshEdits: Int?
     public var meshEditsChanged: Int?
@@ -76,7 +78,20 @@ extension PrintPart {
                                      straighten: nil, dimensions: [], objectMasking: masking, notes: [])
         var mesh = part.mesh
 
-        if prep.repair {
+        // Versión exacta: sustituye a la malla escaneada. Ya es cerrada y con sus medidas: no se repara, ni se ajusta a las
+        // siluetas, ni se compensa (eso corrige defectos del escaneo que aquí no hay).
+        if let id = prep.exactModel {
+            do {
+                guard let exact = ExactModel.load(folder, id: id) else { throw ShapeError("no se encuentra el modelo exacto \(id)") }
+                mesh = try exact.placed(folder, in: part.frame)
+                report.exactModel = id
+            } catch {
+                report.notes.append("Se imprime la malla escaneada: \(error.localizedDescription).")
+            }
+        }
+        let exact = report.exactModel != nil
+
+        if prep.repair, !exact {
             let r = MeshRepair.repair(mesh)
             mesh = r.mesh
             report.repair = .init(holesFilled: r.report.filledHoles.count, holesLeft: r.report.holesLeft.count,
@@ -85,14 +100,14 @@ extension PrintPart {
         }
 
         // Siluetas de las fotos: lo que se sale de la pieza real, dentro; las abolladuras lisas, rellenas hasta la silueta.
-        if prep.silhouette, let fitted = SilhouetteFit.apply(mesh, folder: folder, frame: part.frame) {
+        if prep.silhouette, !exact, let fitted = SilhouetteFit.apply(mesh, folder: folder, frame: part.frame) {
             mesh = fitted.mesh
             report.silhouette = fitted.report
             report.notes.append("Siluetas: " + fitted.report.text)
         }
 
         // Pieza de revolución: cada sección circular a su radio (las abolladuras de las zonas lisas no son de la pieza).
-        if prep.revolution != .off {
+        if prep.revolution != .off, !exact {
             let fitted = RevolutionFit.apply(mesh, force: prep.revolution == .on)
             if let r = fitted.report {
                 mesh = fitted.mesh
@@ -140,7 +155,7 @@ extension PrintPart {
             report.surfaceOffset = v
             report.surfaceSource = "manual"
         case .auto:
-            if let fit = report.fit, fit.offsetConstrained, abs(fit.offset) >= 0.02 {
+            if !exact, let fit = report.fit, fit.offsetConstrained, abs(fit.offset) >= 0.02 {
                 report.surfaceOffset = fit.offset
                 report.surfaceSource = "cotas"
             }
@@ -218,7 +233,7 @@ extension PrintPart {
                                             : after.first { $0.id == d.id }?.measuredMillimeters)
             }
         }
-        if masking == true, report.surfaceSource == nil {
+        if masking == true, report.surfaceSource == nil, !exact {
             report.notes.append("Reconstruida con el recorte de RealityKit, que infla la superficie 0,4–0,8 mm: mide una cota con calibre para compensarlo, o vuelve a procesar (las capturas guiadas ya se procesan sin él).")
         }
         part.mesh = mesh

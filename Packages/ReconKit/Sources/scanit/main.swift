@@ -27,6 +27,7 @@ USO
   scanit masks <sesión> [--no-mesh] [--out <carpeta>]
                                               recalcula las máscaras de la pieza (no de la hoja); con --out
                                               las deja en esa carpeta sin tocar la sesión
+  scanit exact <sesión> <modelo.json> [--fit] [--apply]  modelo de formas exactas: compararlo con las fotos, ajustarlo y usarlo
   scanit mcp [carpeta-de-sesiones]            servidor MCP (stdio) con las herramientas del asistente: Claude Code
                                               diagnostica y repara las piezas (por defecto, la biblioteca de ReconStudio)
   scanit revolve <sesión> [--force] [--check] [--fin]           ¿pieza de revolución? eje, secciones circulares y abolladuras corregidas
@@ -386,6 +387,34 @@ func main() async throws {
         let dest = SessionFolder(root: try rest.url(0)), src = SessionFolder(root: try rest.url(1))
         let report = try SessionMerge.merge(into: dest, from: src)
         say("Combinado: \(report.text). Procésalo para reconstruirlo todo junto (scanit auto \(dest.root.path)).")
+
+    case "exact":
+        // scanit exact <sesión> <modelo.json> [--fit] [--apply]
+        let folder = SessionFolder(root: try rest.url(0))
+        let model = try ShapeModel.parse(Data(contentsOf: try rest.url(1)))
+        let (draft, mesh) = try ModelWorkshop.setDraft(model, folder: folder)
+        func size(_ m: TriangleMesh) -> String { let b = m.bounds, s = b.max - b.min; return String(format: "%.2f × %.2f × %.2f mm, %d triángulos", s.x, s.y, s.z, m.triangleCount) }
+        @Sendable func text(_ s: PhotoFit.Stats) -> String { String(format: "mediana %.3f mm · 90 %% ≤ %.2f · sesgo %+.3f · %.1f %% descartado", s.median, s.p90, s.bias, s.discarded * 100) + (s.sheet.map { String(format: " · hoja %.2f", $0) } ?? "") }
+        say("Borrador: " + size(mesh))
+        let c = try ModelWorkshop.compareDraft(draft, folder: folder)
+        say("  frente a las fotos: " + text(c.stats))
+        for z in c.zones.prefix(6) { say("  " + z.text) }
+        if rest.flags.contains("fit") {
+            let f = try ModelWorkshop.fit(names: [], folder: folder, moveCameras: !rest.flags.contains("fixed"), useSheet: !rest.flags.contains("no-sheet")) { i, s in say("  vuelta \(i): " + text(s)) }
+            say(String(format: "Ajustado en %.1f s: ", f.seconds) + size(f.mesh))
+            for (i, n) in f.names.enumerated() { say(String(format: "  %@ %.3f → %.3f ± %.3f", n.padding(toLength: 18, withPad: " ", startingAt: 0), f.before[i], f.result.values[i], f.result.sigmas[i])) }
+            for z in f.result.zones { say("  " + z.text) }
+            if rest.flags.contains("check") {
+                for refined in [false, true] { say("  hoja con las cámaras \(refined ? "recolocadas" : "originales"): \(try CameraRefinement.sheetError(folder: folder, refined: refined).map { String(format: "%.2f mm", $0) } ?? "—")") }
+            }
+            if !f.undetermined.isEmpty { say("  sin determinar: " + f.undetermined.joined(separator: ", ")) }
+        }
+        if rest.flags.contains("apply") {
+            let start = Date(), p = try ModelWorkshop.publish(folder: folder), a = MeshAnalyzer.analyze(p.mesh)
+            try folder.updateManifest { var prep = $0.printPrep ?? PrintPrep(); prep.exactModel = p.exact.id; $0.printPrep = prep }
+            say(String(format: "Aplicado %@ en %.1f s: ", p.exact.id, Date().timeIntervalSince(start)) + size(p.mesh) + (a.isWatertight ? " · cerrada" : " · ABIERTA"))
+            _ = try STLExport.export(folder: folder)
+        }
 
     case "markers":
         let (folder, manifest) = try openSession(try rest.url(0))

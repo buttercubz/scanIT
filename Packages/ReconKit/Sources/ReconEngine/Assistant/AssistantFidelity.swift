@@ -311,9 +311,7 @@ extension AssistantToolbox {
                                  previousPrep: nil, previousCropEnabled: nil, previousSilhouette: nil, touchedSilhouette: false,
                                  before: before, after: after, undone: false)
         edit.previousDimensions = manifest.knownDimensions
-        var edits = AssistantEditLog.load(folder)
-        edits.append(edit)
-        try AssistantEditLog.save(edits, folder: folder)
+        try AssistantEditLog.append(edit, folder: folder)
         markEdited()
         let measured = result?.measuredMillimeters.map { String(format: "La reconstrucción mide %.3f mm (desvío %+.3f mm, %@).", $0, $0 - nominal,
                                                                result?.status.rawValue ?? "") } ?? "Aún no se puede medir: \(result?.note ?? "sin referencias")."

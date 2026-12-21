@@ -95,6 +95,24 @@ public final class AssistantToolbox: @unchecked Sendable {
     /// Cambios aplicados en esta conversación: la app rehace el STL y el visor al terminar.
     public var editCount: Int { lock.withLock { _editCount } }
     private var _editCount = 0
+    /// Lo que está mirando la IA (para enseñarlo en vivo en la app).
+    public struct Look: Codable, Sendable, Equatable {
+        public var photo: Int?
+        public var center: [Double]?
+        public var radius: Double?
+    }
+    public var lastLook: Look? { lock.withLock { _lastLook } }
+    private var _lastLook: Look?
+    func look(photo: Int?, center: SIMD3<Double>?, radius: Double?) {
+        lock.withLock { _lastLook = Look(photo: photo, center: center.map { [$0.x, $0.y, $0.z] }, radius: radius) }
+    }
+    public func clearLook() { lock.withLock { _lastLook = nil } }
+    /// Avance de una herramienta larga.
+    public var onProgress: (@Sendable (String) -> Void)? {
+        get { lock.withLock { _onProgress } }
+        set { lock.withLock { _onProgress = newValue } }
+    }
+    private var _onProgress: (@Sendable (String) -> Void)?
     func markEdited() { lock.withLock { _editCount += 1 } }
     func bumpImages() { lock.withLock { imagesSent += 1 } }
     /// El informe de diagnóstico ya viaja en el primer mensaje de la revisión.
@@ -189,7 +207,7 @@ public final class AssistantToolbox: @unchecked Sendable {
                             ]],
                         ],
                      ]),
-        ] + editSpecs + fidelitySpecs
+        ] + editSpecs + fidelitySpecs + modelingSpecs
     }
 
     // MARK: - Ejecución
@@ -206,6 +224,7 @@ public final class AssistantToolbox: @unchecked Sendable {
     func run(_ name: String, _ args: JSONValue) async throws -> [ContentPart] {
         if let parts = try await runEdit(name, args) { return parts }
         if let parts = try await runFidelity(name, args) { return parts }
+        if let parts = try await runModeling(name, args) { return parts }
         let report = context.report
         switch name {
         case "get_diagnostics":

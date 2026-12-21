@@ -79,30 +79,27 @@ public enum PartFidelity {
     static func silhouette(of points: [SIMD3<Double>], indices: [UInt32], camera: PartCamera, width: Int, height: Int) -> Bitmap? {
         let sx = Double(width) / camera.width, sy = Double(height) / camera.height
         let px = points.map { camera.pixel($0).map { SIMD2($0.x * sx, $0.y * sy) } }
-        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
-                                  space: CGColorSpace(name: CGColorSpace.linearGray)!, bitmapInfo: CGImageAlphaInfo.none.rawValue)
-        else { return nil }
-        // Origen arriba a la izquierda, como los píxeles de las fotos.
-        ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.setShouldAntialias(false)
-        let path = CGMutablePath()
-        for t in stride(from: 0, to: indices.count - 2, by: 3) {
-            guard let a = px[Int(indices[t])], var b = px[Int(indices[t + 1])], var c = px[Int(indices[t + 2])] else { continue }
-            // Todos en el mismo sentido: las caras de detrás se ven al revés y con la regla de relleno se anularían con
-            // las de delante (la silueta saldría llena de agujeros).
-            let cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
-            if cross < 0 { swap(&b, &c) }
-            path.move(to: CGPoint(x: a.x, y: a.y))
-            path.addLine(to: CGPoint(x: b.x, y: b.y))
-            path.addLine(to: CGPoint(x: c.x, y: c.y))
-            path.closeSubpath()
+        // Triángulo a triángulo, por filas: un píxel cuenta si su centro cae dentro. (Con un trazado de Core Graphics, una
+        // malla exacta de 170 000 triángulos tardaba medio minuto en compararse con todas las fotos.)
+        var values = [UInt8](repeating: 0, count: width * height)
+        values.withUnsafeMutableBufferPointer { out in
+            for t in stride(from: 0, to: indices.count - 2, by: 3) {
+                guard let a = px[Int(indices[t])], let b = px[Int(indices[t + 1])], let c = px[Int(indices[t + 2])] else { continue }
+                let y0 = max(0, Int((min(a.y, b.y, c.y) - 0.5).rounded(.up))), y1 = min(height - 1, Int((max(a.y, b.y, c.y) - 0.5).rounded(.down)))
+                guard y0 <= y1 else { continue }
+                for y in y0...y1 {
+                    let v = Double(y) + 0.5
+                    var lo = Double.infinity, hi = -Double.infinity
+                    for (p, q) in [(a, b), (b, c), (c, a)] where (p.y <= v) != (q.y <= v) {
+                        let x = p.x + (v - p.y) / (q.y - p.y) * (q.x - p.x)
+                        lo = min(lo, x); hi = max(hi, x)
+                    }
+                    guard lo <= hi else { continue }
+                    let x0 = max(0, Int((lo - 0.5).rounded(.up))), x1 = min(width - 1, Int((hi - 0.5).rounded(.down)))
+                    if x0 <= x1 { for x in x0...x1 { out[y * width + x] = 255 } }
+                }
+            }
         }
-        ctx.setFillColor(gray: 1, alpha: 1)
-        ctx.addPath(path)
-        ctx.fillPath(using: .winding)
-        guard let data = ctx.data else { return nil }
-        let values = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: width * height))
         return Bitmap(width: width, height: height, values: values)
     }
 
@@ -148,7 +145,7 @@ public enum PartFidelity {
     public static func check(folder: SessionFolder, context: Diagnostics.Context, longSide: Int = 1024) throws -> Check? {
         let manifest = try folder.readManifest()
         let key = folder.root.path + "|" + ((try? ScanJSON.encoder().encode(manifest.printPrep ?? PrintPrep())).map { String(decoding: $0, as: UTF8.self) } ?? "")
-            + "|" + (AssistantEditLog.reconstructionStamp(folder) ?? "") + "|" + String(longSide)
+            + "|" + (AssistantEditLog.reconstructionStamp(folder) ?? "") + "|" + String(longSide) + "|" + CameraRefinement.stamp(folder)
         if let hit = cacheLock.withLock({ cache[key] }) { return hit }
 
         let printed = try printed(folder: folder, context: context)

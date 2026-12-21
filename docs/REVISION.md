@@ -1010,3 +1010,34 @@ Cambios:
   sensor falla 0,5–0,7 mm: sirve para confirmar o descartar errores de varios mm, no para mover la superficie.
 - En escaneos reales (1–4 s): bote, 92 % a ≤ 1 mm y 100 % a ≤ 2 mm; soplador, 76 % y 94 %, una zona fiable (R1, 2,4 mm bajo la
   cabeza) y el reborde de hoja del pie entre las dudosas. Sin profundidad, lo dice y remite a `compare_with_photos`.
+
+
+## Rehacer la pieza con formas exactas por MCP (petición del usuario)
+
+Punto de partida: en el escaneo de las 18.36, Claude no arregló la malla; modeló el soplador desde cero y lo ajustó a las fotos
+con código escrito a mano para esa pieza. Aquí ese método es del motor y sirve para cualquier pieza.
+
+- **Modelo de formas** (`ShapeModel`, `ShapeSolid`, `ShapeMesher` en ScanCore): prismas, cilindros y conos, esferas, revolución,
+  envolventes, grabados, relieves y texto, con unión, corte, empalmes, espejos y repeticiones. Todas las medidas pueden ser
+  parámetros con nombre o expresiones ("ancho/2 - chaflan"). Se evalúa como distancia con signo y se malla con aristas vivas y
+  siempre cerrada (el reparto de vértices se decide por cara de celda; antes un relieve de texto dejaba 12 bordes abiertos).
+- **Ajuste a las fotos** (`PhotoFit`): el contorno se busca en la foto a resolución completa, a fracción de píxel
+  (`PhotoContour`; la máscara solo dice por dónde), y se mueven a la vez medidas, cámaras, óptica y hoja. En el soplador, de
+  números a ojo (±3–5 mm en 18 medidas) a 0,18 mm de error típico en 3 s; la malla escaneada queda en 0,27.
+  - Comprobación independiente: sin usar la hoja, sus esquinas pasan de 1,56 a 0,69 mm; con el TrueDepth, que no interviene,
+    coincide a ≤ 1 mm el 97 % de la superficie medida (malla original, 83 %; versión de Claude, 95 %).
+  - **Recolocar las cámaras solo vale con el modelo exacto.** Contra la malla escaneada heredan sus abolladuras (la coincidencia
+    con el TrueDepth bajaba del 82 al 66 %): el proceso automático y todo lo que trabaja con el escaneo siguen con las poses de
+    RealityKit. Se guardan aparte (`exports/camera_refine.json`).
+  - El iPhone da como centro óptico de la frontal el centro justo de la foto (un valor de relleno): se ajusta, uno por cámara.
+  - Los cientos de puntos de un contorno no son independientes: cuentan como 12 por foto. Contándolos todos, los errores
+    comunes de las máscaras estiraban la pieza (el ancho cambiaba un 3 % solo con más vueltas).
+- **Medir en las fotos** (`PhotoTools`): una cara puesta de frente con regla en mm, un mapa de relieve que junta varias fotos (saca
+  las líneas y las letras de una pieza negra), zoom a resolución completa, puntos situados entre fotos y cortes con polígonos y
+  círculos en mm.
+- **Se imprime sin tocar el escaneo** (`ExactModel`, `PrintPrep.exactModel`): vive en `exports/exact/` por versiones, se deshace, y
+  sigue en su sitio si cambia la escala o se vuelve a procesar (por los centros de las cámaras).
+- Herramientas MCP nuevas: `modeling_guide`, `face_photo`, `zoom_photo`, `locate_points`, `section_part`, `build_model`, `edit_model`,
+  `get_model`, `fit_model`, `apply_model`, `use_model`, `import_model`, `set_scale` y `export_part`.
+- De paso: `compare_with_photos` baja de 34 a 0,5 s con mallas grandes y ya no cuenta medio píxel de más; y una base ya limpia no
+  crece 1 mm de altura al cambiar la escala.

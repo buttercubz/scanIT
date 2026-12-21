@@ -146,7 +146,8 @@ public enum Diagnostics {
         var coverage: CoverageAnalyzer.Result?
         if let data = try? Data(contentsOf: folder.posesURL), let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) {
             progress?("Calculando la cobertura de cámaras")
-            let (cams, focalSource) = Self.cameras(folder: folder, manifest: manifest, poses: poses, frame: frame)
+            let (cams, focalSource) = Self.cameras(folder: folder, manifest: manifest, poses: poses, frame: frame,
+                                                   refined: manifest.printPrep?.exactModel != nil)
             cameras = cams
             coverage = CoverageAnalyzer.analyze(partMesh: part, cameras: cams, focalSource: focalSource)
         } else {
@@ -196,7 +197,11 @@ public enum Diagnostics {
 
     // MARK: - Cámaras
 
-    public static func cameras(folder: SessionFolder, manifest: SessionManifest, poses: PoseFile, frame: PartFrame) -> ([PartCamera], String) {
+    /// - Parameter refined: con las poses recolocadas al ajustar el modelo exacto (`CameraRefinement`), si las hay. Solo
+    ///   para comparar ese modelo: la malla escaneada es coherente con las de RealityKit.
+    public static func cameras(folder: SessionFolder, manifest: SessionManifest, poses: PoseFile, frame: PartFrame,
+                               refined: Bool = false) -> ([PartCamera], String) {
+        let refinement = refined ? CameraRefinement.load(folder, poses: poses) : nil
         let shots = Dictionary(manifest.shots.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
         let frameRotation = simd_double3x3(frame.rotation)
         let convention = manifest.markerScale?.convention ?? .openGL
@@ -224,9 +229,11 @@ public enum Diagnostics {
             }
             let q = entry.pose.quaternion
             let rq = simd_quatd(ix: Double(q.imag.x), iy: Double(q.imag.y), iz: Double(q.imag.z), r: Double(q.real))
-            cameras.append(PartCamera(shotIndex: entry.id, center: frame.apply(entry.pose.translation),
-                                      rotation: frameRotation * simd_double3x3(rq), fx: fx, fy: fy, cx: cx, cy: cy,
-                                      width: Double(size.width), height: Double(size.height), convention: convention))
+            let move = refinement?.moves[entry.id]
+            let center = SIMD3<Double>(entry.pose.translation), turn = move?.quaternion ?? simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
+            let camera = PartCamera(shotIndex: entry.id, center: frame.apply(move?.apply(center) ?? center), rotation: frameRotation * simd_double3x3(turn * rq),
+                                    fx: fx, fy: fy, cx: cx, cy: cy, width: Double(size.width), height: Double(size.height), convention: convention)
+            cameras.append(move?.lens?.apply(camera) ?? camera)
         }
         return (cameras, sources.sorted().joined(separator: "+"))
     }
