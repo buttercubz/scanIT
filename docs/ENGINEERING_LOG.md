@@ -1421,3 +1421,16 @@ The only real scan with measurements (iPhone 15 Plus, 9 minutes): the guided par
 **Not measured on an iPhone yet.** In the simulator it makes no difference (0.26 → 0.27 cores), because there is no ARKit there and what costs is
 drawing the synthetic scene. The next real scan will tell, by comparing `usage` in its `session.json` with the figures above. It now also says at what rate
 ARKit's video runs: if it is 60, moving to 30 is the next thing to try, minding that in low light the exposure could get longer.
+
+## Tests for the two apps
+
+Until now the tests covered the engine; the iPhone app had none and the Mac interface 7% of its lines.
+
+- **CaptureApp** (`Apps/CaptureAppTests`, 55%): the tests run inside the app in the simulator with `FakeSource`, a user who does what the app says in a
+  clock that runs about 15 times faster. A whole 60-photo dome takes five seconds. They cover turns, the flipped part, a call halfway, blurry
+  and failed photos, skipping a side, cancelling, manual mode, scans left halfway, and every screen with normal and with the largest text.
+- **ReconStudio** (47%): library, Trash and Undo, imports, half-received scans, the STL that follows the scale, a queue with scans that fail,
+  what an AI changes from outside, requested photos, the live view, and every screen drawn off screen.
+- `scripts/test.sh` runs everything at the same time.
+
+Found while writing them: a "Start" that did not find the part left an empty scan behind. The scan is now created once the part is located.

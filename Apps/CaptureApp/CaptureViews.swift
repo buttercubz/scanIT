@@ -11,12 +11,17 @@ struct CaptureApp: App {
 
     var body: some SwiftUI.Scene {
         WindowGroup {
-            RootView()
-                .environment(model)
-                .task { await model.start() }
-                .preferredColorScheme(.dark)
+            // The tests (`CaptureAppTests`) run inside the app and make their own model: here nothing starts.
+            if !Self.isTesting {
+                RootView()
+                    .environment(model)
+                    .task { await model.start() }
+                    .preferredColorScheme(.dark)
+            }
         }
     }
+
+    static let isTesting = ProcessInfo.processInfo.environment.keys.contains { $0.hasPrefix("XCTest") }
 }
 
 // MARK: - Root

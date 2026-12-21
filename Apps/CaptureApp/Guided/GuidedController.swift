@@ -46,7 +46,8 @@ final class GuidedController {
 
     weak var model: CaptureModel?
     let overlay = GuidedOverlay()
-    private(set) var source: (any GuidedSource)?
+    /// ARKit or, in the simulator, the synthetic scene; the tests put theirs before `activate()`.
+    var source: (any GuidedSource)?
 
     var phase: Phase = .aiming
     var layers = Layers()
@@ -437,13 +438,6 @@ final class GuidedController {
     func begin() async {
         guard let model, let source, phase == .aiming else { return }
         phase = .locating
-        do {
-            if model.folder == nil { try model.newSession(guided: true) }
-        } catch {
-            errorText = error.localizedDescription
-            phase = .aiming
-            return
-        }
         var estimate: ObjectLocator.Estimate?
         var notes: [String] = []
         if let mask { estimate = await source.locateObject(mask: mask) }
@@ -477,6 +471,14 @@ final class GuidedController {
             }
         }
         guard let estimate else {
+            phase = .aiming
+            return
+        }
+        // Only once the part has been found: before, a "Start" that did not find it left an empty scan behind.
+        do {
+            if model.folder == nil { try model.newSession(guided: true) }
+        } catch {
+            errorText = error.localizedDescription
             phase = .aiming
             return
         }

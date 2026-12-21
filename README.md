@@ -553,9 +553,13 @@ iPhone over the real link.
 ./scripts/test.sh
 ```
 
-Around 380 tests cover the shared package and the engine, most of them against shapes whose dimensions are known: scale recovery with
-a badly printed sheet, hole diameters, mesh repair, crop, exact-model fitting, link encryption through a relay that records the traffic,
-and the MCP protocol.
+It runs the packages and the iPhone app (in the first available simulator) at the same time, in about a minute once built. Around 415 tests:
+
+- **Shared package and engine**, most of them against shapes whose dimensions are known: scale recovery with a badly printed sheet, hole
+  diameters, mesh repair, crop, exact-model fitting, link encryption through a relay that records the traffic, and the MCP protocol.
+- **ReconStudio**: the library, the Trash, imports, the scale and its STL, the queue, and every screen drawn off screen.
+- **CaptureApp**, inside the simulator with a fake camera and a fast clock (`Apps/CaptureAppTests`): whole guided captures, turns, flipped
+  parts, interruptions, blurry photos, manual mode, and every screen with normal and with the largest text.
 
 In ReconStudio's scheme use the *Release* configuration to process real scans.
 
@@ -592,7 +596,7 @@ Averaged over a whole scan, TrueDepth itself is off by 0.5–0.7 mm, which is wh
 - **The iPhone gets hot** in long guided scans. The app now does less for show, and even less once hot, but how much that helps has not been measured
   on a real phone yet.
 - **Exact models** have curved outlines, but not surfaces curved in every direction: those are better imported or touched up.
-- The interface of the two apps has few automatic tests; it is checked by hand and in the simulator.
+- What only a real iPhone does (ARKit, the cameras, LiDAR and TrueDepth, heat) has no automatic tests: it is checked by hand.
 - Connecting an AI has been tried with Claude Code. Codex and Gemini should work the same way, but have not been tried on real parts.
 - CaptureApp is for iPhone only.
 

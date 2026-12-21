@@ -11,11 +11,22 @@
 		F58042AFD4F928C71D5B08D1 /* ReconStudioUI in Frameworks */ = {isa = PBXBuildFile; productRef = 3ED6025ED618500DF1454750 /* ReconStudioUI */; };
 /* End PBXBuildFile section */
 
+/* Begin PBXContainerItemProxy section */
+		7C1E5A0000000000000000A1 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 46F86FAA6BBF9AC94A7E4595 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 55BF935972739FEA06033775;
+			remoteInfo = CaptureApp;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		1B4CB340FA88B4839F1C3F9D /* ReconStudio-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "ReconStudio-Info.plist"; sourceTree = "<group>"; };
 		4219E6C426E12EE9C0D3943F /* CaptureApp-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "CaptureApp-Info.plist"; sourceTree = "<group>"; };
 		A6B10ED70B810C0252B40B8A /* ReconStudio.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ReconStudio.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B5A65177110BD491FB106729 /* CaptureApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CaptureApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		7C1E5A0000000000000000A2 /* CaptureAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = CaptureAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -29,6 +40,12 @@
 			isa = PBXFileSystemSynchronizedRootGroup;
 			name = CaptureApp;
 			path = Apps/CaptureApp;
+			sourceTree = "<group>";
+		};
+		7C1E5A0000000000000000A3 /* CaptureAppTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			name = CaptureAppTests;
+			path = Apps/CaptureAppTests;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -50,6 +67,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7C1E5A0000000000000000A4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -68,6 +92,7 @@
 			children = (
 				B5A65177110BD491FB106729 /* CaptureApp.app */,
 				A6B10ED70B810C0252B40B8A /* ReconStudio.app */,
+				7C1E5A0000000000000000A2 /* CaptureAppTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -76,6 +101,7 @@
 			isa = PBXGroup;
 			children = (
 				4B820D5AD4F921DDA765BACB /* CaptureApp */,
+				7C1E5A0000000000000000A3 /* CaptureAppTests */,
 				30F0716205D4654CED1158DD /* ReconStudio */,
 				4BB5AC03393514A814DA1083 /* Config */,
 				86024CAD1E83101D97359D73 /* Products */,
@@ -131,6 +157,26 @@
 			productReference = A6B10ED70B810C0252B40B8A /* ReconStudio.app */;
 			productType = "com.apple.product-type.application";
 		};
+		7C1E5A0000000000000000A5 /* CaptureAppTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7C1E5A0000000000000000A6 /* Build configuration list for PBXNativeTarget "CaptureAppTests" */;
+			buildPhases = (
+				7C1E5A0000000000000000A7 /* Sources */,
+				7C1E5A0000000000000000A4 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				7C1E5A0000000000000000A8 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				7C1E5A0000000000000000A3 /* CaptureAppTests */,
+			);
+			name = CaptureAppTests;
+			productName = CaptureAppTests;
+			productReference = 7C1E5A0000000000000000A2 /* CaptureAppTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -146,6 +192,10 @@
 					};
 					625A271AD4F4F0F7AF95C167 = {
 						CreatedOnToolsVersion = 27.3;
+					};
+					7C1E5A0000000000000000A5 = {
+						CreatedOnToolsVersion = 27.3;
+						TestTargetID = 55BF935972739FEA06033775;
 					};
 				};
 			};
@@ -169,6 +219,7 @@
 			targets = (
 				55BF935972739FEA06033775 /* CaptureApp */,
 				625A271AD4F4F0F7AF95C167 /* ReconStudio */,
+				7C1E5A0000000000000000A5 /* CaptureAppTests */,
 			);
 		};
 /* End PBXProject section */
@@ -205,7 +256,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7C1E5A0000000000000000A7 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		7C1E5A0000000000000000A8 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 55BF935972739FEA06033775 /* CaptureApp */;
+			targetProxy = 7C1E5A0000000000000000A1 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		133A040E26D8C96BD97E6988 /* Release */ = {
@@ -364,6 +430,34 @@
 			};
 			name = Release;
 		};
+		7C1E5A0000000000000000A9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				DEVELOPMENT_TEAM = V6X9QP25Z6;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.scanit.capture.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CaptureApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/CaptureApp";
+			};
+			name = Debug;
+		};
+		7C1E5A0000000000000000AA /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				DEVELOPMENT_TEAM = V6X9QP25Z6;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.scanit.capture.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = iphonesimulator;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/CaptureApp.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/CaptureApp";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -390,6 +484,15 @@
 			buildConfigurations = (
 				84AC9CA9CB42B73E834FA803 /* Debug */,
 				133A040E26D8C96BD97E6988 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7C1E5A0000000000000000A6 /* Build configuration list for PBXNativeTarget "CaptureAppTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7C1E5A0000000000000000A9 /* Debug */,
+				7C1E5A0000000000000000AA /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -411,7 +411,8 @@ final class CaptureModel {
     private var lastStateTime = Date.distantPast
 
     static var sessionsRoot: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appending(path: "Sessions", directoryHint: .isDirectory)
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appending(path: CaptureApp.isTesting ? "Test sessions" : "Sessions", directoryHint: .isDirectory)
     }
 
     init() {
