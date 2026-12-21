@@ -488,6 +488,11 @@ struct ExportPane: View {
 
             PrintSection(item: item)
 
+            Section {
+                Button { model.showDemoVideo = true } label: { Label("Grabar vídeo de demostración…", systemImage: "video") }
+                    .disabled(!item.hasModel || model.selectedIsReconstructing)
+            } header: { Text("Enseñarla") } footer: { Text("La pieza girando, o cómo ha ido evolucionando, en 10, 20 o 30 segundos.") }
+
             Section("Carpeta") {
                 Button("Abrir exports en el Finder") { model.reveal(item.folder.exportsDirectory) }
                 Button("Mostrar la sesión en el Finder") { model.reveal(item.folder.root) }

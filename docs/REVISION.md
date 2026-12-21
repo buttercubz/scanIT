@@ -1110,3 +1110,15 @@ Pendiente: no se ha repetido la prueba a ciegas con estos cambios ni se ha proba
 - «Aplicar el cambio» salía en Medidas sin haber tocado nada, por el redondeo del campo. Mientras se aplica un modelo se sigue
   viendo el borrador, no el escaneo de antes.
 - Comprobado en pantalla con la app y copias de dos escaneos (soplador y bote): modo en vivo, recorrido, diferencias y textura.
+
+
+## Vídeo de demostración (petición del usuario)
+
+- «Grabar vídeo de demostración…» (botón de cámara del visor, menú Sesión ⇧⌘D, o Exportar): la pieza girando 10, 20 o 30 s, o cómo ha
+  ido evolucionando, con los momentos que caben repartidos en el tiempo. Horizontal, vertical o cuadrado; fondo claro u oscuro; con
+  la textura de las fotos o solo la forma; con o sin texto. Se ve en bucle antes de guardarlo o compartirlo.
+- No graba la pantalla: `DemoRecorder` dibuja cada fotograma fuera de ella (RealityKit, al doble de tamaño y reducido) y lo pasa a
+  H.264, 1080p a 60 fps. Diez segundos de vídeo se graban en unos 3 s y ocupan entre 2 y 8 MB.
+- Una vuelta cada 10 s, así que acaba donde empieza y se puede poner en bucle. Con 20 s la cámara sube; con 30 s, además, se acerca y
+  el texto se aparta. La distancia se calcula para que quepa entera en cualquier postura.
+- De paso, la textura de un modelo exacto llega hasta 6 mm del escaneo (antes 3): quedaban manchas blancas donde estaba abollado.

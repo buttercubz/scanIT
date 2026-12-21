@@ -212,7 +212,7 @@ public enum ViewerLayers {
 
     /// Una malla en mm pintada con la textura de otra casi igual: cada punto toma el color del punto más cercano.
     static func painted(_ positions: [SIMD3<Double>], _ indices: [UInt32], with obj: OBJModel, at source: [SIMD3<Double>], frame: PartFrame,
-                        step: Double = 1.2, maxDistance: Double = 3) -> OBJModel? {
+                        step: Double = 1.2, maxDistance: Double = 6) -> OBJModel? {
         let n = obj.mesh.indices.count / 3
         guard n > 0, obj.cornerUVIndices.count == 3 * n, obj.triangleMaterials.count == n, !obj.uvs.isEmpty else { return nil }
         // Las caras planas son triángulos enormes: se parten hasta que cada uno cae en un trozo de foto.

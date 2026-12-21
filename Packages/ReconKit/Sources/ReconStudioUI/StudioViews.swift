@@ -46,6 +46,9 @@ public struct ReconStudioScene: SwiftUI.Scene {
                 Button("Exportar para imprimir…") { model.exportSTL() }
                     .keyboardShortcut("e")
                     .disabled(model.selected?.hasModel != true)
+                Button("Grabar vídeo de demostración…") { model.showDemoVideo = true }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                    .disabled(model.selected?.hasModel != true || model.selectedIsReconstructing)
                 Divider()
                 Button("Mover a la Papelera") { model.trashSession() }
                     .keyboardShortcut(.delete, modifiers: .command)
@@ -140,6 +143,9 @@ struct StudioRootView: View {
         }
         .toolbar { toolbar }
         .sheet(isPresented: $model.showConnectAI) { ConnectAIView() }
+        .sheet(isPresented: $model.showDemoVideo) {
+            if let item = model.selected { DemoVideoView(loader: DemoLoader(item: item, steps: model.evolutionSteps)) }
+        }
         .sheet(isPresented: Binding(get: { model.showSheetWizard }, set: { model.showSheetWizard = $0 })) {
             SheetWizardSheet().environment(model)
         }

@@ -295,6 +295,9 @@ struct ModelStage: View {
                     Button { reframe += 1 } label: { Label("Encuadrar", systemImage: "scope").labelStyle(.iconOnly).frame(width: 22, height: 18) }
                         .buttonStyle(.glass)
                         .help("Volver a encuadrar la pieza")
+                    Button { model.showDemoVideo = true } label: { Label("Grabar vídeo", systemImage: "video").labelStyle(.iconOnly).frame(width: 22, height: 18) }
+                        .buttonStyle(.glass)
+                        .help("Grabar un vídeo de la pieza girando, de 10, 20 o 30 segundos")
                     if model.evolutionSteps.count > 1 {
                         Button { if model.evolution == nil { model.showEvolution() } else { model.evolution = nil } } label: {
                             Label("Evolución", systemImage: "clock.arrow.circlepath").frame(height: 18)

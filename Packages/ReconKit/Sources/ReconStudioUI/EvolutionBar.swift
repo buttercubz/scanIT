@@ -83,6 +83,14 @@ struct EvolutionBar: View {
         HStack(spacing: 4) { Circle().fill(color).frame(width: 8, height: 8); Text(name) }
     }
 
+    /// Lo mismo para el vídeo de demostración: sin quién ni la hora.
+    static func demoDetail(_ steps: [EvolutionStep], _ step: EvolutionStep) -> String {
+        var out: [String] = []
+        if let e = step.photoError { out.append(String(format: "a %.2f mm de las fotos", e)) }
+        if let m = step.sizeMillimeters, m.count == 3 { out.append(String(format: "%.1f × %.1f × %.1f mm", m[0], m[1], m[2])) }
+        return out.joined(separator: " · ")
+    }
+
     /// Quién, cuánto se parece a las fotos (y si mejoró) y tamaño.
     static func detail(_ steps: [EvolutionStep], _ i: Int) -> String {
         let s = steps[i]

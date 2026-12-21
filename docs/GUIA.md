@@ -158,6 +158,7 @@ Inspector › **Escala**. Se usan todas las fuentes que haya y se comparan entre
 
 Con la pieza procesada, **Exportar para imprimir** es el botón principal de la barra (⌘E): STL o 3MF, con el nombre del escaneo, en milímetros.
 
+- **Grabar vídeo de demostración** (la cámara del visor, o ⇧⌘D): la pieza girando, o cómo ha evolucionado, en 10, 20 o 30 segundos. Lo ves en bucle antes de guardarlo o compartirlo.
 - Inspector › Exportar: «Aislar la pieza» y «Apoyar como estaba sobre la hoja» (plana sobre la cama de la impresora). Al cambiarlos, el STL se rehace solo.
 - «Precisión de la pieza»: reparar la malla, compensar la superficie, ajustar a tus cotas de calibre, enderezar caras planas y agujeros «Ajustar a las siluetas» (compara la pieza con su silueta en cada foto: rellena las abolladuras lisas de las zonas brillantes y mete lo que se sale de la pieza real; activado de serie) y «Pieza de revolución» (latas, botellas, casquillos: quita las abolladuras que deja la fotogrametría en las zonas lisas; en automático solo si la pieza lo es). Se guarda en el escaneo y va en el STL, el 3MF y la estimación.
 - El proceso automático también deja una copia en la carpeta exports de la sesión («Mostrar el STL»).

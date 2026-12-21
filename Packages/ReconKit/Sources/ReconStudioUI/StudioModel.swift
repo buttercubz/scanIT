@@ -237,6 +237,8 @@ public final class StudioModel {
     public var followAI: Bool = UserDefaults.standard.object(forKey: "followAI") as? Bool ?? true {
         didSet { UserDefaults.standard.set(followAI, forKey: "followAI") }
     }
+    /// La ventana para grabar un vídeo de demostración está abierta.
+    public var showDemoVideo = false
     /// La ventana para conectar una IA está abierta.
     public var showConnectAI = false
 
