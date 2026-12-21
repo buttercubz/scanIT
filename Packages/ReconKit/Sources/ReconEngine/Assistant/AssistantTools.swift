@@ -132,7 +132,7 @@ public final class AssistantToolbox: @unchecked Sendable {
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["view", "mode"],
                                    "properties": ["view": ["type": "string", "enum": views], "mode": ["type": "string", "enum": modes]]]),
             ToolSpec(name: "list_photos",
-                     description: "Lista las fotos de la captura: índice, anillo, guiñada, inclinación, nitidez relativa, si tiene LiDAR y si está excluida (con motivo).",
+                     description: "Lista las fotos de la captura: índice, desde dónde mira a la pieza (azimut y elevación, los mismos ángulos que view_part: 0 = frente −Y, 90 = derecha +X, 180 = detrás +Y, 270 = izquierda −X), nitidez relativa, si tiene LiDAR y si está excluida (con motivo).",
                      inputSchema: empty),
             ToolSpec(name: "get_photos",
                      description: "Devuelve hasta 6 fotos reales de la captura (reducidas a 1280 px) por índice, para revisar reflejos, desenfoque, iluminación o el fondo.",
@@ -177,7 +177,22 @@ public final class AssistantToolbox: @unchecked Sendable {
         }
     }
 
+    /// El diagnóstico con el que se compara: con el borrador, las cámaras recolocadas al ajustarlo.
+    var current: Diagnostics.Context {
+        guard PrintPart.checkingDraft, let manifest = try? context.folder.readManifest(), let data = try? Data(contentsOf: context.folder.posesURL),
+              let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) else { return context }
+        var c = context
+        c.cameras = Diagnostics.cameras(folder: context.folder, manifest: manifest, poses: poses, frame: context.frame, refined: true).0
+        return c
+    }
+
     func run(_ name: String, _ args: JSONValue) async throws -> [ContentPart] {
+        // «mesh: draft»: la misma herramienta, mirando el borrador en vez de la pieza que se imprime.
+        if name != "section_part", !PrintPart.checkingDraft, args["mesh"]?.string == "draft" {
+            guard try ModelWorkshop.current(folder: context.folder) != nil else { throw ToolError.badArguments("no hay borrador (build_model)") }
+            let parts = try await PrintPart.$checkingDraft.withValue(true) { try await run(name, args) }
+            return [.text("BORRADOR (aún no se imprime):")] + parts
+        }
         if let parts = try await runEdit(name, args) { return parts }
         if let parts = try await runFidelity(name, args) { return parts }
         if let parts = try await runModeling(name, args) { return parts }
@@ -197,10 +212,15 @@ public final class AssistantToolbox: @unchecked Sendable {
             let manifest = try context.folder.readManifest()
             let q = manifest.shots.compactMap { context.folder.readMeta(index: $0.index)?.quality?.laplacianVariance }.sorted()
             let median = q.isEmpty ? 0 : q[q.count / 2]
+            let bounds = context.scene.mesh.bounds, middle = SIMD3<Double>((bounds.min + bounds.max) / 2)
             let lines = manifest.shots.map { s -> String in
                 let sharp = context.folder.readMeta(index: s.index)?.quality.map { median > 0 ? String(format: "%.0f%%", $0.laplacianVariance / median * 100) : "?" } ?? "?"
-                return "#\(s.index) anillo=\(s.ring.rawValue) guiñada=\(s.yawDegrees.map { String(format: "%.0f°", $0) } ?? "?") "
-                    + "inclinación=\(s.pitchDegrees.map { String(format: "%.0f°", $0) } ?? "?") nitidez=\(sharp)"
+                let from = context.cameras.first { $0.shotIndex == s.index }.map { c -> String in
+                    let d = c.center - middle
+                    let az = (atan2(d.x, -d.y) * 180 / .pi + 360).truncatingRemainder(dividingBy: 360), el = asin(d.z / max(simd_length(d), 1e-9)) * 180 / .pi
+                    return String(format: "azimut=%.0f° elevación=%.0f°", az, el)
+                } ?? "SIN ALINEAR"
+                return "#\(s.index) \(from) nitidez=\(sharp)"
                     + (s.depthFile != nil ? " " + manifest.depthSource(of: s).displayName : "") + (s.excluded ? " EXCLUIDA(\(s.exclusionReason ?? ""))" : "")
             }
             return [.text(lines.joined(separator: "\n"))]

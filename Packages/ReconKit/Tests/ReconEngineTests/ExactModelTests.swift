@@ -86,6 +86,97 @@ struct ExactModelTests {
         #expect(abs(lens.x - 24) < 10, "centro óptico: \(lens.x)")
     }
 
+    @Test("La pieza se apoya en la hoja, y repetir el ajuste no mueve las medidas")
+    func restsOnTheSheetAndStaysPut() throws {
+        // La base real está en la hoja; junto a ella la sombra se come el contorno.
+        func model(_ suelo: Double, _ v: [String: Double]) throws -> ShapeModel {
+            var m = try Self.model(v)
+            m.params["suelo"] = .init(suelo, sigma: 3)
+            m.parts[0].range = ["suelo", "alto"].map { ShapeNumber.expression($0) }
+            m.parts[1].from = [.expression("largo/2-14"), 0, .expression("suelo+2")]
+            return m
+        }
+        let real = try ShapeSolid(model(0, Self.truth)), clean = Self.cameras()
+        let contours = try clean.map { c -> PhotoContour in
+            var k = try Self.contour(real, c, noise: 0.5)
+            for i in k.points.indices {
+                let ray = PhotoFit.ray(c, k.points[i].pixel), hit = PhotoFit.closest(real, ray)
+                if (ray.origin + ray.direction * hit.t).z < 2 { k.points[i].pixel += k.points[i].normal * 12 }
+            }
+            return k
+        }
+        let codes: [SIMD2<Double>] = [[-70, -60], [50, -60], [-70, 45], [50, 45]], square: [SIMD2<Double>] = [[0, 0], [16, 0], [16, 16], [0, 16]]
+        let corners = codes.flatMap { c in square.map { c + $0 } }
+        let sheet = PhotoFit.Sheet(rotation: simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), translation: .zero, views: clean.map { c in
+            var seen: [(sheet: SIMD2<Double>, pixel: SIMD2<Double>)] = []
+            for q in corners { if let x = c.pixel(SIMD3(q.x, q.y, 0)) { seen.append((q, x)) } }
+            return PhotoFit.SheetView(index: c.shotIndex, corners: seen)
+        })
+        var slots = try model(3, ["largo": 58, "ancho": 35.5, "alto": 17, "torre": 9.8])
+        let pose = try ModelWorkshop.PoseSlots(&slots), names = slots.params.filter { $0.value.fit != false }.keys.sorted().filter { !$0.hasPrefix("_") }
+        let keys = names + pose.keys, all = slots.values, frozen = slots
+        let parameters = names.map { slots.params[$0]! } + pose.parameters
+        func fit(_ v: [Double], _ moves: [Int: PhotoFit.Move], _ sheetMove: PhotoFit.Move?) throws -> PhotoFit.Result {
+            try PhotoFit.solve(contours: contours, cameras: clean, sheet: sheet, initial: v, spreads: parameters.map(\.spread),
+                               placement: Set(names.count..<keys.count), moves: moves, sheetMove: sheetMove) { v in
+                var values = all
+                for (n, x) in zip(keys, v) { values[n] = x }
+                return try ModelSurface(frozen, names: keys, values: values)
+            }
+        }
+        let first = try fit(parameters.map(\.value), [:], nil)
+        let floor = try #require(names.firstIndex(of: "suelo"))
+// Todo a la vez puede quedar un poco más arriba o más abajo: lo que cuenta es la pieza respecto a la hoja.
+        let height = try #require(first.sheetHeight), base = first.values[floor] + first.values[names.count + 2] - height
+        let top = first.values[try #require(names.firstIndex(of: "alto"))] + first.values[names.count + 2] - height
+        #expect(abs(base) < 0.2 && abs(top - 18) < 0.25, "base a \(base) de la hoja, alto \(top)")
+        for (n, v) in zip(names, first.values) where n != "suelo" && n != "alto" { #expect(abs(v - Self.truth[n]!) < 0.25, "\(n): \(v)") }
+        var last = first
+        for _ in 0..<3 { last = try fit(last.values, last.moves, last.sheetMove) }
+        for (i, n) in names.enumerated() { #expect(abs(last.values[i] - first.values[i]) < 0.08, "\(n): \(first.values[i]) → \(last.values[i])") }
+    }
+
+    @Test("La malla para imprimir sale limpia, y se dice qué partes han quedado sueltas")
+    func cleanMeshAndSeparateParts() throws {
+        // Rejilla con paredes de 0,1 mm: más finas que una celda.
+        let grille = try ShapeModel.parse(Data(#"""
+        {"parts":[{"id":"placa","shape":"box","center":[0,0,2],"size":[24,24,4]},
+                  {"id":"rejilla","op":"cut","shape":"cylinder","from":[0,0,1],"to":[0,0,9],"r":0.95,
+                   "repeat":{"count":[9,9],"step":[[2,0,0],[0.9,1.8,0]],"max_radius":9}}]}
+        """#.utf8))
+        let mesh = try grille.printMesh(), a = MeshAnalyzer.analyze(mesh)
+        #expect(a.boundaryEdges == 0 && a.components.count == 1, "\(a.boundaryEdges) · \(a.components.map(\.triangleCount))")
+        #expect(mesh.selfTouchingEdges().count <= 2)
+        #expect(try ModelWorkshop.health(mesh, grille) == "Malla cerrada, de una pieza.")
+        // Dos partes que no llegan a tocarse: se dice cuál y no se borra.
+        let apart = try ShapeModel.parse(Data(#"{"parts":[{"id":"cuerpo","shape":"box","center":[0,0,10],"size":[20,20,20]},{"id":"tapa","shape":"cylinder","from":[0,0,20.6],"to":[0,0,24],"r":6}]}"#.utf8))
+        let text = try ModelWorkshop.health(apart.printMesh(), apart)
+        #expect(text.contains("SEPARADAS") && text.contains("«tapa»"), "\(text)")
+    }
+
+    @Test("Las comprobaciones miran el borrador antes de aplicarlo, y un retoque que no hace nada no se guarda")
+    func checkTheDraft() async throws {
+        let folder = try Self.session()
+        defer { try? FileManager.default.removeItem(at: folder.root) }
+        try ModelWorkshop.setDraft(try ShapeModel.parse(Data(#"{"parts":[{"id":"c","shape":"cylinder","from":[0,0,0],"to":[0,0,24],"r":6}]}"#.utf8)), folder: folder)
+        let box = AssistantToolbox(context: try Diagnostics.run(folder: folder, renderImages: false), photosAllowed: true)
+        func call(_ name: String, _ json: String) async -> String {
+            let out = await box.execute(ToolCall(id: "1", name: name, argumentsJSON: Data(json.utf8)))
+            return out.parts.compactMap { if case .text(let t) = $0 { t } else { nil } }.joined(separator: "\n")
+        }
+        let draft = await call("inspect_topology", #"{"mesh":"draft","view":"none"}"#), printed = await call("inspect_topology", #"{"view":"none"}"#)
+        #expect(draft.contains("BORRADOR") && draft.contains("Caja: 12.0") && draft.contains("CERRADA (estanca)"), "\(draft)")
+        #expect(!printed.contains("BORRADOR") && !printed.contains("Caja: 12.0"))
+        #expect(try folder.readManifest().printPrep?.exactModel == nil) // mirar no aplica nada
+
+        _ = await call("apply_model", #"{"title":"Cilindro","reason":"r"}"#)
+        let edits = AssistantEditLog.load(folder).count
+        let nothing = await call("edit_mesh", #"{"operation":"fill_holes","center":[0,0,12],"size":5,"title":"t","reason":"r"}"#)
+        #expect(nothing.contains("No ha cambiado nada"), "\(nothing)")
+        #expect(AssistantEditLog.load(folder).count == edits)
+        #expect(try folder.readManifest().printPrep?.exactModel == "M1")
+    }
+
     @Test("Dice dónde falta algo que se ve en las fotos y el modelo no tiene")
     func missingPartIsReported() throws {
         let real = try ShapeSolid(Self.model(Self.truth, extra: #",{"id":"asa","shape":"box","center":[-34,0,9],"size":[12,8,8]}"#)), cameras = Self.cameras()

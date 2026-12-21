@@ -26,12 +26,13 @@ public enum ModelWorkshop {
     }
 
     /// Las cámaras recolocadas que haya, en el sistema de `frame`, como punto de partida.
-    static func startMoves(_ folder: SessionFolder, poses: PoseFile, frame: PartFrame) -> [Int: PhotoFit.Move] {
-        guard let r = CameraRefinement.load(folder, poses: poses) else { return [:] }
-        return r.moves.mapValues { m in
+    static func start(_ folder: SessionFolder, poses: PoseFile, frame: PartFrame) -> (cameras: [Int: PhotoFit.Move], sheet: PhotoFit.Move?) {
+        guard let r = CameraRefinement.load(folder, poses: poses) else { return ([:], nil) }
+        func world(_ m: CameraRefinement.Move) -> PhotoFit.Move {
             PhotoFit.Move(rotation: simd_normalize(frame.rotation * m.quaternion * frame.rotation.inverse), translation: frame.apply(m.apply(frame.inverse(.zero))),
                           lens: m.lens ?? .init())
         }
+        return (r.moves.mapValues(world), r.sheet.map(world))
     }
 
     /// El borrador (o una versión) en el sistema del STL de ahora: si la pieza cambió de escala o se volvió a reconstruir, se
@@ -92,7 +93,7 @@ public enum ModelWorkshop {
     /// Malla rápida del borrador (la de imprimir se hace al aplicarlo).
     static func draftMesh(_ model: ShapeModel) throws -> TriangleMesh {
         let solid = try ShapeSolid(model)
-        return try ShapeMesher.mesh(solid, options: .init(cell: max(0.5, solid.radius / 220), maxError: 0.02))
+        return try ShapeMesher.mesh(solid, options: .init(cell: max(0.5, solid.radius / 220), maxError: 0.02)).withoutCrumbs()
     }
 
     /// Compara una superficie con el contorno real en las fotos, dejando que las cámaras se acomoden a ella.
@@ -101,7 +102,8 @@ public enum ModelWorkshop {
         var options = PhotoFit.Options()
         options.endTolerance = 1.5
         options.iterations = 10
-        let r = try PhotoFit.solve(contours: s.contours, cameras: s.cameras, sheet: s.sheet, moves: startMoves(folder, poses: s.poses, frame: frame),
+        let start = start(folder, poses: s.poses, frame: frame)
+        let r = try PhotoFit.solve(contours: s.contours, cameras: s.cameras, sheet: s.sheet, moves: start.cameras, sheetMove: start.sheet,
                                    options: options) { _ in RigidSurface(field) }
         return (Comparison(stats: r.after, zones: r.zones, worstPhotos: r.worstPhotos), r, s)
     }
@@ -119,6 +121,20 @@ public enum ModelWorkshop {
         return try compare(field, folder: folder, frame: part.frame).0
     }
 
+    /// Lo que hay que saber de la malla de un modelo antes de aplicarlo, para quien lo está escribiendo.
+    public static func health(_ mesh: TriangleMesh, _ model: ShapeModel) throws -> String {
+        let solid = try ShapeSolid(model), a = MeshAnalyzer.analyze(mesh), big = a.components // las migas ya se han quitado
+        guard big.count > 1 else { return a.boundaryEdges == 0 ? "Malla cerrada, de una pieza." : "OJO: la malla queda abierta (\(a.boundaryEdges) aristas)." }
+        let parts = big.dropFirst().prefix(4).map { c -> String in
+            let m = (c.boundsMin.simd + c.boundsMax.simd) / 2, s = c.boundsMax.simd - c.boundsMin.simd, q = solid.local(m)
+            // El vértice que toca una cara de su caja es suyo: dice de qué parte es.
+            let inside = mesh.positions.lazy.map { SIMD3<Double>($0) }.filter { simd_reduce_min($0 - c.boundsMin.simd) > -1e-3 && simd_reduce_min(c.boundsMax.simd - $0) > -1e-3 }
+            let p = inside.min { min($0.x - c.boundsMin.simd.x, c.boundsMax.simd.x - $0.x) < min($1.x - c.boundsMin.simd.x, c.boundsMax.simd.x - $1.x) } ?? m
+            return String(format: "«%@» (%.1f × %.1f × %.1f mm, en %.1f, %.1f, %.1f del modelo)", solid.partName(near: p) ?? "?", s.x, s.y, s.z, q.x, q.y, q.z)
+        }
+        return "OJO: quedan \(big.count) piezas SEPARADAS. Sin unir: \(parts.joined(separator: ", ")). Solapa las partes ~1 mm en vez de dejarlas a tope."
+    }
+
     public struct FitReport: Sendable {
         public var exact: ExactModel
         public var mesh: TriangleMesh
@@ -127,11 +143,17 @@ public enum ModelWorkshop {
         public var before: [Double]
         /// Medidas que las fotos no determinan (no mejoran la holgura de partida).
         public var undetermined: [String]
+        /// Medidas que han topado con su `min` o su `max`.
+        public var atLimit: [String]
+        /// Altura de la hoja bajo la pieza, en la z del modelo.
+        public var sheetZ: Double?
+        /// Error del borrador antes de este ajuste, si se había medido.
+        public var previousError: Double?
         public var seconds: Double
     }
 
     /// Ajusta a las fotos los parámetros `names` del borrador (todos los que admitan ajuste si está vacío).
-    public static func fit(names wanted: [String], folder: SessionFolder, iterations: Int = 30, moveCameras: Bool = true, useSheet: Bool = true,
+    public static func fit(names wanted: [String], folder: SessionFolder, iterations: Int = 40, moveCameras: Bool = true, useSheet: Bool = true, onSheet: Bool = true,
                            progress: (@Sendable (Int, PhotoFit.Stats) -> Void)? = nil) throws -> FitReport {
         guard var exact = try current(folder: folder), var model = exact.model else {
             throw ShapeError("no hay borrador: crea primero el modelo con build_model")
@@ -152,10 +174,12 @@ public enum ModelWorkshop {
         options.iterations = iterations
         options.moveCameras = moveCameras
         options.useSheet = useSheet
+        options.restsOnSheet = onSheet
         let live = DispatchQueue(label: "scanit.borrador", qos: .utility)
         let limit: @Sendable ([Double]) -> [Double] = { v in zip(parameters, v).map { $0.clamped($1) } }
+        let start = start(folder, poses: s.poses, frame: frame)
         let result = try PhotoFit.solve(contours: s.contours, cameras: s.cameras, sheet: s.sheet, initial: initial, spreads: spreads, limit: limit,
-                                        placement: Set(names.count..<keys.count), moves: startMoves(folder, poses: s.poses, frame: frame), options: options,
+                                        placement: Set(names.count..<keys.count), moves: start.cameras, sheetMove: start.sheet, options: options,
                                         progress: { i, v, stats in
                                             progress?(i, stats)
                                             // Cada pocas vueltas, la pieza tal como va: el visor la enseña mientras se ajusta.
@@ -179,6 +203,7 @@ public enum ModelWorkshop {
         }
         pose.finish(&model, Array(values.dropFirst(names.count)))
         exact.model = model
+        let previousError = exact.medianError
         exact.medianError = result.after.median
         exact.date = Date()
         exact.fittedAt = Date()
@@ -187,13 +212,23 @@ public enum ModelWorkshop {
         try exact.save(folder, mesh: mesh)
         // Con la pieza mejor definida, las cámaras también quedan mejor puestas.
         let current = CameraRefinement.load(folder, poses: s.poses)
-        if result.after.median < (current?.medianAfter ?? .infinity) {
+        if result.after.median < (current?.medianAfter ?? .infinity) + 0.05 {
             try CameraRefinement(poses: CameraRefinement.digest(s.poses), moves: result.moves.mapValues { CameraRefinement.toModel($0, frame) },
+                                 sheet: result.sheetMove.map { CameraRefinement.toModel($0, frame) },
                                  medianBefore: current?.medianBefore ?? result.before.median, medianAfter: result.after.median,
                                  sheetBefore: current?.sheetBefore ?? result.before.sheet, sheetAfter: result.after.sheet, date: Date()).save(folder)
         }
         let loose = zip(names, zip(result.sigmas, spreads)).filter { $1.0 > 0.5 * $1.1 }.map(\.0)
-        return FitReport(exact: exact, mesh: mesh, result: result, names: names, before: initial, undetermined: loose, seconds: Date().timeIntervalSince(started))
+        let limits = names.enumerated().filter { i, n in
+            let p = parameters[i], v = values[i], near = 1e-3 * max(1, p.spread)
+            return p.min.map { v - $0 < near } == true || p.max.map { $0 - v < near } == true
+        }.map(\.element)
+        let sheetZ = try result.sheetHeight.map { h -> Double in
+            let solid = try ShapeSolid(model)
+            return solid.local(SIMD3(solid.center.x, solid.center.y, h)).z
+        }
+        return FitReport(exact: exact, mesh: mesh, result: result, names: names, before: initial, undetermined: loose, atLimit: limits, sheetZ: sheetZ,
+                         previousError: previousError, seconds: Date().timeIntervalSince(started))
     }
 
     /// Mover la pieza entera y corregir a la vez todas sus medidas a lo largo de un eje deja la misma pieza: las fotos no lo

@@ -65,6 +65,10 @@ extension PrintPart {
         public var bedShift: Double = 0
     }
 
+    /// Mientras vale, «la pieza que se imprime» es el borrador del modelo exacto: así las comprobaciones de siempre (fotos,
+    /// profundidad, topología…) sirven antes de aplicarlo.
+    @TaskLocal static var checkingDraft = false
+
     /// Carga la pieza y la prepara para imprimir según `prep` (por defecto, la de la sesión): reparar, compensar la
     /// superficie, ajustar escala y superficie a las cotas del calibre y, si se pide, aplanar caras y redondear agujeros.
     public static func prepare(folder: SessionFolder, prep override: PrintPrep? = nil, factorOverride: Double? = nil,
@@ -72,7 +76,8 @@ extension PrintPart {
         var part = try load(folder: folder, factorOverride: factorOverride, alignToSheet: alignToSheet,
                             convertYUpToZUp: convertYUpToZUp, placeOnBed: placeOnBed)
         let manifest = try folder.readManifest()
-        let prep = override ?? manifest.printPrep ?? PrintPrep()
+        var prep = override ?? manifest.printPrep ?? PrintPrep()
+        if checkingDraft, override == nil { prep.exactModel = ExactModel.draftID; prep.meshEdits = [] }
         let masking = ReconSettings.load(from: folder.exportsDirectory.appending(path: "recon_settings.json"))?.objectMasking
         var report = PrintPrepReport(prep: prep, repair: nil, surfaceOffset: 0, surfaceSource: nil, fit: nil, scaleCorrection: 1,
                                      straighten: nil, dimensions: [], objectMasking: masking, notes: [])

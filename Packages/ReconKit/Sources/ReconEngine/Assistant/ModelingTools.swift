@@ -18,13 +18,14 @@ extension AssistantToolbox {
                      description: "Cómo rehacer la pieza con FORMAS EXACTAS (caras planas, aristas vivas, agujeros redondos, grabados, texto) y medidas con nombre: el lenguaje del modelo, un ejemplo y el orden de trabajo. Léela antes de build_model. Es lo que más acerca la pieza a la real cuando está hecha de caras planas, cilindros, conos o formas de revolución; para formas orgánicas, retoca la malla (edit_mesh, clean_remnants).",
                      inputSchema: empty),
             ToolSpec(name: "face_photo",
-                     description: "Una cara de la pieza vista DE FRENTE en la foto que mejor la enseña, enderezada y con una regla en mm encima: lee ahí directamente las coordenadas de líneas grabadas, ranuras, botones y letras. plane y at: el plano de la cara (xy a z = at, xz a y = at, yz a x = at) en el sistema del modelo si hay borrador o versión en uso (si no, en el del STL). rect: [u0, v0, u1, v1] en mm. side: + si se mira desde el lado positivo de la normal, − desde el negativo. photo: 0 = la mejor. edges: dibuja encima las aristas de la pieza (para comprobar que los detalles del modelo caen en su sitio).",
-                     inputSchema: ["type": "object", "additionalProperties": false, "required": ["plane", "at", "rect", "side"],
+                     description: "Una cara de la pieza vista DE FRENTE en la foto que mejor la enseña, enderezada y con una regla en mm encima: lee ahí directamente las coordenadas de líneas grabadas, ranuras, botones y letras. plane y at: el plano de la cara (xy a z = at, xz a y = at, yz a x = at) en el sistema del modelo si hay borrador o versión en uso (si no, en el del STL). rect: [u0, v0, u1, v1] en mm (sin él, la cara entera). side: + si se mira desde el lado positivo de la normal, − desde el negativo. photo: 0 = la mejor. La imagen se proyecta sobre la superficie del modelo, así que también vale para caras a varios niveles (flat true: sobre el plano). Para una cara inclinada (chaflán, cono), frame gira el sistema: {yaw, pitch, roll, origin: [x, y, z]}. edges: dibuja encima las aristas de la pieza (para comprobar que los detalles del modelo caen en su sitio).",
+                     inputSchema: ["type": "object", "additionalProperties": false, "required": ["plane", "at", "side"],
                                    "properties": ["plane": plane, "at": ["type": "number"],
                                                   "rect": ["type": "array", "items": ["type": "number"], "minItems": 4, "maxItems": 4],
                                                   "side": ["type": "string", "enum": ["+", "-"]], "photo": ["type": "integer"],
                                                   "enhance": ["type": "boolean", "description": "Realzar el contraste (por defecto sí)"],
                                                   "relief": ["type": "boolean", "description": "Mapa de relieve: junta varias fotos y saca en oscuro todas las líneas, ranuras y letras (lo mejor para piezas oscuras o lisas)"],
+                                                  "flat": ["type": "boolean"], "frame": ["type": "object"],
                                                   "edges": ["type": "boolean"]]]),
             ToolSpec(name: "zoom_photo",
                      description: "Un detalle ampliado a la resolución completa de la foto (mucho más que get_part_photos), con el contraste realzado y los píxeles de la foto marcados en los bordes. center: punto de la pieza (mm, sistema del STL); radius: mm. photo: índice, o 0 para la que mejor lo ve. edges: con las aristas de la pieza encima.",
@@ -32,14 +33,16 @@ extension AssistantToolbox {
                                    "properties": ["photo": ["type": "integer"], "center": vector3, "radius": ["type": "number"],
                                                   "enhance": ["type": "boolean"], "edges": ["type": "boolean"]]]),
             ToolSpec(name: "locate_points",
-                     description: "MIDE en las fotos: sitúa en 3D puntos que señalas por sus píxeles (los de los bordes de zoom_photo) en dos o más fotos separadas, y da la distancia entre ellos. Con una sola foto, el punto de la superficie que se ve ahí. Devuelve coordenadas en mm (STL y sistema del modelo) y el error. Para medir lo que la malla no recoge.",
+                     description: "MIDE en las fotos: sitúa en 3D puntos que señalas en dos o más fotos separadas, y da la distancia entre ellos (así se mide también cuánto se hunde o sobresale algo). Cada vista es {photo, x, y} con los píxeles de los bordes de zoom_photo, o {photo, plane, at, side, u, v} con las coordenadas leídas en un face_photo de esa foto (léelas en cada foto por separado: repetir los mismos números no mide nada). Con una sola foto, el punto de la superficie que se ve ahí. Devuelve coordenadas en mm (STL y sistema del modelo) y el error. Para medir lo que la malla no recoge.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["points"],
                                    "properties": ["points": ["type": "array", "maxItems": 20, "items": [
                                        "type": "object", "required": ["name", "views"],
                                        "properties": ["name": ["type": "string"],
                                                       "views": ["type": "array", "maxItems": 8, "items": [
-                                                          "type": "object", "required": ["photo", "x", "y"],
-                                                          "properties": ["photo": ["type": "integer"], "x": ["type": "number"], "y": ["type": "number"]]]]]]]]]),
+                                                          "type": "object", "required": ["photo"],
+                                                          "properties": ["photo": ["type": "integer"], "x": ["type": "number"], "y": ["type": "number"], "plane": plane,
+                                                                         "at": ["type": "number"], "side": ["type": "string", "enum": ["+", "-"]], "u": ["type": "number"], "v": ["type": "number"],
+                                                                         "flat": ["type": "boolean"]]]]]]]]]),
             ToolSpec(name: "section_part",
                      description: "Corta la pieza por un plano y devuelve el contorno con sus puntos en mm (ya simplificado) y los círculos que encuentra, con un dibujo a escala: de ahí salen los polígonos y radios del modelo. mesh: scan (malla escaneada), print (la que se imprime), draft (borrador) o both (escaneada en negro y borrador en magenta). plane y at como en face_photo.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["mesh", "plane", "at"],
@@ -63,7 +66,9 @@ extension AssistantToolbox {
             ToolSpec(name: "fit_model",
                      description: "AJUSTA a las fotos las medidas del borrador: mueve a la vez los parámetros (dentro de su sigma y sus límites) y un poco cada cámara hasta que el contorno del modelo coincide con el borde real de la pieza en todas las fotos, a décimas de mm. Tarda unos segundos. params: cuáles (vacío = todos los que no lleven fit false). Devuelve cada medida con su incertidumbre, el error y las zonas M* que siguen sin cuadrar. Las medidas que dio el usuario ponlas con fit false.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["params"],
-                                   "properties": ["params": ["type": "array", "items": ["type": "string"]], "view": view]]),
+                                   "properties": ["params": ["type": "array", "items": ["type": "string"]],
+                                                  "on_sheet": ["type": "boolean", "description": "La pieza estaba apoyada en la hoja de calibración (por defecto sí): su punto más bajo se pone en ella. false si se fotografió sobre otra cosa"],
+                                                  "view": view]]),
             ToolSpec(name: "apply_model",
                      description: "APLICA el borrador: la pieza que se imprime pasa a ser el modelo exacto (malla cerrada, con aristas vivas), en lugar de la malla escaneada, que no se toca. Se deshace con undo_edit. Hazlo cuando el error sea menor que el de la malla escaneada y hayas mirado los detalles con face_photo edges.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["title", "reason"],
@@ -110,14 +115,26 @@ extension AssistantToolbox {
             if name == "face_photo" {
                 var o = PhotoTools.FaceOptions()
                 o.place = place
-                guard let plane = args["plane"]?.string.flatMap(ShapeModel.Plane.init), let at = args["at"]?.double,
-                      let r = args["rect"]?.array?.compactMap(\.double), r.count == 4 else { throw ToolError.badArguments("plane, at y rect [u0, v0, u1, v1]") }
+                guard let plane = args["plane"]?.string.flatMap(ShapeModel.Plane.init), let at = args["at"]?.double else { throw ToolError.badArguments("plane y at") }
                 (o.plane, o.at) = (plane, at)
-                (o.lo, o.hi) = (SIMD2(min(r[0], r[2]), min(r[1], r[3])), SIMD2(max(r[0], r[2]), max(r[1], r[3])))
+                if let r = args["rect"]?.array?.compactMap(\.double) {
+                    guard r.count == 4 else { throw ToolError.badArguments("rect [u0, v0, u1, v1]") }
+                    (o.lo, o.hi) = (SIMD2(min(r[0], r[2]), min(r[1], r[3])), SIMD2(max(r[0], r[2]), max(r[1], r[3])))
+                }
                 o.side = args["side"]?.string == "-" ? -1 : 1
                 o.photo = args["photo"]?.int.flatMap { $0 > 0 ? $0 : nil }
                 o.enhance = args["enhance"]?.bool ?? true
                 o.relief = args["relief"]?.bool ?? false
+                o.onSurface = !(args["flat"]?.bool ?? false)
+                if let raw = args["frame"], raw.object?.isEmpty == false {
+                    o.place = try place.inside(try JSONDecoder().decode(ShapeModel.Frame.self, from: raw.data()))
+                }
+                if args["rect"] == nil {
+                    // Sin rect, la cara entera.
+                    var lo = SIMD2<Double>(repeating: .infinity), hi = -lo
+                    for p in bench.mesh.positions { let q = plane.split(o.place.local(SIMD3<Double>(p))).0; lo = simd_min(lo, q); hi = simd_max(hi, q) }
+                    (o.lo, o.hi) = (lo - 2, hi + 2)
+                }
                 o.edges = args["edges"]?.bool ?? false
                 picture = try PhotoTools.face(bench, o)
             } else {
@@ -131,7 +148,7 @@ extension AssistantToolbox {
                 picture = z
             }
             look(photo: picture.photo, center: picture.center, radius: picture.radius)
-            return [.text(picture.text + (name == "face_photo" ? " Coordenadas en el sistema \(local)." : "")), .image(try Self.jpeg(picture.image), mediaType: "image/jpeg")]
+            return [.text(picture.text + (name == "face_photo" ? " Coordenadas en el sistema \(local)\(args["frame"]?.object?.isEmpty == false ? ", girado con frame" : "")." : "")), .image(try Self.jpeg(picture.image), mediaType: "image/jpeg")]
 
         case "section_part":
             guard let plane = args["plane"]?.string.flatMap(ShapeModel.Plane.init), let at = args["at"]?.double else { throw ToolError.badArguments("plane y at") }
@@ -210,20 +227,26 @@ extension AssistantToolbox {
 
         case "fit_model":
             let wanted = (args["params"]?.array ?? []).compactMap(\.string)
-            let report = try ModelWorkshop.fit(names: wanted, folder: folder) { [onProgress] i, stats in
+            let report = try ModelWorkshop.fit(names: wanted, folder: folder, onSheet: args["on_sheet"]?.bool ?? true) { [onProgress] i, stats in
                 onProgress?(String(format: "Vuelta %d: error %.2f mm", i, stats.median))
             }
             tell(String(format: "Encaja con las fotos a %.2f mm", report.result.after.median))
             var text = String(format: "Ajustado en %.1f s con %d fotos y las cámaras recolocadas.\n", report.seconds, report.result.after.photos)
-            text += "Antes: " + Self.statsText(report.result.before) + "\nAhora: " + Self.statsText(report.result.after) + scanReference(folder) + "\n"
+            text += (report.previousError.map { String(format: "Antes: error típico %.2f mm. ", $0) } ?? "") + "Ahora: " + Self.statsText(report.result.after) + scanReference(folder) + "\n"
             for (i, n) in report.names.enumerated() {
                 text += String(format: "  %@: %.3f → %.3f ± %.2f", n, report.before[i], report.exact.model!.params[n]!.value, report.result.sigmas[i])
-                    + (report.exact.model!.params[n]!.note.map { " (\($0))" } ?? "") + "\n"
+                    + (report.atLimit.contains(n) ? " ← EN EL LÍMITE de min/max" : "") + (report.exact.model!.params[n]!.note.map { " (\($0))" } ?? "") + "\n"
             }
             if !report.undetermined.isEmpty {
                 text += "Las fotos NO determinan \(report.undetermined.joined(separator: ", ")): o casi no se ve, o dos parámetros hacen lo mismo (p. ej. mover el origen y todas las caras a la vez): deja uno fijo con fit false.\n"
             }
-            if let z = report.result.sheetHeight { text += String(format: "La hoja queda en z = %.2f mm bajo la pieza (inclinada %.1f°): si la pieza se apoya en ella, su base está ahí.\n", z, report.result.sheetTilt ?? 0) }
+            if !report.atLimit.isEmpty { text += "Las que están en el límite no salen de las fotos: amplía min/max, o el modelo no puede encajar así.\n" }
+            if let z = report.sheetZ { text += String(format: "La hoja (la mesa) está a z = %.2f del modelo, inclinada %.1f°. Junto a ella el contorno no es fiable (sombra): la altura de la base sale de que la pieza se apoya ahí.\n", z, report.result.sheetTilt ?? 0) }
+            let moved = report.names.indices.filter { abs(report.exact.model!.params[report.names[$0]]!.value - report.before[$0]) > 0.4 }.map { report.names[$0] }
+            if !moved.isEmpty, report.exact.model!.parts.contains(where: { $0.shape == .engrave || $0.shape == .emboss }) {
+                text += "Se han movido más de 0,4 mm \(moved.joined(separator: ", ")): los detalles escritos con números fijos no las siguen; revísalos con face_photo edges.\n"
+            }
+            text += try ModelWorkshop.health(report.mesh, report.exact.model!) + "\n"
             text += Self.zonesText(report.result.zones) + Self.photosText(report.result.worstPhotos)
             return [.text(text)] + (try draftImage(report.mesh, args))
 
@@ -250,7 +273,7 @@ extension AssistantToolbox {
                 _ = try PrintPart.export3MF(folder: folder)
                 path = PrintPart.threeMFURL(for: folder).path
             }
-            return [.text("Escrita en \(path) (\(analysis.isWatertight ? "cerrada" : "ABIERTA")).\nEstimación en \(material.displayName): \(estimate)")]
+            return [.text("Escrita en \(path) (\(analysis.boundaryEdges == 0 ? "cerrada" : "ABIERTA")).\nEstimación en \(material.displayName): \(estimate)")]
 
         default:
             return nil
@@ -271,8 +294,13 @@ extension AssistantToolbox {
         for p in args["points"]?.array ?? [] {
             let name = p["name"]?.string ?? "P\(found.count + 1)"
             let views = (p["views"]?.array ?? []).compactMap { v -> (photo: Int, pixel: SIMD2<Double>)? in
-                guard let i = v["photo"]?.int, let x = v["x"]?.double, let y = v["y"]?.double else { return nil }
-                return (i, SIMD2(x, y))
+                guard let i = v["photo"]?.int else { return nil }
+                if let x = v["x"]?.double, let y = v["y"]?.double { return (i, SIMD2(x, y)) }
+                // Leído en un face_photo de esa foto: el mismo camino, al revés.
+                guard let plane = v["plane"]?.string.flatMap(ShapeModel.Plane.init), let at = v["at"]?.double, let u = v["u"]?.double, let w = v["v"]?.double,
+                      let camera = bench.cameras.first(where: { $0.shotIndex == i }) else { return nil }
+                let spot = PhotoTools.point(bench, place, plane, at, v["side"]?.string == "-" ? -1 : 1, SIMD2(u, w), onSurface: bench.refined && !(v["flat"]?.bool ?? false))
+                return camera.pixel(spot).map { (i, $0) }
             }
             do {
                 let l = try PhotoTools.locate(bench, name: name, views: views), q = place.local(l.point)
@@ -333,7 +361,7 @@ extension AssistantToolbox {
 
     private func present(_ saved: (exact: ExactModel, mesh: TriangleMesh), _ args: JSONValue) async throws -> [ContentPart] {
         let b = saved.mesh.bounds, s = b.max - b.min
-        var text = String(format: "Borrador guardado: %.2f × %.2f × %.2f mm, base en z = %.2f. Aún no se imprime (apply_model).\n", s.x, s.y, s.z, b.min.z)
+        var text = String(format: "Borrador guardado: %.2f × %.2f × %.2f mm, base en z = %.2f (STL). Aún no se imprime (apply_model). ", s.x, s.y, s.z, b.min.z) + (try ModelWorkshop.health(saved.mesh, saved.exact.model!)) + "\n"
         do {
             let c = try ModelWorkshop.compareDraft(saved.exact, folder: context.folder)
             var measured = saved.exact
@@ -355,8 +383,10 @@ extension AssistantToolbox {
         var prep = old, notes: [String] = [], title = args["title"]?.string ?? name
         switch name {
         case "apply_model":
-            let (exact, _) = try ModelWorkshop.publish(folder: folder)
+            let (exact, mesh) = try ModelWorkshop.publish(folder: folder)
             prep.exactModel = exact.id
+            let health = try ModelWorkshop.health(mesh, exact.model!)
+            if health.hasPrefix("OJO") { notes.append(health) }
             if exact.fittedAt == nil { notes.append("Aplicado SIN ajustar a las fotos (fit_model).") }
             let assumed = exact.model?.assumedParts ?? []
             if !assumed.isEmpty { notes.append("Supuesto, no visto en las fotos (dilo al usuario para que lo revise): " + assumed.joined(separator: ", ")) }
@@ -378,6 +408,7 @@ extension AssistantToolbox {
                 title = "Imprimir la versión \(wanted)"
             }
         }
+        let bedBefore = try PrintPart.prepare(folder: folder)
         // Los retoques de zona eran de la otra malla.
         if prep.exactModel != old.exactModel, !old.meshEdits.isEmpty {
             prep.meshEdits = []
@@ -399,8 +430,12 @@ extension AssistantToolbox {
         edit.photoError = prep.exactModel.flatMap { ExactModel.load(folder, id: $0)?.medianError }
         try AssistantEditLog.append(signed(edit), folder: folder)
         if after.sizeMillimeters.count == 3 { tell(String(format: "Ahora mide %.1f × %.1f × %.1f mm", after.sizeMillimeters[0], after.sizeMillimeters[1], after.sizeMillimeters[2])) }
+        let bedNow = try PrintPart.prepare(folder: folder), drop = bedNow.bedShift - bedBefore.bedShift
+        if abs(drop) > 0.05 {
+            notes.append(String(format: "Para apoyarla en la cama, todo se ha movido %+.2f mm en z: las coordenadas del STL cambian (el origen del borrador ya lo lleva; sus medidas, no).", -drop))
+        }
         return [.text("Aplicado \(edit.id) «\(title)»\(prep.exactModel.map { " (versión \($0))" } ?? "").\nAntes: \(before.text)\nDespués: \(after.text)\n"
-                      + notes.joined(separator: "\n") + "\nLa malla escaneada sigue intacta: undo_edit \(edit.id) vuelve a ella.")]
+                      + notes.joined(separator: "\n") + "\nLa malla escaneada sigue intacta. undo_edit \(edit.id) vuelve a lo de antes; use_model scan, al escaneo.")]
     }
 
     private func setScale(_ args: JSONValue, folder: SessionFolder) async throws -> [ContentPart] {

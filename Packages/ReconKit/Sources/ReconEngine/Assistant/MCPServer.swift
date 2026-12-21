@@ -39,35 +39,29 @@ public actor MCPServer {
                                          "apply_model", "use_model", "import_model", "set_scale"]
 
     static let instructions = """
-    Herramientas de scanIT (escáner de piezas para imprimir en 3D: iPhone → RealityKit en el Mac). Empieza con \
-    list_sessions; cada herramienta lleva session (id, nombre o "latest"). Para mejorar una pieza: get_session_context y \
-    get_diagnostics (huecos H*, componentes K*, caras P*, cilindros C*, zonas poco vistas Z*, cotas D*, problemas I*), \
-    inspect_print_mesh (la pieza tal como se imprimiría), y luego UN cambio cada vez con una razón que cite los datos \
-    (clean_remnants, apply_print_fix, set_crop), comprobando con inspect_print_mesh (con una vista si hace falta) y \
-    deshaciendo con undo_edit lo que empeore. Interpreta la pieza como formas ideales (lo que ves en las imágenes y lo que \
-    mide find_defects: caras planas P*, agujeros y resaltes C*, secciones de revolución) y déjalas exactas con \
-    perfect_shape (y round en las de revolución). Para dejarla perfecta: find_defects (bultos, hoyos y huecos S* con \
-    posición y tamaño, y un mapa de color), render_region para ver cada uno de cerca, y edit_mesh (flatten en caras \
-    planas, smooth en curvas, round para abolladuras grandes de piezas redondas, fill_holes para huecos grandes), \
-    comprobando cada retoque. Piezas de revolución (latas, botellas, casquillos): revolution auto/on quita \
-    las abolladuras de las zonas lisas. Para que sea FIEL a la pieza real: get_part_photos (la pieza recortada de cada \
-    foto) para entender su forma de verdad, compare_with_photos (mide en mm dónde la malla sobra o falta frente a la \
-    silueta real en cada foto) y get_part_photos compare en las peores; view_part la muestra desde cualquier ángulo \
-    (espesor, fidelidad, marcas de huecos, paredes finas y defectos) e inspect_topology da huecos, piezas sueltas, \
-    agujeros pasantes y paredes finas. Si el escaneo trae profundidad (TrueDepth, LiDAR), compare_with_depth da una \
-    segunda opinión sobre la forma (confirma o descarta bultos y huecos de varios mm; falla 0,5–0,7 mm: no la uses para \
-    afinar). SI LA PIEZA ESTÁ HECHA DE CARAS PLANAS, CILINDROS, CONOS O FORMAS DE REVOLUCIÓN, lo que más la acerca a la real \
-    no es retocar la malla sino rehacerla con formas exactas: lee modeling_guide y sigue su orden (section_part y face_photo \
-    para medir, build_model, fit_model para ajustar las medidas a las fotos a décimas de mm, detalles, apply_model). La \
-    meta es que al usuario le queden pocos retoques y rápidos: medidas con nombre, y dile qué no se ve en las fotos. \
+    scanIT: piezas escaneadas con el iPhone para imprimirlas en 3D. La meta es que al usuario le queden pocos retoques, y \
+    rápidos. Empieza con list_sessions; cada herramienta lleva session (id, nombre o "latest"). Luego get_session_context y \
+    get_part_photos (cutout) para ver cómo es la pieza de verdad, y ELIGE CAMINO:
+
+    A) Hecha de caras planas, cilindros, conos o formas de revolución (casi cualquier objeto fabricado): rehazla con FORMAS \
+    EXACTAS y medidas con nombre. Lee modeling_guide y sigue su orden: section_part y face_photo para medir, build_model, \
+    fit_model (ajusta las medidas a las fotos a décimas de mm), detalles con edit_model, comprobar el borrador y apply_model. \
+    No pierdas tiempo retocando antes la malla.
+
+    B) Orgánica (una figura, algo blando): retoca la malla. clean_remnants quita papel y mesa; find_defects da bultos, hoyos y \
+    huecos S* con su sitio, y las caras P* y cilindros C* con lo que se apartan de su forma ideal; edit_mesh (flatten, smooth, \
+    round, fill_holes) y perfect_shape los arreglan; apply_print_fix cambia cómo se prepara. UN cambio cada vez, con una razón \
+    que cite los datos, comprobando con render_region y deshaciendo con undo_edit lo que empeore.
+
+    En los dos: compare_with_photos mide en mm dónde sobra o falta frente al contorno real de cada foto; compare_with_depth es una \
+    segunda opinión del sensor (falla 0,5–0,7 mm: confirma o descarta errores grandes, no afina); inspect_topology dice si se \
+    puede imprimir; view_part la enseña desde cualquier ángulo. Con mesh "draft" miran el borrador del modelo exacto.
+
     El tamaño absoluto depende de la escala: si el usuario te da una medida real, set_scale (o add_known_dimension para \
-    comprobarla). No inventes medidas. Los \
-    cambios solo tocan la preparación para imprimir (la reconstrucción no) y se pueden deshacer; el STL se rehace solo y \
-    ReconStudio, si está abierto, lo muestra en unos segundos. Si hace falta volver a reconstruir (otro detalle, quitar \
-    fotos malas), request_processing lo pide a ReconStudio y processing_status dice cuándo termina; tras eso, vuelve a \
-    diagnosticar (la malla es otra). El usuario sigue en ReconStudio lo que haces y tiene una línea de tiempo con cada cambio: \
-    ponles un título claro y una razón. Termina SIEMPRE con report_findings: qué has supuesto, qué no se ve en las fotos y qué \
-    conviene corregir a mano o fotografiar otra vez.
+    comprobarla). No inventes medidas. La reconstrucción nunca se toca y todo se puede deshacer; el STL se rehace solo. Si hace \
+    falta reconstruir otra vez (fotos malas, otro detalle), request_processing y processing_status. El usuario sigue en \
+    ReconStudio lo que haces y tiene una línea de tiempo con cada cambio: ponles un título claro y una razón. Termina SIEMPRE \
+    con report_findings: qué has supuesto, qué no se ve en las fotos y qué conviene medir, corregir a mano o fotografiar otra vez.
     """
 
     public init(root: URL) { self.root = root }
@@ -118,7 +112,7 @@ public actor MCPServer {
             "inputSchema": ["type": "object", "properties": .object([:])],
         ], [
             "name": "request_processing",
-            "description": "Pide a ReconStudio que vuelva a reconstruir la pieza (tarda minutos; la app tiene que estar abierta y con «Permitir que repare la pieza» activado). detail: keep (el de siempre), reduced, medium, full o raw (más detalle = más tiempo y más fiel a aristas finas). exclude_photos: índices de fotos que no deben contar (borrosas, con reflejos, con la pieza movida); [] para ninguna. Los retoques de forma exacta se reajustan solos a la reconstrucción nueva; los de zona conviene revisarlos.",
+            "description": "Pide a ReconStudio que vuelva a reconstruir la pieza (tarda minutos; la app tiene que estar abierta). detail: keep (el de siempre), reduced, medium, full o raw (más detalle = más tiempo y más fiel a aristas finas). exclude_photos: índices de fotos que no deben contar (borrosas, con reflejos, con la pieza movida); [] para ninguna. Los retoques de forma exacta se reajustan solos a la reconstrucción nueva; los de zona conviene revisarlos.",
             "inputSchema": ["type": "object", "required": ["session", "detail", "exclude_photos", "reason"],
                             "properties": ["session": ["type": "string"],
                                            "detail": ["type": "string", "enum": ["keep", "reduced", "medium", "full", "raw"]],

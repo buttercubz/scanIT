@@ -57,9 +57,16 @@ public struct PrintSnapshot: Codable, Sendable, Equatable {
     public var dimensions: [String: Double]
     public var notes: [String]
 
+    /// Misma pieza a efectos prácticos: no cuentan un par de triángulos degenerados de menos.
+    func sameShape(as o: Self) -> Bool {
+        abs(triangles - o.triangles) <= max(4, triangles / 5000) && holes == o.holes && components == o.components && watertight == o.watertight
+            && zip(sizeMillimeters, o.sizeMillimeters).allSatisfy { abs($0 - $1) < 0.01 }
+            && abs((volumeCubicCentimeters ?? 0) - (o.volumeCubicCentimeters ?? 0)) < 0.002
+    }
+
     public var text: String {
         var parts = [String(format: "%.2f × %.2f × %.2f mm", sizeMillimeters[0], sizeMillimeters[1], sizeMillimeters[2]),
-                     "\(triangles) triángulos", watertight ? "cerrada" : "ABIERTA (\(holes) hueco(s)\(largestHolePerimeter.map { String(format: ", el mayor de %.0f mm", $0) } ?? ""))",
+                     "\(triangles) triángulos", watertight ? "cerrada" : holes == 0 ? "cerrada, con paredes que se tocan" : "ABIERTA (\(holes) hueco(s)\(largestHolePerimeter.map { String(format: ", el mayor de %.0f mm", $0) } ?? ""))",
                      "\(components) componente(s)"]
         if let v = volumeCubicCentimeters { parts.append(String(format: "%.1f cm³", v)) }
         if let revolution { parts.append(revolution) }
@@ -201,7 +208,7 @@ extension AssistantToolbox {
             ToolSpec(name: "find_defects",
                      description: "Defectos locales de la pieza tal como se imprimiría: bultos y hoyos (abolladuras) con su altura o profundidad en mm, tamaño, centro (mm, sistema del STL) y si están en una cara plana, y huecos con su perímetro (IDs S*). La referencia es la propia superficie suavizada respetando aristas: piezas muy finas (un cable) o curvas cerradas pueden salir como bulto; míralas con render_region antes de tocarlas. Con view distinto de none, mapa de color de toda la pieza (rojo bulto, azul hoyo, gris bien).",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["view", "scale_mm"],
-                                   "properties": ["view": ["type": "string", "enum": views],
+                                   "properties": ["mesh": ["type": "string", "enum": ["print", "draft"], "description": "print (por defecto): lo que se imprime; draft: el borrador del modelo exacto, para comprobarlo antes de aplicarlo"], "view": ["type": "string", "enum": views],
                                                   "scale_mm": ["type": "number", "description": "Radio de la referencia (mm): se ven los defectos de hasta ~la mitad: 8 para bultos y hoyos pequeños; 20–40 para abolladuras grandes."]]]),
             ToolSpec(name: "render_region",
                      description: "Primer plano de una zona de la pieza tal como se imprimiría (centro en mm, sistema del STL, y radio en mm), mirada desde fuera. mode shaded (forma) o deviation (rojo bulto, azul hoyo). Para ver un defecto antes y después de arreglarlo.",
@@ -454,6 +461,12 @@ extension AssistantToolbox {
         }
         let (after, _) = try AssistantEditLog.snapshot(folder: folder)
         edit.after = after
+        // Un retoque que no toca nada no es un cambio: se quita y se dice.
+        if name == "edit_mesh", after.sameShape(as: before), let old = edit.previousPrep {
+            try folder.updateManifest { $0.printPrep = old }
+            return [.text("No ha cambiado nada (no se guarda): " + (old.exactModel == nil ? "ahí no hay nada que esa operación pueda arreglar; prueba otro centro, tamaño u operación."
+                : "se imprime un modelo exacto, que se corrige con edit_model, no retocando la malla."))]
+        }
         try AssistantEditLog.append(signed(edit), folder: folder)
         var local = ""
         if let zone = localZone, let now = try? Self.localDeviation(folder: folder, center: zone.center, radius: zone.radius) {

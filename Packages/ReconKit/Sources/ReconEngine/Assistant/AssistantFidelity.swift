@@ -21,16 +21,16 @@ extension AssistantToolbox {
             ToolSpec(name: "compare_with_photos",
                      description: "MIDE cuánto se parece la pieza que se imprime a la pieza real: proyecta su malla en cada foto con la pose de la cámara y la compara con la silueta de la pieza en esa foto. Devuelve, por foto, el solape (IoU) y cuántos mm sobra o falta (percentil 95), las fotos peores, y zonas F* de la malla que se salen de la silueta real en muchas fotos (material que la pieza no tiene: restos, bultos, superficie inflada) con su centro en mm (sistema del STL, el de edit_mesh). Lo que falta (agujeros tapados de más, aristas comidas) sale por foto con el punto de la malla más cercano. Con view distinto de none, mapa de la pieza: magenta = se sale de la silueta real. Las máscaras pueden fallar en alguna foto: confírmalo con get_part_photos compare antes de retocar.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["view"],
-                                   "properties": ["view": ["type": "string", "enum": views]]]),
+                                   "properties": ["mesh": ["type": "string", "enum": ["print", "draft"], "description": "print (por defecto): lo que se imprime; draft: el borrador del modelo exacto, para comprobarlo antes de aplicarlo"], "view": ["type": "string", "enum": views]]]),
             ToolSpec(name: "compare_with_depth",
                      description: "SEGUNDA OPINIÓN sobre la forma, independiente de las fotos: compara la pieza que se imprime con los puntos que midió el sensor de profundidad (TrueDepth de la cámara frontal o LiDAR) en todas las fotos que lo traen. Devuelve cuánta superficie coincide y las zonas R* donde discrepan 2 mm o más de forma repetida (centro en mm, sistema del STL; cuántas fotos; si la malla sobresale o le falta), separando las poco fiables (rincones, contacto con la hoja). El sensor se equivoca 0,5–0,7 mm: úsalo para confirmar o descartar un bulto, hoyo o hueco de varios mm que ya viste en las fotos, NO para afinar ni para mover la superficie hasta los puntos. Con view distinto de none, mapa: rojo = la malla sobresale, azul = el sensor ve superficie por fuera, gris = coinciden o sin medida. Solo lectura.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["view"],
-                                   "properties": ["view": ["type": "string", "enum": views]]]),
+                                   "properties": ["mesh": ["type": "string", "enum": ["print", "draft"], "description": "print (por defecto): lo que se imprime; draft: el borrador del modelo exacto, para comprobarlo antes de aplicarlo"], "view": ["type": "string", "enum": views]]]),
             ToolSpec(name: "view_part",
-                     description: "Mira la pieza desde cualquier ángulo. mesh: print (la pieza tal como se imprimiría, sistema del STL) o scan (la reconstrucción). mode: shaded (forma), texture (color real; solo scan), features (planos y cilindros con IDs), coverage (cámaras que vieron cada zona; solo scan), deviation (bultos rojos, hoyos azules; solo print), thickness (espesor de pared: rojo por debajo de la pared mínima imprimible de 0,8 mm, naranja hasta 1,6, amarillo hasta 3,2; solo print), fidelity (magenta donde se sale de la silueta real de las fotos; solo print). direction: una vista fija o custom con azimuth_deg (0 = frente −Y, 90 = derecha +X, 180 = detrás, 270 = izquierda) y elevation_deg (−90 abajo … 90 arriba). markers: none, holes (huecos H*), thin (paredes finas T*), defects (bultos/hoyos S*), fidelity (zonas F*) o all; solo con print.",
+                     description: "Mira la pieza desde cualquier ángulo. mesh: print (la pieza tal como se imprimiría, sistema del STL), draft (el borrador del modelo exacto) o scan (la reconstrucción). mode: shaded (forma), texture (color real; solo scan), features (planos y cilindros con IDs), coverage (cámaras que vieron cada zona; solo scan), deviation (bultos rojos, hoyos azules; solo print), thickness (espesor de pared: rojo por debajo de la pared mínima imprimible de 0,8 mm, naranja hasta 1,6, amarillo hasta 3,2; solo print), fidelity (magenta donde se sale de la silueta real de las fotos; solo print). direction: una vista fija o custom con azimuth_deg (0 = frente −Y, 90 = derecha +X, 180 = detrás, 270 = izquierda) y elevation_deg (−90 abajo … 90 arriba). markers: none, holes (huecos H*), thin (paredes finas T*), defects (bultos/hoyos S*), fidelity (zonas F*) o all; solo con print.",
                      inputSchema: ["type": "object", "additionalProperties": false,
                                    "required": ["mesh", "mode", "direction", "azimuth_deg", "elevation_deg", "markers"],
-                                   "properties": ["mesh": ["type": "string", "enum": ["print", "scan"]],
+                                   "properties": ["mesh": ["type": "string", "enum": ["print", "scan", "draft"]],
                                                   "mode": ["type": "string", "enum": ["shaded", "texture", "features", "coverage", "deviation", "thickness", "fidelity"]],
                                                   "direction": ["type": "string", "enum": .array((ViewRenderer.View.allCases.map(\.rawValue) + ["custom"]).map { .string($0) })],
                                                   "azimuth_deg": ["type": "number"], "elevation_deg": ["type": "number"],
@@ -38,7 +38,7 @@ extension AssistantToolbox {
             ToolSpec(name: "inspect_topology",
                      description: "Topología y comprobación para imprimir de la pieza tal como se imprimiría: vértices y triángulos, aristas de borde y no-manifold, huecos H* (perímetro y centro), componentes K* (piezas sueltas), si es cerrada, agujeros pasantes (género: un agujero que atraviesa la pieza cuenta 1; compáralo con los que tiene la pieza real en las fotos), volumen y área, y paredes más finas que la mínima imprimible T* (espesor mínimo y mediano, dónde). Con view distinto de none, mapa de espesor con las marcas.",
                      inputSchema: ["type": "object", "additionalProperties": false, "required": ["view"],
-                                   "properties": ["view": ["type": "string", "enum": views]]]),
+                                   "properties": ["mesh": ["type": "string", "enum": ["print", "draft"], "description": "print (por defecto): lo que se imprime; draft: el borrador del modelo exacto, para comprobarlo antes de aplicarlo"], "view": ["type": "string", "enum": views]]]),
             ToolSpec(name: "add_known_dimension",
                      description: "APLICA: guarda una cota real de la pieza que conoces con seguridad (te la dio el usuario, o es una medida estándar clara) para que la app la compruebe y, con fit_to_dimensions, ajuste la pieza a ella. kind: distance (entre dos rasgos), diameter (de un cilindro C*), thickness (entre dos planos P* paralelos) u overall (longitud total en el eje x, y o z). feature_ids: IDs de get_diagnostics (los de la reconstrucción, no los de find_defects); vacío para overall. axis: x, y, z o none. Devuelve lo que mide ahora la pieza. Se deshace con undo_edit.",
                      inputSchema: ["type": "object", "additionalProperties": false,
@@ -62,11 +62,11 @@ extension AssistantToolbox {
             }
             let view = args["view"]?.string.flatMap(PartFidelity.PhotoView.init) ?? .cutout
             let indices = (args["indices"]?.array ?? []).compactMap(\.int).prefix(6)
-            let printed = view == .compare ? try PartFidelity.printed(folder: folder, context: context) : nil
+            let printed = view == .compare ? try PartFidelity.printed(folder: folder, context: current) : nil
             var parts: [ContentPart] = []
             for i in indices {
                 do {
-                    let image = try PartFidelity.photo(folder: folder, context: context, index: i, view: view, printed: printed)
+                    let image = try PartFidelity.photo(folder: folder, context: current, index: i, view: view, printed: printed)
                     parts.append(.text("Foto #\(i), \(view.rawValue):"))
                     parts.append(.image(try Self.jpeg(image), mediaType: "image/jpeg"))
                 } catch {
@@ -79,7 +79,7 @@ extension AssistantToolbox {
             return parts
 
         case "compare_with_photos":
-            guard let check = try PartFidelity.check(folder: folder, context: context) else {
+            guard let check = try PartFidelity.check(folder: folder, context: current) else {
                 return [.text("No se puede comparar: faltan las poses de las cámaras o ninguna foto tiene máscara de la pieza sola (clean_remnants las genera).")]
             }
             func median(_ v: [Double]) -> Double { let s = v.sorted(); return s.isEmpty ? 0 : s[s.count / 2] }
@@ -117,7 +117,7 @@ extension AssistantToolbox {
             guard manifest.hasDepth else {
                 return [.text("Este escaneo no tiene fotos con profundidad (TrueDepth o LiDAR): usa compare_with_photos.")]
             }
-            guard let check = try DepthFidelity.check(folder: folder, context: context) else {
+            guard let check = try DepthFidelity.check(folder: folder, context: current) else {
                 return [.text("Hay profundidad, pero muy pocas medidas caen sobre la pieza (fotos sin alinear o demasiado lejos): usa compare_with_photos.")]
             }
             var parts: [ContentPart] = [.text(DepthFidelity.report(check, manifest: manifest))]
@@ -143,7 +143,7 @@ extension AssistantToolbox {
             let (_, check) = MeshRepair.printCheck(mesh, minWallThickness: minWall)
             var lines: [String] = []
             lines.append("\(a.vertexCount) vértices (\(a.weldedVertexCount) soldados), \(a.triangleCount) triángulos, \(a.degenerateTriangles) degenerados.")
-            lines.append("Aristas de borde: \(a.boundaryEdges) · no-manifold: \(a.nonManifoldEdges) · " + (a.isWatertight ? "CERRADA (estanca)" : "ABIERTA"))
+            lines.append("Aristas de borde: \(a.boundaryEdges) · no-manifold: \(a.nonManifoldEdges) · " + (a.isWatertight ? "CERRADA (estanca)" : a.boundaryEdges == 0 ? "CERRADA (se toca a sí misma en \(a.nonManifoldEdges) aristas: paredes más juntas de lo que se puede imprimir)" : "ABIERTA"))
             if a.isWatertight, a.components.count == 1 {
                 // χ = V − A + C; cerrada: A = 3C/2. Género = agujeros pasantes.
                 let chi = a.weldedVertexCount - a.triangleCount * 3 / 2 + a.triangleCount
@@ -217,7 +217,7 @@ extension AssistantToolbox {
             case .deviation: scene.vertexDeviation = SurfaceDefects.find(mesh).deviation
             case .thickness: scene.vertexThickness = PartFidelity.wallThickness(mesh)
             case .fidelity:
-                if let check = try PartFidelity.check(folder: folder, context: context), check.vertexOutside.count == mesh.positions.count {
+                if let check = try PartFidelity.check(folder: folder, context: current), check.vertexOutside.count == mesh.positions.count {
                     scene.vertexOutside = check.vertexOutside
                 } else {
                     note += " (sin máscaras de la pieza no hay mapa de fidelidad)"
@@ -235,7 +235,7 @@ extension AssistantToolbox {
             if all || wanted == "defects" {
                 scene.markers += SurfaceDefects.find(mesh).defects.prefix(12).map { .init(label: $0.id, position: SIMD3($0.center[0], $0.center[1], $0.center[2])) }
             }
-            if all || wanted == "fidelity", let check = try PartFidelity.check(folder: folder, context: context) {
+            if all || wanted == "fidelity", let check = try PartFidelity.check(folder: folder, context: current) {
                 scene.markers += check.zones.map { .init(label: $0.id, position: $0.center) }
             }
         } else {

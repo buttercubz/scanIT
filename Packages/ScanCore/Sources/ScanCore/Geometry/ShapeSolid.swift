@@ -9,9 +9,33 @@ public protocol DistanceField: Sendable {
     /// Esfera que contiene la pieza.
     var center: SIMD3<Double> { get }
     var radius: Double { get }
+    /// Una copia que no comparte nada con esta: varios hilos leyendo la misma se estorban (cuentan referencias en la misma
+    /// línea de memoria) y van más lentos que uno solo.
+    func independent() -> Self
 }
 
 extension DistanceField {
+    public func independent() -> Self { self }
+
+    /// Reparte `count` trabajos entre los núcleos, cada hilo con su propia copia de la superficie.
+    public func parallel(_ count: Int, batch: Int = 1, _ body: @Sendable (Self, Int) -> Void) {
+        let workers = min(count, ProcessInfo.processInfo.activeProcessorCount)
+        guard workers > 1 else { for i in 0..<count { body(self, i) }; return }
+        let turn = NSLock()
+        nonisolated(unsafe) var next = 0
+        DispatchQueue.concurrentPerform(iterations: workers) { _ in
+            let mine = independent()
+            while true {
+                turn.lock()
+                let from = next
+                next += batch
+                turn.unlock()
+                guard from < count else { return }
+                for i in from..<min(from + batch, count) { body(mine, i) }
+            }
+        }
+    }
+
     public func gradient(_ p: SIMD3<Double>, step e: Double = 0.01) -> SIMD3<Double> {
         SIMD3(value(p + SIMD3(e, 0, 0)) - value(p - SIMD3(e, 0, 0)),
               value(p + SIMD3(0, e, 0)) - value(p - SIMD3(0, e, 0)),
@@ -35,6 +59,15 @@ public struct ShapePlacement: Sendable {
         }
     }
 
+    /// Un sistema girado dentro de este (para mirar de frente un chaflán o una cara inclinada).
+    public func inside(_ frame: ShapeModel.Frame, values: [String: Double] = [:]) throws -> ShapePlacement {
+        var p = self
+        let inner = try ShapePlacement(frame, values: values)
+        p.rotation = rotation * inner.rotation
+        p.origin = world(inner.origin)
+        return p
+    }
+
     public func world(_ p: SIMD3<Double>) -> SIMD3<Double> { rotation * p * scale + origin }
     public func local(_ p: SIMD3<Double>) -> SIMD3<Double> { rotation.transpose * (p - origin) / scale }
 }
@@ -54,6 +87,8 @@ public struct ShapeSolid: DistanceField {
     }
 
     let pieces: [Piece]
+    private let model: ShapeModel
+    private let values: [String: Double]
     let toLocal: simd_double3x3
     let origin: SIMD3<Double>
     let scale: Double
@@ -63,6 +98,8 @@ public struct ShapeSolid: DistanceField {
     public init(_ model: ShapeModel, parameters: [String: Double]? = nil) throws {
         let values = parameters ?? model.values
         guard !model.parts.isEmpty else { throw ShapeError("el modelo no tiene partes") }
+        self.model = model
+        self.values = values
         let place = try ShapePlacement(model.frame, values: values, base: model.base)
         scale = place.scale
         toLocal = place.rotation.transpose * (1 / place.scale)
@@ -75,11 +112,21 @@ public struct ShapeSolid: DistanceField {
         radius = r * place.scale
     }
 
+    public func independent() -> ShapeSolid { (try? ShapeSolid(model, parameters: values)) ?? self }
+
     public func value(_ p: SIMD3<Double>) -> Double { Self.evaluate(pieces, toLocal * (p - origin)) * scale }
 
     /// Del STL al sistema propio del modelo y al revés.
     public func local(_ p: SIMD3<Double>) -> SIMD3<Double> { toLocal * (p - origin) }
     public func world(_ p: SIMD3<Double>) -> SIMD3<Double> { toLocal.transpose * p * scale * scale + origin }
+
+    /// Parte (de las que suman) cuya superficie pasa más cerca de un punto del STL: para decir de qué se habla.
+    public func partName(near p: SIMD3<Double>) -> String? {
+        let q = toLocal * (p - origin)
+        let near = pieces.indices.filter { pieces[$0].operation == .add && pieces[$0].radius.isFinite }
+            .min { abs(pieces[$0].field(q, 0)) < abs(pieces[$1].field(q, 0)) }
+        return near.map { model.parts[$0].id ?? "\(model.parts[$0].shape.rawValue) \($0 + 1)" }
+    }
 
     // MARK: - Evaluar
 
@@ -300,11 +347,19 @@ public struct ShapeSolid: DistanceField {
 
         // Copias y espejos en el sistema de la forma; el giro propio, por fuera.
         if let surface {
-            guard node.repeat == nil else { throw ShapeError("engrave y emboss no admiten repeat: usa varias líneas en paths") }
             var layered = surface
+            if let rep = node.repeat {
+                // Copias del dibujo en su plano; la superficie sobre la que se graba es siempre la misma.
+                let flat = try ShapeProfile(node.profile!, values), (nearest, _) = try copies(rep, values, around: node.plane!.join(flat.center, 0))
+                layered = { p, body in
+                    var d = Double.greatestFiniteMagnitude
+                    nearest(p) { d = min(d, surface($0, body)) }
+                    return d
+                }
+            }
             if let m = node.mirror {
-                let flip = try mirror(m, values)
-                layered = { p, body in min(surface(p, body), surface(flip(p), body)) }
+                let flip = try mirror(m, values), once = layered
+                layered = { p, body in min(once(p, body), once(flip(p), body)) }
             }
             guard node.frame == nil else { throw ShapeError("engrave y emboss van en el sistema del modelo: no admiten frame") }
             return Piece(operation: node.shape == .emboss ? .add : .cut, field: layered, center: .zero, radius: .infinity, blend: 0, chamfer: false)

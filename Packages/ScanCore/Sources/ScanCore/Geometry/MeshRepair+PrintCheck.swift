@@ -211,7 +211,7 @@ extension MeshRepair {
         if let largest = report.holesLeft.first {
             let count = report.holesLeft.count
             add(.openHoles, .blocker, count == 1
-                ? "Queda 1 hueco sin tapar (\(mm(largest.perimeter)) de perímetro): falta cobertura en esa zona."
+                ? "Queda 1 hueco sin tapar (\(mm(largest.perimeter)) de perímetro): en un escaneo, faltan fotos de esa zona."
                 : "Quedan \(count) huecos sin tapar (el mayor, \(mm(largest.perimeter)) de perímetro): falta cobertura.")
         }
         if report.after.nonManifoldEdges > 0 {

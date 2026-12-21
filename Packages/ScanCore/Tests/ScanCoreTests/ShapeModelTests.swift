@@ -93,6 +93,24 @@ struct ShapeModelTests {
         #expect(a.isWatertight && a.nonManifoldEdges == 0 && a.components.count == 1, "bordes \(a.boundaryEdges), no-manifold \(a.nonManifoldEdges), trozos \(a.components.map(\.triangleCount))")
     }
 
+    @Test("Una rejilla grabada se repite sobre la superficie, y la copia de cada hilo da lo mismo")
+    func engravedGrille() throws {
+        let m = try model(#"""
+        {"parts":[{"id":"placa","shape":"box","center":[0,0,2],"size":[30,30,4]},
+                  {"id":"rejilla","shape":"engrave","plane":"xy","range":[2,10],"depth":1,"profile":{"circle":[0,0,1.2]},
+                   "repeat":{"count":[5,5],"step":[[4,0,0],[0,4,0]]}}]}
+        """#)
+        let solid = try ShapeSolid(m), copy = solid.independent()
+        for x in [-8.0, -4, 0, 4, 8] {
+            #expect(solid.value([x, 0, 3.5]) > 0 && solid.value([x, 8, 3.5]) > 0, "hoyo en \(x)")
+            #expect(solid.value([x, 0, 2.8]) < 0 && solid.value([x + 2, 0, 3.5]) < 0)
+            #expect(copy.value([x, 1.1, 3.4]) == solid.value([x, 1.1, 3.4]))
+        }
+        let mesh = try ShapeMesher.mesh(solid, options: .init(cell: 0.4)), a = MeshAnalyzer.analyze(mesh)
+        #expect(a.isWatertight && a.components.count == 1)
+        #expect(abs(Self.signedVolume(mesh) - (3600 - 25 * .pi * 1.44)) < 12)
+    }
+
     @Test("Un error dice en qué parte del modelo está")
     func errors() throws {
         let bad = try model(#"{"parts":[{"shape":"box","center":[0,0,0],"size":[1,1,1]},{"id":"tapa","op":"cut","shape":"cylinder","from":[0,0,0],"to":[0,0,"alto"],"r":1}]}"#)

@@ -9,6 +9,12 @@ public protocol FitSurface: Sendable {
     var parameterCount: Int { get }
     /// Cuánto cambia la distancia en un punto por unidad de cada parámetro.
     func derivatives(_ p: SIMD3<Double>, value: Double, into out: inout [Double])
+    /// Copia para un hilo (ver `DistanceField.independent`); sin `linear` no hacen falta las derivadas.
+    func independent(linear: Bool) -> Self
+}
+
+extension FitSurface {
+    public func independent(linear: Bool) -> Self { self }
 }
 
 public struct RigidSurface<Field: DistanceField>: FitSurface {
@@ -47,6 +53,12 @@ public struct ModelSurface: FitSurface {
         self.steps = steps
     }
 
+    private init(field: ShapeSolid, moved: [(up: ShapeSolid, down: ShapeSolid)], steps: [Double]) { (self.field, self.moved, self.steps) = (field, moved, steps) }
+
+    public func independent(linear: Bool) -> ModelSurface {
+        ModelSurface(field: field.independent(), moved: linear ? moved.map { ($0.up.independent(), $0.down.independent()) } : moved, steps: steps)
+    }
+
     public func derivatives(_ p: SIMD3<Double>, value: Double, into out: inout [Double]) {
         for i in moved.indices { out[i] = (moved[i].up.value(p) - moved[i].down.value(p)) / steps[i] }
     }
@@ -79,7 +91,13 @@ public enum PhotoFit {
         public var fitLens = true
         /// Holgura del centro óptico (parte del lado largo) y de la focal (parte de su valor).
         public var lensCenter = 0.015
-        public var lensFocal = 0.012
+        /// Con poca: focal, tamaño de la pieza y distancia se compensan entre sí, y con holgura un error en cualquier sitio
+        /// acababa cambiando la escala.
+        public var lensFocal = 0.005
+        /// La pieza estaba apoyada en la hoja: su punto más bajo toca el plano de los códigos.
+        public var restsOnSheet = true
+        /// Hasta esta altura sobre la hoja (mm) el contorno casi no cuenta: la sombra y el contacto lo falsean.
+        public var shadowBand = 4.0
         public init() {}
     }
 
@@ -150,6 +168,8 @@ public enum PhotoFit {
         /// apoyada en ella está ahí.
         public var sheetHeight: Double?
         public var sheetTilt: Double?
+        /// Cuánto se ha movido la hoja desde su sitio de partida (el que daba la escala).
+        public var sheetMove: Move?
         /// Error por foto (mediana de |error|, mm), de la peor a la mejor.
         public var worstPhotos: [(index: Int, median: Double, discarded: Double)]
         public var iterations: Int
@@ -227,16 +247,18 @@ public enum PhotoFit {
         return c * c / 6 * (1 - k * k * k)
     }
 
-    private static let sigmaContour = 0.25, sigmaSheet = 0.35
+    /// La hoja casi no puede cambiar de tamaño: es la que da la escala.
+    private static let sigmaContour = 0.25, sigmaSheet = 0.35, sheetStretch = 0.002
 
     /// - Parameters:
     ///   - make: la superficie para unos valores de los parámetros.
     ///   - initial, spreads: valor de partida y holgura de cada parámetro.
     ///   - placement: los que solo colocan la pieza (origen y giros). La incertidumbre de los demás se da con la pieza
     ///     quieta: que toda ella pueda estar 1 mm más allá no hace incierto su largo.
+    ///   - moves, sheetMove: cámaras y hoja tal como quedaron en el ajuste anterior.
     public static func solve<S: FitSurface>(contours: [PhotoContour], cameras: [PartCamera], sheet: Sheet? = nil,
                                             initial: [Double] = [], spreads: [Double] = [], limit: @Sendable ([Double]) -> [Double] = { $0 },
-                                            placement: Set<Int> = [], moves start: [Int: Move] = [:], options: Options = Options(),
+                                            placement: Set<Int> = [], moves start: [Int: Move] = [:], sheetMove: Move? = nil, options: Options = Options(),
                                             progress: (@Sendable (Int, [Double], Stats) -> Void)? = nil,
                                             make: @Sendable ([Double]) throws -> S) throws -> Result {
         let byIndex = Dictionary(cameras.map { ($0.shotIndex, $0) }, uniquingKeysWith: { a, _ in a })
@@ -263,6 +285,10 @@ public enum PhotoFit {
         var sheetPose = (rotation: sheet?.rotation ?? simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), translation: sheet?.translation ?? .zero,
                          stretch: SIMD2<Double>(1, 1))
         let sheetStart = sheetPose
+        if let m = sheetMove {
+            sheetPose.rotation = simd_normalize(m.rotation * sheetPose.rotation)
+            sheetPose.translation = m.rotation.act(sheetPose.translation) + m.translation
+        }
 
         @Sendable func corner(_ s: SIMD2<Double>, _ pose: (rotation: simd_quatd, translation: SIMD3<Double>, stretch: SIMD2<Double>)) -> SIMD3<Double> {
             pose.rotation.act(SIMD3(s.x * pose.stretch.x, s.y * pose.stretch.y, 0)) + pose.translation
@@ -275,7 +301,11 @@ public enum PhotoFit {
             _ = out.initialize(from: repeatElement(Block(gg: [], gc: [], bg: []), count: views.count))
             defer { out.deinitialize(); out.deallocate() }
             nonisolated(unsafe) let blocks = out
-            DispatchQueue.concurrentPerform(iterations: views.count) { k in
+            let turn = NSLock()
+            nonisolated(unsafe) var next = 0
+            DispatchQueue.concurrentPerform(iterations: min(views.count, ProcessInfo.processInfo.activeProcessorCount)) { _ in
+                let surface = surface.independent(linear: linear)
+                while let k = turn.withLock({ () -> Int? in next += 1; return next <= views.count ? next - 1 : nil }) {
                 var move = moves[k]
                 move.lens = lenses[group[k]]
                 let camera = move.apply(views[k].camera), lens = lensAt + 3 * group[k]
@@ -298,9 +328,11 @@ public enum PhotoFit {
                 }
                 b.samples.reserveCapacity(views[k].contour.points.count)
                 let share = min(1, options.independentPoints / max(1, views[k].contour.points.reduce(0) { $0 + $1.weight }))
-                for p in views[k].contour.points {
+                let up = sheetPose.rotation.act([0, 0, 1])
+                for var p in views[k].contour.points {
                     let ray = Self.ray(camera, p.pixel), hit = Self.closest(surface.field, ray)
                     let x = ray.origin + ray.direction * hit.t
+                    if useSheet, simd_dot(x - sheetPose.translation, up) * (up.z < 0 ? -1 : 1) < options.shadowBand { p.weight *= 0.08 }
                     b.samples.append(Sample(error: hit.value, weight: p.weight, point: x))
                     let s2 = sigmaContour * sigmaContour
                     b.cost += share * p.weight * loss(hit.value, tolerance) / s2
@@ -363,8 +395,43 @@ public enum PhotoFit {
                     for i in 0..<ns { jg[np + i] = 0 }
                 }
                 blocks[k] = b
+                }
             }
             return Array(out)
+        }
+
+        /// Cuánto se separa de la hoja el punto más bajo de la pieza (mm; negativo si la atraviesa), dónde, y su aportación.
+        func contact(_ surface: S, _ sheetPose: (rotation: simd_quatd, translation: SIMD3<Double>, stretch: SIMD2<Double>), linear: Bool) -> Block? {
+            guard useSheet, options.restsOnSheet else { return nil }
+            let f = surface.field, ex = sheetPose.rotation.act([1, 0, 0]), ey = sheetPose.rotation.act([0, 1, 0]), n = sheetPose.rotation.act([0, 0, 1])
+            let middle = f.center - n * simd_dot(f.center - sheetPose.translation, n)
+            // Lo más cerca de la pieza que se está en el plano de la hoja: barrido y afinado.
+            var best = (value: Double.greatestFiniteMagnitude, u: 0.0, v: 0.0), step = max(2, f.radius / 12)
+            for i in -12...12 { for j in -12...12 {
+                let u = Double(i) * step, v = Double(j) * step, d = f.value(middle + ex * u + ey * v)
+                if d < best.value { best = (d, u, v) }
+            } }
+            while step > 0.05 {
+                step /= 2
+                let c = best
+                for i in -1...1 { for j in -1...1 {
+                    let u = c.u + Double(i) * step, v = c.v + Double(j) * step, d = f.value(middle + ex * u + ey * v)
+                    if d < best.value { best = (d, u, v) }
+                } }
+            }
+            var b = Block(gg: [Double](repeating: 0, count: linear ? G * G : 0), gc: [], bg: [Double](repeating: 0, count: linear ? G : 0))
+            // Tan firme como una hoja de papel, pero sin arrastrar las cámaras si al modelo le falta de verdad algo por debajo
+            // (unas patas): a partir de un cuarto de milímetro tira siempre igual.
+            let d = best.value, soft = 0.25, x = middle + ex * best.u + ey * best.v
+            let w = 250 * min(1, soft / max(abs(d), 1e-9))
+            b.cost = abs(d) <= soft ? 125 * d * d : 250 * soft * (abs(d) - soft / 2)
+            guard linear else { return b }
+            var J = [Double](repeating: 0, count: G), jp = [Double](repeating: 0, count: np)
+            if np > 0 { surface.derivatives(x, value: best.value, into: &jp); for i in 0..<np { J[i] = jp[i] } }
+            let g = f.gradient(x), turn = simd_cross(x - sheetPose.translation, g)
+            for a in 0..<3 { J[np + a] = turn[a]; J[np + 3 + a] = g[a] }
+            for i in 0..<G where J[i] != 0 { b.bg[i] = w * J[i] * best.value; for j in 0..<G { b.gg[i * G + j] = w * J[i] * J[j] } }
+            return b
         }
 
         /// Alejarse del punto de partida también cuesta.
@@ -381,7 +448,7 @@ public enum PhotoFit {
                 c += pow(lenses[g].x / lensSigma[g].x, 2) / 2 + pow(lenses[g].y / lensSigma[g].y, 2) / 2 + pow((lenses[g].focal - 1) / lensSigma[g].z, 2) / 2
             }
             if useSheet {
-                c += simd_length_squared(s.translation - sheetStart.translation) / 50 + simd_length_squared(s.stretch - 1) / (2 * 0.01 * 0.01)
+                c += simd_length_squared(s.translation - sheetStart.translation) / 50 + simd_length_squared(s.stretch - 1) / (2 * sheetStretch * sheetStretch)
             }
             return c
         }
@@ -404,6 +471,12 @@ public enum PhotoFit {
         var tolerance = options.startTolerance
         // Si ya encaja bien, no hace falta empezar tan abierto.
         if before.p90 < 1.5, before.discarded < 0.15 { tolerance = max(options.endTolerance, 2.5) }
+        /// Lo que se minimiza al final, para saber si un estado es mejor que otro.
+        func objective() -> Double {
+            evaluate(surface, moves, lenses, sheetPose, tolerance: options.endTolerance, linear: false).reduce(0) { $0 + $1.cost }
+                + (contact(surface, sheetPose, linear: false)?.cost ?? 0) + priorCost(values, moves, lenses, sheetPose)
+        }
+        let first = (values, surface, moves, lenses, sheetPose, cost: objective())
         // Casi sin amortiguar desde el principio: amortiguar reparte mal lo que se mueve la pieza entre su origen y sus medidas.
         var damping = 1e-7, iterations = 0
         var covariance = [Double](repeating: 0, count: np)
@@ -411,11 +484,16 @@ public enum PhotoFit {
         for iteration in 0..<options.iterations where G > 0 || options.moveCameras {
             iterations = iteration + 1
             blocks = evaluate(surface, moves, lenses, sheetPose, tolerance: tolerance, linear: true)
-            let cost = blocks.reduce(0) { $0 + $1.cost } + priorCost(values, moves, lenses, sheetPose)
+            let touch = contact(surface, sheetPose, linear: true)
+            let cost = blocks.reduce(0) { $0 + $1.cost } + (touch?.cost ?? 0) + priorCost(values, moves, lenses, sheetPose)
             var improved = false, moving = false
             for _ in 0..<5 {
                 // Cada cámara se despeja por separado (complemento de Schur): el sistema grande solo tiene los parámetros.
                 var A = [Double](repeating: 0, count: G * G), rhs = [Double](repeating: 0, count: G)
+                if let touch {
+                    for i in 0..<(G * G) { A[i] += touch.gg[i] }
+                    for i in 0..<G { rhs[i] -= touch.bg[i] }
+                }
                 var inverses: [simd6?] = []
                 for (k, b) in blocks.enumerated() {
                     for i in 0..<(G * G) { A[i] += b.gg[i] }
@@ -452,8 +530,8 @@ public enum PhotoFit {
                         rhs[np + 3 + a] -= d[a] / 25
                     }
                     for a in 0..<2 {
-                        A[(np + 6 + a) * G + np + 6 + a] += 1 / (0.01 * 0.01)
-                        rhs[np + 6 + a] -= (sheetPose.stretch[a] - 1) / (0.01 * 0.01)
+                        A[(np + 6 + a) * G + np + 6 + a] += 1 / (sheetStretch * sheetStretch)
+                        rhs[np + 6 + a] -= (sheetPose.stretch[a] - 1) / (sheetStretch * sheetStretch)
                     }
                 }
                 for g in 0..<ng {
@@ -506,7 +584,7 @@ public enum PhotoFit {
                 }
                 guard let candidate = np > 0 ? try? make(next) : surface else { damping *= 10; continue }
                 let trial = evaluate(candidate, nextMoves, nextLenses, nextSheet, tolerance: tolerance, linear: false)
-                let newCost = trial.reduce(0) { $0 + $1.cost } + priorCost(next, nextMoves, nextLenses, nextSheet)
+                let newCost = trial.reduce(0) { $0 + $1.cost } + (contact(candidate, nextSheet, linear: false)?.cost ?? 0) + priorCost(next, nextMoves, nextLenses, nextSheet)
                 if newCost < cost {
                     improved = newCost < cost * (1 - 2e-4)
                     moving = (0..<np).contains { abs(next[$0] - values[$0]) > 0.02 * spreads[$0] }
@@ -525,6 +603,8 @@ public enum PhotoFit {
             }
         }
 
+        // Con pocas fotos, abrir la tolerancia puede llevar a un sitio peor que el de partida: entonces no se cambia nada.
+        if objective() > first.cost { (values, surface, moves, lenses, sheetPose) = (first.0, first.1, first.2, first.3, first.4) }
         blocks = evaluate(surface, moves, lenses, sheetPose, tolerance: report, linear: np > 0)
         let after = stats(blocks, tolerance: report)
         var information = [Double](repeating: 0, count: np * np)
@@ -536,17 +616,22 @@ public enum PhotoFit {
             worst.append((views[k].contour.index, e[e.count / 2], Double(e.filter { $0 > report }.count) / Double(e.count)))
         }
         worst.sort { $0.median > $1.median }
+        // Una foto con media silueta fuera de sitio tiene mala la máscara: no opina sobre qué le falta a la pieza.
+        let suspicious = Set(worst.filter { $0.discarded > 0.35 }.map(\.index))
         var height: Double?, tilt: Double?
         if useSheet {
             let n = sheetPose.rotation.act([0, 0, 1])
             height = sheetPose.translation.z - ((pivot.x - sheetPose.translation.x) * n.x + (pivot.y - sheetPose.translation.y) * n.y) / (abs(n.z) > 0.1 ? n.z : 1)
             tilt = acos(min(1, abs(n.z))) * 180 / .pi
         }
+        let back = simd_normalize(sheetPose.rotation * sheetStart.rotation.inverse)
+        let drift = Move(rotation: back, translation: sheetPose.translation - back.act(sheetStart.translation))
         for k in moves.indices { moves[k].lens = lenses[group[k]] }
         return Result(values: values, sigmas: covariance.map { max(0, $0).squareRoot() * inflation }, information: information,
                       moves: Dictionary(uniqueKeysWithValues: zip(views.map(\.contour.index), moves)), before: before, after: after,
-                      zones: zones(blocks.enumerated().flatMap { k, b in b.samples.map { (views[k].contour.index, $0) } }, typical: after.median),
-                      sheetHeight: height, sheetTilt: tilt, worstPhotos: worst, iterations: iterations)
+                      zones: zones(blocks.enumerated().filter { !suspicious.contains(views[$0.offset].contour.index) }
+                          .flatMap { k, b in b.samples.map { (views[k].contour.index, $0) } }, typical: after.median),
+                      sheetHeight: height, sheetTilt: tilt, sheetMove: useSheet ? drift : nil, worstPhotos: worst, iterations: iterations)
     }
 
     /// Giro (vector) y desplazamiento del pivote de un movimiento.

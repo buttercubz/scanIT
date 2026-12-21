@@ -24,6 +24,8 @@ public struct CameraRefinement: Codable, Sendable, Equatable {
     /// Huella de las poses a las que corresponde.
     public var poses: String
     public var moves: [Int: Move]
+    /// Lo mismo con la hoja: sin él, cada ajuste empezaba con la hoja fuera de sitio y tiraba de las cámaras.
+    public var sheet: Move?
     /// Error medio contorno–pieza antes y después (mm).
     public var medianBefore: Double
     public var medianAfter: Double

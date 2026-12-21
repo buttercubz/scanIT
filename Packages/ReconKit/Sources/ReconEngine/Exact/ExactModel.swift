@@ -155,14 +155,82 @@ public struct ExactModel: Codable, Sendable, Equatable {
 extension ShapeModel {
     /// Malla para imprimir: cerrada, con las aristas vivas y sin triángulos de más.
     public func printMesh(finest: Double = 0.3) throws -> TriangleMesh {
-        let solid = try ShapeSolid(self)
-        var cell = ShapeMesher.cell(for: solid.radius, finest: finest)
-        // Una rejilla con mala suerte puede dejar la superficie pegada a sí misma en un punto: con otra celda no pasa.
+        let solid = try ShapeSolid(self), cell = ShapeMesher.cell(for: solid.radius, finest: finest)
+        // Se simplifica una sola vez, al final: es lo que más tarda.
+        var mesh = try ShapeMesher.mesh(solid, options: .init(cell: cell, maxError: 0)).withoutCrumbs()
+        // Donde dos paredes quedan más juntas que una celda (una rejilla muy tupida) la malla se toca a sí misma: se sueldan
+        // esos puntos con una gota de material y se vuelve a mallar.
+        var welds: [SIMD3<Double>] = []
         for _ in 0..<3 {
-            let mesh = try ShapeMesher.mesh(solid, options: .init(cell: cell))
-            if MeshAnalyzer.analyze(mesh).isWatertight { return mesh }
-            cell *= 0.93
+            let touching = mesh.selfTouchingEdges()
+            guard !touching.isEmpty, touching.count < 400 else { break }
+            welds += touching
+            let again = try ShapeMesher.mesh(WeldedField(base: solid, welds: welds, size: cell * 0.9), options: .init(cell: cell, maxError: 0)).withoutCrumbs()
+            guard again.selfTouchingEdges().count < touching.count else { break }
+            mesh = again
         }
-        return MeshRepair.repair(try ShapeMesher.mesh(solid, options: .init(cell: cell, maxError: 0))).mesh
+        mesh = ShapeMesher.simplified(mesh)
+        return mesh
+    }
+}
+
+/// Una superficie con gotas de material en unos puntos.
+struct WeldedField: DistanceField {
+    var base: ShapeSolid
+    var welds: [SIMD3<Double>]
+    var size: Double
+    var center: SIMD3<Double> { base.center }
+    var radius: Double { base.radius }
+    func independent() -> WeldedField { WeldedField(base: base.independent(), welds: welds, size: size) }
+    func value(_ p: SIMD3<Double>) -> Double {
+        let d = base.value(p)
+        guard d > -size else { return d }
+        return welds.reduce(d) { min($0, simd_distance(p, $1) - size) }
+    }
+}
+
+extension TriangleMesh {
+    /// Aristas compartidas por más de dos triángulos (su punto medio): sitios donde la malla se toca a sí misma.
+    func selfTouchingEdges() -> [SIMD3<Double>] {
+        var count: [UInt64: Int] = [:]
+        count.reserveCapacity(indices.count / 2)
+        let b = bounds, welded = MeshAnalyzer.welded(self, tolerance: max(Double(simd_length(b.max - b.min)) * 1e-5, 1e-9))
+        for t in 0..<welded.triangleCount {
+            let v = [welded.indices[3 * t], welded.indices[3 * t + 1], welded.indices[3 * t + 2]]
+            guard v[0] != v[1], v[1] != v[2], v[0] != v[2] else { continue }
+            for k in 0..<3 { let x = v[k], y = v[(k + 1) % 3]; count[UInt64(min(x, y)) << 32 | UInt64(max(x, y)), default: 0] += 1 }
+        }
+        return count.filter { $0.value > 2 }.keys.sorted().map {
+            (SIMD3<Double>(welded.positions[Int($0 >> 32)]) + SIMD3<Double>(welded.positions[Int($0 & 0xFFFF_FFFF)])) / 2
+        }
+    }
+
+    /// Sin las migas: trozos sueltos de menos de 1 mm³ (virutas entre un corte y el siguiente, a veces largas y finas como una
+    /// aguja). Un trozo mayor se queda: es una parte mal unida y hay que decirlo.
+    func withoutCrumbs() -> TriangleMesh {
+        var parent = Array(0..<positions.count)
+        func find(_ x: Int) -> Int { var x = x; while parent[x] != x { parent[x] = parent[parent[x]]; x = parent[x] }; return x }
+        for t in 0..<triangleCount {
+            let a = find(Int(indices[3 * t]))
+            parent[find(Int(indices[3 * t + 1]))] = a
+            parent[find(Int(indices[3 * t + 2]))] = a
+        }
+        let middle = SIMD3<Double>((bounds.min + bounds.max) / 2)
+        var volume: [Int: Double] = [:]
+        for t in 0..<triangleCount {
+            let (a, b, c) = triangle(t), o = SIMD3<Double>(a) - middle
+            volume[find(Int(indices[3 * t])), default: 0] += simd_dot(o, simd_cross(SIMD3<Double>(b) - middle, SIMD3<Double>(c) - middle)) / 6
+        }
+        let whole = Set(volume.keys.filter { abs(volume[$0]!) >= 1 })
+        guard whole.count < volume.count, !whole.isEmpty else { return self }
+        var remap = [UInt32](repeating: .max, count: positions.count), out = TriangleMesh(positions: [], indices: [])
+        for t in 0..<triangleCount where whole.contains(find(Int(indices[3 * t]))) {
+            for k in 0..<3 {
+                let i = Int(indices[3 * t + k])
+                if remap[i] == .max { remap[i] = UInt32(out.positions.count); out.positions.append(positions[i]) }
+                out.indices.append(remap[i])
+            }
+        }
+        return out
     }
 }

@@ -1063,3 +1063,31 @@ con código escrito a mano para esa pieza. Aquí ese método es del motor y sirv
 - El visor separa las normales en las aristas vivas: una pieza de caras planas ya no sale con sombras de goma.
 - Sin ver en pantalla: el panel y las mallas del visor se comprobaron dibujándolos fuera de pantalla con datos reales
   (`PanelSnapshot`, `StageSnapshot`), no manejando la app.
+
+
+## Prueba a ciegas del MCP y lo que salió de ella
+
+Un LLM sin conocer el proyecto, solo con el MCP y una copia del escaneo de las 18.36, rehízo el soplador solo (0,17 mm frente a las
+fotos, 97 % de acuerdo con el TrueDepth, 68 llamadas) y apuntó lo que le estorbó. Se ha arreglado:
+
+- **El ajuste cambiaba el tamaño cada vez que se repetía** (la cabeza pasaba de 40,2 a 39,5 mm con el mismo error). Focal, tamaño y
+  distancia se compensan entre sí y nada sujetaba la escala. Ahora la focal y el estirado de la hoja casi no tienen holgura, cada
+  ajuste empieza con la hoja donde quedó (`CameraRefinement.sheet`) y nunca se acepta un estado peor que el de partida. Cuatro
+  ajustes seguidos: 40,17 → 40,21 mm. El radio del bote sale 28,31 mm con 22 fotos y 28,27 mm con el otro escaneo, de 60.
+- **La altura de la base no se podía saber** (la sombra falsea el contorno junto a la mesa). `fit_model` apoya el punto más bajo en la
+  hoja, con fuerza limitada por si al modelo le faltan unas patas, y casi no cuenta el contorno a menos de 4 mm de ella.
+- **Comprobar antes de aplicar**: `inspect_topology`, `compare_with_depth`, `compare_with_photos` y `find_defects` aceptan
+  `mesh: "draft"`; `build_model`, `edit_model` y `fit_model` dicen si el borrador sale cerrado y qué partes han quedado sueltas.
+- **Malla limpia siempre**: las virutas entre cortes (menos de 1 mm³) se quitan y las paredes más finas que una celda se sueldan. Un
+  caso daba 1,9 millones de triángulos y 26 aristas mal unidas; ahora, en los tres modelos de esa prueba, unos 200.000 y entre 0 y 2.
+- **Mucho más rápido**: los hilos se estorbaban al leer el mismo modelo. Con una copia por hilo (`DistanceField.parallel`), en una
+  pieza de 27 partes: mallar y simplificar, 5,6 → 2,2 s; ajustar, 91 → 7 s (la primera medida, con otra prueba en marcha); aplicar, 82 → 10 s.
+- **`face_photo` proyecta sobre la superficie del modelo**, no sobre un plano: el centro de la rejilla, hundido, salía corrido unos 3 mm.
+  Admite caras inclinadas (`frame`), la cara entera sin `rect`, y dice cuánto engaña el ángulo de la foto. `locate_points` acepta
+  puntos leídos en `face_photo`. `list_photos` dice desde dónde mira cada foto con los mismos ángulos que `view_part`.
+- `repeat` en grabados y relieves; aviso cuando una medida topa con su mínimo o máximo; las fotos con la máscara mala ya no
+  opinan sobre qué le falta a la pieza; un retoque que no cambia nada no se guarda; mensajes contradictorios corregidos.
+- Las instrucciones del servidor empiezan por elegir camino: pieza fabricada, formas exactas; pieza orgánica, retocar la malla.
+
+Pendiente: no se ha repetido la prueba a ciegas con estos cambios ni se ha probado con Codex o Gemini. Un test del enlace en vivo
+(`previewStateIncrementalSyncAndFeedback`) falló una vez con el Mac compilando y no se ha podido reproducir en 14 repeticiones.

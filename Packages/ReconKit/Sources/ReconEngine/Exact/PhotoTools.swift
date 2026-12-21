@@ -99,7 +99,23 @@ public enum PhotoTools {
         public var relief = false
         /// Dibujar encima las aristas del modelo o de la pieza.
         public var edges = false
+        /// Poner cada píxel sobre la superficie de la pieza (no sobre un plano): lo que está más hundido o más saliente que el
+        /// plano también queda en su sitio. Necesita un modelo o una malla fiable.
+        public var onSurface = true
         public init() {}
+    }
+
+    /// Punto de la pieza que corresponde a (u, v) mirando una cara de frente: el de la superficie si hay una cerca del plano, y si no
+    /// el del plano.
+    static func point(_ bench: Bench, _ place: ShapePlacement, _ plane: ShapeModel.Plane, _ at: Double, _ side: Double, _ q: SIMD2<Double>, onSurface: Bool,
+                      reach: Double = 12) -> SIMD3<Double> {
+        let p = place.world(plane.join(q, at))
+        guard onSurface else { return p }
+        let n = place.rotation * plane.join(.zero, 1) * (side < 0 ? -1 : 1), from = p + n * reach
+        guard let hit = bench.rays.intersect(origin: SIMD3<Float>(from), direction: SIMD3<Float>(-n), minDistance: 0.01, maxDistance: Float(2 * reach)) else { return p }
+        // Si se empezó dentro de la pieza, lo primero que se cruza es la cara de atrás: no vale.
+        let (a, b, c) = bench.mesh.triangle(hit.triangle), face = simd_cross(b - a, c - a)
+        return simd_dot(SIMD3<Double>(face), n) > 0 ? SIMD3<Double>(hit.point) : p
     }
 
     public struct Picture: @unchecked Sendable {
@@ -152,17 +168,25 @@ public enum PhotoTools {
         // Vista desde el lado de la normal: si no, la cara saldría en espejo.
         let e1 = rotation * (o.plane.join([1, 0], 0)), e2 = rotation * (o.plane.join([0, 1], 0))
         let mirrored = simd_dot(simd_cross(e1, e2), normal) < 0
+        // Dónde está en la pieza cada píxel de la imagen (una vez, para todas las fotos).
+        let onSurface = o.onSurface && bench.refined
+        let spots = UnsafeMutableBufferPointer<SIMD3<Double>>.allocate(capacity: w * h)
+        _ = spots.initialize(from: repeatElement(.zero, count: w * h))
+        defer { spots.deallocate() }
+        nonisolated(unsafe) let spot = spots
+        DispatchQueue.concurrentPerform(iterations: h) { y in
+            for x in 0..<w {
+                let u = mirrored ? o.hi.x - (Double(x) + 0.5) / scale : o.lo.x + (Double(x) + 0.5) / scale
+                spot[y * w + x] = point(bench, o.place, o.plane, o.at, o.side, SIMD2(u, o.hi.y - (Double(y) + 0.5) / scale), onSurface: onSurface)
+            }
+        }
         func straight(_ camera: PartCamera) throws -> [SIMD3<Float>] {
             guard let shot = bench.manifest.shot(index: camera.shotIndex), let photo = ColorPhoto(try bench.folder.resolve(shot.frameFile)) else {
                 throw ShapeError("no se pudo leer la foto #\(camera.shotIndex)")
             }
             let k = SIMD2(Double(photo.width) / camera.width, Double(photo.height) / camera.height)
             var pixels = [SIMD3<Float>](repeating: SIMD3(repeating: 128), count: w * h)
-            for y in 0..<h { for x in 0..<w {
-                let u = mirrored ? o.hi.x - (Double(x) + 0.5) / scale : o.lo.x + (Double(x) + 0.5) / scale
-                let v = o.hi.y - (Double(y) + 0.5) / scale
-                if let q = camera.pixel(world(u, v)), let c = photo.at(q * k) { pixels[y * w + x] = c }
-            } }
+            for i in 0..<(w * h) { if let q = camera.pixel(spots[i]), let c = photo.at(q * k) { pixels[i] = c } }
             return pixels
         }
         let window = max(12, Int(6 * scale)), soft = 0.09 * scale
@@ -193,10 +217,15 @@ public enum PhotoTools {
             }
             ruler(c, lo: o.lo, hi: o.hi, scale: scale, width: Double(w), height: Double(h), names: names, place: place)
         }
+        // Cuánto engaña el ángulo de la foto.
+        let look = simd_normalize(center - best.camera.center), along = simd_dot(look, normal)
+        let drift = SIMD2(-simd_dot(look, simd_normalize(e1)) / along, -simd_dot(look, simd_normalize(e2)) / along)
         let others = ranked.dropFirst().prefix(4).map { "#\($0.camera.shotIndex)" }.joined(separator: ", ")
         let text = String(format: "Foto #%d puesta de frente sobre el plano %@ = %.2f mm (%@ en horizontal, %@ en vertical%@). ", best.camera.shotIndex,
                           o.plane == .xy ? "z" : o.plane == .xz ? "y" : "x", o.at, names.0, names.1, mirrored ? "; el eje horizontal crece hacia la izquierda" : "")
-            + String(format: "Resolución real: %.1f píxeles de foto por mm. Solo lo que está en ese plano queda en su sitio: lo hundido o saliente se desplaza.", best.resolution)
+            + String(format: "Resolución real: %.1f píxeles de foto por mm. ", best.resolution)
+            + (onSurface ? "Proyectada sobre la superficie de la pieza: lo que el modelo ya tiene bien queda en su sitio aunque no esté en ese plano; " : "Solo lo que está en ese plano queda en su sitio; ")
+            + String(format: "lo que en la realidad sobresale 1 mm más sale corrido (%+.2f, %+.2f) mm en (%@, %@), y lo hundido, al revés.", drift.x, drift.y, names.0, names.1)
             + (o.relief ? " Mapa de relieve con \(used.count) foto(s) (\(used.map { "#\($0.camera.shotIndex)" }.joined(separator: ", "))): oscuro = línea, borde o letra; también sale lo que cambia de color." : "")
             + (others.isEmpty ? "" : " Otras fotos que la ven bien: \(others).") + (bench.refined ? "" : " Cámaras sin recolocar: las posiciones pueden bailar ~1 mm hasta ajustar un modelo (fit_model).")
         return Picture(image: image, text: text, photo: best.camera.shotIndex, center: center, radius: simd_length(size) * k0 / 2)

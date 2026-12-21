@@ -72,7 +72,7 @@ public enum ShapeMesher {
         _ = active.initialize(from: repeatElement(false, count: side * side * side))
         defer { active.deallocate() }
         nonisolated(unsafe) let flags = active
-        DispatchQueue.concurrentPerform(iterations: side) { k in
+        field.parallel(side) { field, k in
             for j in 0..<side { for i in 0..<side {
                 let c = origin + (SIMD3(Double(i), Double(j), Double(k)) + 0.5) * Double(block) * h
                 flags[(k * side + j) * side + i] = abs(field.value(c)) < half * 1.5 + h
@@ -87,7 +87,7 @@ public enum ShapeMesher {
         defer { chunks.deinitialize(); chunks.deallocate() }
         nonisolated(unsafe) let out = chunks
         let refine = options.refine
-        DispatchQueue.concurrentPerform(iterations: blocks.count) { b in
+        field.parallel(blocks.count, batch: 16) { field, b in
             let id = blocks[b], base = SIMD3(id % side, id / side % side, id / (side * side)) &* block
             let n = block + 2 // celdas −1…8: las aristas del bloque necesitan las celdas de alrededor
             var values = [Double](repeating: 0, count: (n + 1) * (n + 1) * (n + 1))
@@ -96,10 +96,15 @@ public enum ShapeMesher {
                 origin + SIMD3(Double(base.x + i), Double(base.y + j), Double(base.z + k)) * h
             }
             var negative = false, positive = false
-            for k in -1...block { for j in -1...block { for i in -1...block {
-                let v = field.value(node(i, j, k))
-                values[at(i, j, k)] = v
-                if v < 0 { negative = true } else { positive = true }
+            // De tres en tres nodos: si el del centro está lejos de la superficie, los de alrededor quedan del mismo lado.
+            let reach = 2 * h * 3.0.squareRoot() * 1.5
+            for k0 in stride(from: -1, to: block + 1, by: 3) { for j0 in stride(from: -1, to: block + 1, by: 3) { for i0 in stride(from: -1, to: block + 1, by: 3) {
+                let middle = field.value(node(i0 + 1, j0 + 1, k0 + 1)), far = abs(middle) > reach
+                for k in k0..<min(k0 + 3, block + 1) { for j in j0..<min(j0 + 3, block + 1) { for i in i0..<min(i0 + 3, block + 1) {
+                    let v = far || (i == i0 + 1 && j == j0 + 1 && k == k0 + 1) ? middle : field.value(node(i, j, k))
+                    values[at(i, j, k)] = v
+                    if v < 0 { negative = true } else { positive = true }
+                } } }
             } } }
             guard negative, positive else { return }
             var chunk = Chunk()
@@ -204,12 +209,30 @@ public enum ShapeMesher {
 
     // MARK: - Simplificar
 
+    /// Quita triángulos de sobra sin mover la superficie más de `maxError` mm.
+    public static func simplified(_ mesh: TriangleMesh, maxError: Double = Options().maxError) -> TriangleMesh {
+        let t = (0..<mesh.triangleCount).map { SIMD3(mesh.indices[3 * $0], mesh.indices[3 * $0 + 1], mesh.indices[3 * $0 + 2]) }
+        let (p, q) = simplify(mesh.positions.map { SIMD3<Double>($0) }, t, maxError: maxError)
+        return TriangleMesh(positions: p.map { SIMD3<Float>($0) }, indices: q.flatMap { [$0.x, $0.y, $0.z] })
+    }
+
     /// Une aristas mientras la superficie no se mueva más de `maxError` (cuádricas), sin girar triángulos ni romper la malla.
     static func simplify(_ input: [SIMD3<Double>], _ triangles: [SIMD3<UInt32>], maxError: Double) -> ([SIMD3<Double>], [SIMD3<UInt32>]) {
-        var v = input, t = triangles
-        let n = v.count
+        // Millones de vueltas: con memoria propia y sin listas nuevas en cada una tarda varias veces menos.
+        let n = input.count
+        let v = UnsafeMutableBufferPointer<SIMD3<Double>>.allocate(capacity: n)
+        _ = v.initialize(from: input)
+        defer { v.deallocate() }
+        var t = triangles
         typealias Quadric = (SIMD4<Double>, SIMD4<Double>, SIMD2<Double>)
-        var quadrics = [Quadric](repeating: (.zero, .zero, .zero), count: n)
+        let quadrics = UnsafeMutableBufferPointer<Quadric>.allocate(capacity: n)
+        quadrics.initialize(repeating: (.zero, .zero, .zero))
+        defer { quadrics.deallocate() }
+        let dirty = UnsafeMutableBufferPointer<Bool>.allocate(capacity: n), dead = UnsafeMutableBufferPointer<Bool>.allocate(capacity: t.count)
+        defer { dirty.deallocate(); dead.deallocate() }
+        var ri: [UInt32] = [], rj: [UInt32] = []
+        ri.reserveCapacity(64)
+        rj.reserveCapacity(64)
         for f in t {
             let a = v[Int(f.x)], b = v[Int(f.y)], c = v[Int(f.z)]
             var m = simd_cross(b - a, c - a)
@@ -234,30 +257,39 @@ public enum ShapeMesher {
             for i in 0..<n { start[i + 1] += start[i] }
             var fill = start, around = [Int32](repeating: 0, count: 3 * t.count)
             for (k, f) in t.enumerated() { for i in [Int(f.x), Int(f.y), Int(f.z)] { around[Int(fill[i])] = Int32(k); fill[i] += 1 } }
-            var dirty = [Bool](repeating: false, count: n), dead = [Bool](repeating: false, count: t.count)
+            dirty.initialize(repeating: false)
+            dead.initialize(repeating: false)
             var collapsed = 0
-            func ring(_ i: Int) -> [UInt32] {
-                var out: [UInt32] = []
-                for r in start[i]..<start[i + 1] {
-                    let f = t[Int(around[Int(r)])]
-                    for x in [f.x, f.y, f.z] where Int(x) != i && !out.contains(x) { out.append(x) }
+            t.withUnsafeMutableBufferPointer { t in start.withUnsafeBufferPointer { start in around.withUnsafeBufferPointer { around in
+            func ring(_ i: Int, _ out: inout [UInt32]) {
+                out.removeAll(keepingCapacity: true)
+                for r in Int(start[i])..<Int(start[i + 1]) {
+                    let f = t[Int(around[r])]
+                    if Int(f.x) != i, !out.contains(f.x) { out.append(f.x) }
+                    if Int(f.y) != i, !out.contains(f.y) { out.append(f.y) }
+                    if Int(f.z) != i, !out.contains(f.z) { out.append(f.z) }
                 }
-                return out
             }
             for k in t.indices where !dead[k] {
                 let f = t[k]
-                for (x, y) in [(f.x, f.y), (f.y, f.z), (f.z, f.x)] {
-                    let i = Int(x), j = Int(y)
+                for side in 0..<3 {
+                    let i = Int(f[side]), j = Int(f[side == 2 ? 0 : side + 1])
                     if dirty[i] || dirty[j] { continue }
                     var best = (Double.greatestFiniteMagnitude, SIMD3<Double>.zero)
-                    for p in [v[i], v[j], (v[i] + v[j]) / 2] { let e = error(i, j, p); if e < best.0 - 1e-14 { best = (e, p) } }
+                    for option in 0..<3 {
+                        let p = option == 0 ? v[i] : option == 1 ? v[j] : (v[i] + v[j]) / 2, e = error(i, j, p)
+                        if e < best.0 - 1e-14 { best = (e, p) }
+                    }
                     guard best.0 <= threshold else { continue }
-                    let ri = ring(i), rj = ring(j)
+                    ring(i, &ri)
+                    if ri.contains(where: { dirty[Int($0)] }) { continue }
+                    ring(j, &rj)
                     // Solo si la arista tiene justo dos vecinos comunes: si no, la malla dejaría de ser una superficie.
-                    guard ri.filter({ rj.contains($0) }).count == 2, !ri.contains(where: { dirty[Int($0)] }), !rj.contains(where: { dirty[Int($0)] }) else { continue }
+                    guard ri.reduce(0, { $0 + (rj.contains($1) ? 1 : 0) }) == 2, !rj.contains(where: { dirty[Int($0)] }) else { continue }
                     let p = best.1
                     var fine = true
-                    for (own, other) in [(i, j), (j, i)] where fine {
+                    for turn in 0..<2 where fine {
+                        let own = turn == 0 ? i : j, other = turn == 0 ? j : i
                         for r in start[own]..<start[own + 1] {
                             let g = t[Int(around[Int(r)])]
                             if Int(g.x) == other || Int(g.y) == other || Int(g.z) == other { continue }
@@ -291,6 +323,7 @@ public enum ShapeMesher {
                     break
                 }
             }
+            } } }
             if collapsed > 0 {
                 var kept: [SIMD3<UInt32>] = []
                 kept.reserveCapacity(t.count)
