@@ -3,7 +3,7 @@ import Network
 import Testing
 @testable import ScanCore
 
-@Suite("Enlace: clave propia, señal de vida y fotos pedidas")
+@Suite("Link: own key, heartbeat and requested photos")
 struct LinkUpgradeTests {
     final class Store: @unchecked Sendable {
         private let lock = NSLock()
@@ -12,7 +12,7 @@ struct LinkUpgradeTests {
         func save(_ d: Data) { lock.withLock { _data = d } }
     }
 
-    /// El código solo se usa la primera vez; con un código nuevo en el Mac, la clave deja de valer.
+    /// The code is only used the first time; with a new code on the Mac, the key stops being valid.
     @Test(.timeLimit(.minutes(1)))
     func theCodeIsUsedOnlyOnce() async throws {
         let store = Store(), root = try TestSupport.temporaryDirectory()
@@ -21,23 +21,23 @@ struct LinkUpgradeTests {
         try await first.connect()
         let key = try #require(await first.issuedKey)
         #expect(!key.isCode && key.secret.count == 32)
-        // Las fotos ya van con la clave nueva en esta misma conexión.
+        // Photos already go with the new key on this same connection.
         let (folder, _) = try TestSupport.makeSession(at: try TestSupport.temporaryDirectory("phone"), count: 1, bytesPerFrame: 1000)
         #expect(try await first.sync(folder: folder)?.missing == [])
         await first.close()
         server.stop()
 
-        // Otro arranque de la app: las claves salen del Llavero.
+        // Another app launch: the keys come from the Keychain.
         let ring = LinkKeyring(saved: store.data) { store.save($0) }
         #expect(ring.deviceCount == 1)
         let (again, endpoint2) = try await LiveLinkTests.startServer(root: root, code: "135790", log: .init(), keyring: ring)
         let second = LiveLink(endpoint: endpoint2, key: key, deviceName: "iPhone")
-        #expect(try await second.connect() == "Mac de pruebas")
-        #expect(await second.issuedKey == nil, "ya tenía una")
+        #expect(try await second.connect() == "Test Mac")
+        #expect(await second.issuedKey == nil, "already had one")
         await second.close()
         again.stop()
 
-        // «Generar código nuevo» echa a todos.
+        // "Generate a new code" kicks everyone out.
         ring.revokeAll()
         let (fresh, endpoint3) = try await LiveLinkTests.startServer(root: root, code: "222222", log: .init(), keyring: LinkKeyring(saved: store.data) { store.save($0) })
         defer { fresh.stop() }
@@ -47,7 +47,7 @@ struct LinkUpgradeTests {
 
     @Test func theKeyringRemembersALimitedNumberOfPhones() {
         let store = Store(), ring = LinkKeyring(saved: nil) { store.save($0) }
-        #expect(ring.issue() == nil, "sin reserva hasta que arranca el receptor")
+        #expect(ring.issue() == nil, "no reserve until the receiver starts")
         var given: [LinkKey] = []
         for i in 0..<(LinkKeyring.maximumDevices + 2) {
             #expect(ring.accepted().count >= LinkKeyring.spares)
@@ -59,7 +59,7 @@ struct LinkUpgradeTests {
         #expect(Set(given.map(\.secret)).count == given.count)
     }
 
-    /// Un Mac que se queda mudo (la red se corta sin avisar): el iPhone lo nota en segundos, no en medio minuto.
+    /// A Mac that goes silent (the network drops without warning): the iPhone notices in seconds, not in half a minute.
     @Test(.timeLimit(.minutes(1)))
     func aSilentMacIsNoticedInSeconds() async throws {
         let (server, endpoint) = try await LiveLinkTests.startServer(root: try TestSupport.temporaryDirectory(), code: "135790", log: .init())
@@ -69,7 +69,7 @@ struct LinkUpgradeTests {
         let link = LiveLink(endpoint: relayed, pairingCode: "135790", deviceName: "iPhone")
         try await link.connect()
         try await Task.sleep(for: .seconds(3))
-        #expect(await link.isConnected, "con el Mac contestando no se corta")
+        #expect(await link.isConnected, "while the Mac answers it is not cut")
         relay.freeze()
         let start = Date()
         for await _ in link.feedback {}
@@ -82,13 +82,14 @@ struct LinkUpgradeTests {
     func photoRequestsReachOnlyThePhonesThatUnderstandThem() async throws {
         let (server, endpoint) = try await LiveLinkTests.startServer(root: try TestSupport.temporaryDirectory(), code: "135790", log: .init())
         defer { server.stop() }
-        let request = PhotoRequest(sessionID: UUID(), sessionName: "Bote", author: "Claude", reason: "la base no se ve",
-                                   views: [.init(id: 1, title: "La base", how: "Túmbalo", azimuthDegrees: 0, elevationDegrees: -80),
-                                           .init(id: 2, title: "La boquilla", azimuthDegrees: 90, elevationDegrees: 20)])
-        #expect(await server.send(request, images: [Data([1]), Data([2, 2])]) == 0, "sin nadie conectado")
+        let request = PhotoRequest(sessionID: UUID(), sessionName: "Can", author: "Claude", reason: "the base is not visible",
+                                   views: [.init(id: 1, title: "The base", how: "Lay it on its side", azimuthDegrees: 0, elevationDegrees: -80),
+                                           .init(id: 2, title: "The nozzle", azimuthDegrees: 90, elevationDegrees: 20)])
+        #expect(await server.send(request, images: [Data([1]), Data([2, 2])]) == 0, "with nobody connected")
 
-        // Uno de la versión anterior: saluda sin `features` y no debe recibir un mensaje que cortaría su conexión.
-        let old = TransferHello(sessionID: UUID(), sessionName: "", deviceName: "viejo", fileCount: 0, totalBytes: 0, role: .live, features: nil)
+        // One from the previous version: it greets without `features` and must not receive a message that would cut its
+        // connection.
+        let old = TransferHello(sessionID: UUID(), sessionName: "", deviceName: "old", fileCount: 0, totalBytes: 0, role: .live, features: nil)
         let (legacy, _) = try await TransferClient.open(endpoint: endpoint, pairingCode: "135790", hello: old)
         defer { legacy.cancel() }
         let link = LiveLink(endpoint: endpoint, pairingCode: "135790", deviceName: "iPhone")
@@ -101,17 +102,18 @@ struct LinkUpgradeTests {
         await link.close()
     }
 
-    /// Los saludos de la versión anterior se siguen entendiendo, y los de esta los entiende la anterior (campos de más, sin casos nuevos).
+    /// Greetings from the previous version are still understood, and the previous one understands this one's (extra fields,
+    /// no new cases).
     @Test func greetingsOfThePreviousVersionStillWork() throws {
         let hello = #"{"hello":{"_0":{"protocolVersion":3,"sessionID":"\#(UUID().uuidString)","sessionName":"a","deviceName":"b","fileCount":0,"totalBytes":0,"role":"live"}}}"#
-        guard case .hello(let h) = try JSONDecoder().decode(TransferMessage.self, from: Data(hello.utf8)) else { Issue.record("no es hello"); return }
+        guard case .hello(let h) = try JSONDecoder().decode(TransferMessage.self, from: Data(hello.utf8)) else { Issue.record("not a hello"); return }
         #expect(!h.supports(.photos) && h.wantsKey == nil)
         let welcome = try JSONDecoder().decode(TransferMessage.self, from: Data(#"{"welcome":{"accepted":true,"serverName":"Mac"}}"#.utf8))
         #expect(welcome == .welcome(accepted: true, reason: nil, serverName: "Mac"))
     }
 
-    /// `ShotRecord` y `SessionManifest` llevan la lista de campos a mano: uno que falte se pierde al guardar sin avisar (pasó con
-    /// `mergedFrom`, y las fotos sumadas de otro escaneo desaparecían al volver a sincronizar).
+    /// `ShotRecord` and `SessionManifest` keep the field list by hand: a missing one is lost on save without warning (it
+    /// happened with `mergedFrom`, and the photos added from another scan disappeared on the next sync).
     @Test func everyFieldSurvivesTheDisk() throws {
         var shot = ShotRecord(index: 1001, frameFile: "frames/1001.heic", sha256: "a", byteCount: 1, ring: .mid)
         shot.mergedFrom = UUID()
@@ -127,7 +129,7 @@ struct LinkUpgradeTests {
         let back = try ScanJSON.decoder().decode(SessionManifest.self, from: ScanJSON.encoder().encode(m))
         #expect(back.shots[0].mergedFrom == shot.mergedFrom && back.shots[0].requested == true)
         #expect(back.complements == m.complements && back.photoRequest == m.photoRequest)
-        // Ningún campo declarado se queda fuera de lo que se escribe.
+        // No declared field is left out of what gets written.
         func missing<T: Encodable>(_ v: T) throws -> [String] {
             let written = try JSONSerialization.jsonObject(with: ScanJSON.encoder().encode(v)) as? [String: Any] ?? [:]
             return Mirror(reflecting: v).children.compactMap { c in
@@ -137,7 +139,7 @@ struct LinkUpgradeTests {
         }
         #expect(try missing(shot) == [])
         #expect(try missing(m) == [])
-        // Y una nueva sincronización del iPhone no se lleva por delante las fotos sumadas.
+        // And a new sync from the iPhone does not wipe out the added photos.
         var phone = SessionManifest(sessionID: m.sessionID, name: "s", captureMode: .heif48)
         phone.shots = [ShotRecord(index: 1, frameFile: "frames/0001.heic", sha256: "b", byteCount: 1, ring: .mid)]
         #expect(back.mergingCapture(from: phone).shots.map(\.index) == [1, 1001])
@@ -154,14 +156,14 @@ struct LinkUpgradeTests {
         let folder = try SessionFolder.create(at: try TestSupport.temporaryDirectory().appending(path: "s"), manifest: SessionManifest(name: "s", captureMode: .heif48))
         let r = PhotoRequest(sessionID: UUID(), sessionName: "s", author: "", reason: "", views: [.init(id: 1, title: "a", azimuthDegrees: 0, elevationDegrees: 0)])
         try r.save(folder)
-        #expect(PhotoRequest.load(folder) == r, "la fecha sobrevive al disco")
-        #expect(PhotoRequest.update(folder, id: UUID()) { $0.shotsDone = 1 } == nil, "es otra petición")
+        #expect(PhotoRequest.load(folder) == r, "the date survives the disk")
+        #expect(PhotoRequest.update(folder, id: UUID()) { $0.shotsDone = 1 } == nil, "it is another request")
         #expect(PhotoRequest.update(folder, id: r.id) { $0.status = .declined }?.status == .declined)
-        #expect(PhotoRequest.update(folder, id: r.id) { $0.shotsDone = 2 } == nil, "ya no espera")
+        #expect(PhotoRequest.update(folder, id: r.id) { $0.shotsDone = 2 } == nil, "no longer waiting")
     }
 }
 
-/// Relé TCP que deja de pasar datos sin cerrar nada, como una Wi‑Fi que se va.
+/// TCP relay that stops passing data without closing anything, like a Wi‑Fi that goes away.
 private final class FreezingRelay: @unchecked Sendable {
     private let target: NWEndpoint, queue = DispatchQueue(label: "scanit.tests.freeze"), lock = NSLock()
     private var listener: NWListener?, connections: [NWConnection] = [], frozen = false

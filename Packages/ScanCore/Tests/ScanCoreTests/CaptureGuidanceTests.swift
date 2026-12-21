@@ -3,15 +3,15 @@ import simd
 import Testing
 @testable import ScanCore
 
-@Suite("Guía de captura")
+@Suite("Capture guide")
 struct CaptureGuidanceTests {
-    /// Actitud de un iPhone en vertical mirando con rumbo `heading` y elevación `elevation` (grados),
-    /// como filas de la matriz referencia → dispositivo, más la gravedad en el marco del dispositivo.
+    /// Attitude of an iPhone in portrait looking with heading `heading` and elevation `elevation` (degrees), as rows of the
+    /// reference → device matrix, plus gravity in the device frame.
     static func attitude(heading: Double, elevation: Double) -> (rows: (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>), gravity: SIMD3<Double>) {
         let h = heading * .pi / 180, e = elevation * .pi / 180
         let forward = SIMD3(cos(h), sin(h), 0), up = SIMD3<Double>(0, 0, 1)
-        let camera = cos(e) * forward + sin(e) * up      // eje óptico = −Z del dispositivo
-        let top = -sin(e) * forward + cos(e) * up        // borde superior = +Y
+        let camera = cos(e) * forward + sin(e) * up      // optical axis = device −Z
+        let top = -sin(e) * forward + cos(e) * up        // top edge = +Y
         let screen = -camera                             // +Z
         let right = simd_cross(top, screen)              // +X
         let gravity = SIMD3(-right.z, -top.z, -screen.z) // R · (0, 0, −1)
@@ -19,30 +19,30 @@ struct CaptureGuidanceTests {
     }
 
     @Test func headingIsStableWithThePhoneUpright() throws {
-        // Justo la postura del anillo bajo, donde `CMAttitude.yaw` no está definido.
+        // Precisely the posture of the low ring, where `CMAttitude.yaw` is undefined.
         for heading in stride(from: 0.0, to: 360, by: 15) {
             for elevation in [-90.0, -75, -45, -10, 0, 10, 45, 80] {
                 let a = Self.attitude(heading: heading, elevation: elevation)
                 let r = try #require(DeviceHeading.compute(rows: a.rows, gravity: a.gravity))
                 #expect(abs(DeviceHeading.relative(r.headingDegrees, to: heading) - 0) < 1e-6
                         || abs(DeviceHeading.relative(r.headingDegrees, to: heading) - 360) < 1e-6,
-                        "rumbo \(heading)°, elevación \(elevation)° → \(r.headingDegrees)°")
+                        "heading \(heading)°, elevation \(elevation)° → \(r.headingDegrees)°")
                 #expect(abs(r.elevationDegrees - elevation) < 1e-6)
             }
         }
     }
 
     @Test func frontCameraTiltIsNotInverted() throws {
-        // Con la pantalla hacia la pieza (TrueDepth), el eje óptico es +Z: la misma actitud que da −45° para la cámara
-        // trasera da +45° para la frontal. Aquí se construye la postura de la frontal mirando en picado.
+        // With the screen facing the part (TrueDepth), the optical axis is +Z: the same attitude that gives −45° for the
+        // rear camera gives +45° for the front one. Here the front camera posture looking steeply down is built.
         for heading in [0.0, 70, 200] {
             for elevation in [-80.0, -45, -10, 0, 20] {
                 let back = Self.attitude(heading: heading + 180, elevation: -elevation)
                 let r = try #require(DeviceHeading.compute(rows: back.rows, gravity: back.gravity, frontCamera: true))
-                #expect(abs(r.elevationDegrees - elevation) < 1e-6, "frontal a \(elevation)° → \(r.elevationDegrees)°")
+                #expect(abs(r.elevationDegrees - elevation) < 1e-6, "front at \(elevation)° → \(r.elevationDegrees)°")
                 let d = DeviceHeading.relative(r.headingDegrees, to: heading)
-                #expect(min(d, 360 - d) < 1e-6, "rumbo de la frontal \(heading)° → \(r.headingDegrees)°")
-                // Sin decir que es la frontal, sale al revés: lo que pasaba antes.
+                #expect(min(d, 360 - d) < 1e-6, "front camera heading \(heading)° → \(r.headingDegrees)°")
+                // Without saying it is the front camera, it comes out reversed: what used to happen.
                 let wrong = try #require(DeviceHeading.compute(rows: back.rows, gravity: back.gravity))
                 #expect(abs(wrong.elevationDegrees + elevation) < 1e-6)
             }
@@ -55,11 +55,11 @@ struct CaptureGuidanceTests {
         var views = [first]
         #expect(!FreeViews.isNew(FreeViews.direction(yawDegrees: 12, elevationDegrees: -30), among: views))
         #expect(FreeViews.isNew(FreeViews.direction(yawDegrees: 25, elevationDegrees: -30), among: views))
-        // Más arriba, el mismo giro de rumbo separa menos las vistas (los meridianos se juntan).
+        // Higher up, the same heading turn separates the views less (the meridians converge).
         #expect(!FreeViews.isNew(FreeViews.direction(yawDegrees: 25, elevationDegrees: -70), among: [FreeViews.direction(yawDegrees: 0, elevationDegrees: -70)]))
         #expect(FreeViews.isNew(FreeViews.direction(yawDegrees: 0, elevationDegrees: -55), among: views))
         #expect(FreeViews.isNew(first, among: []))
-        // Recorrer la media esfera de arriba disparando en cada vista nueva da un número de fotos razonable.
+        // Walking over the upper hemisphere and shooting at each new view gives a reasonable number of photos.
         views = []
         for e in stride(from: -5.0, through: -85, by: -2) {
             for y in stride(from: 0.0, to: 360, by: 2) {
@@ -67,26 +67,28 @@ struct CaptureGuidanceTests {
                 if FreeViews.isNew(d, among: views) { views.append(d) }
             }
         }
-        #expect((40...90).contains(views.count), "\(views.count) vistas")
+        #expect((40...90).contains(views.count), "\(views.count) views")
     }
 
     @Test func freeShutterOnlyAsksForASharpPhoto() {
-        // El caso real: frontal a 1/24 s, focal de 2688 px. El límite normal pedía ~0,07 rad/s durante 0,35 s.
+        // The real case: front camera at 1/24 s, focal length of 2688 px. The normal limit asked for ~0.07 rad/s for 0.35
+        // s.
         var normal = AutoShutter.Configuration()
         normal.limitMotionBlur(exposureSeconds: 0.0415, focalPixels: 2688)
         let slow = AutoShutter.Configuration.free(exposureSeconds: 0.0415, focalPixels: 2688)
-        #expect(abs(slow.maxRotationRate - normal.maxRotationRate) < 1e-9) // a 1/24 s la nitidez no deja más
-        // A 1/100 s (la frontal se bloquea con exposición corta) admite más del triple de giro y un pulso más breve.
+        #expect(abs(slow.maxRotationRate - normal.maxRotationRate) < 1e-9) // at 1/24 s sharpness allows no more
+        // At 1/100 s (the front camera is locked at a short exposure) it allows more than triple the turn and a briefer
+        // steady hold.
         let fast = AutoShutter.Configuration.free(exposureSeconds: 0.01, focalPixels: 2688)
         #expect(fast.maxRotationRate > 3 * normal.maxRotationRate && fast.maxRotationRate <= 0.25)
         #expect(fast.steadySeconds < normal.steadySeconds && fast.maxAcceleration > normal.maxAcceleration)
-        #expect(fast.maxRotationRate * 0.01 * 2688 <= 8.0001) // trepidación ≤ 8 px
+        #expect(fast.maxRotationRate * 0.01 * 2688 <= 8.0001) // shake ≤ 8 px
         #expect(AutoShutter.Configuration.free().maxRotationRate == 0.15)
     }
 
     @Test func headingDoesNotDependOnMatrixConvention() throws {
         let a = Self.attitude(heading: 130, elevation: -35)
-        // La misma actitud entregada como dispositivo → referencia (matriz traspuesta).
+        // The same attitude delivered as device → reference (transposed matrix).
         let transposed = (SIMD3(a.rows.0.x, a.rows.1.x, a.rows.2.x), SIMD3(a.rows.0.y, a.rows.1.y, a.rows.2.y),
                           SIMD3(a.rows.0.z, a.rows.1.z, a.rows.2.z))
         let direct = try #require(DeviceHeading.compute(rows: a.rows, gravity: a.gravity))
@@ -111,20 +113,20 @@ struct CaptureGuidanceTests {
             .init(time: t, rotationRate: rate, acceleration: 0.01, sector: sector, sectorCovered: covered, busy: busy)
         }
         func step(_ i: AutoShutter.Input) -> Bool { shutter.update(i) }
-        #expect(!step(input(0)))            // acaba de quedarse quieto
+        #expect(!step(input(0)))            // has just become still
         #expect(!step(input(0.2)))
-        #expect(step(input(0.4)))           // 0,35 s quieto → dispara
-        #expect(!step(input(0.5)))          // mismo sector: no repite aunque aún no figure cubierto
+        #expect(step(input(0.4)))           // 0.35 s still → shoots
+        #expect(!step(input(0.5)))          // same sector: does not repeat even if not yet marked as covered
         #expect(!step(input(2.0)))
-        // Se mueve al sector siguiente: mientras gira no dispara.
+        // Moves to the next sector: while turning it does not shoot.
         #expect(!step(input(2.1, rate: 0.8, sector: 4)))
         #expect(!step(input(2.2, sector: 4)))
         #expect(step(input(2.6, sector: 4)))
-        // Sector ya cubierto u ocupado: nada.
+        // Sector already covered or taken: nothing.
         #expect(!step(input(5, sector: 5, covered: true)))
         #expect(!step(input(6, sector: 5, covered: true)))
         #expect(!step(input(7, sector: 6, busy: true)))
-        // Foto descartada por movida: se permite repetir el mismo sector.
+        // Photo discarded as blurry: repeating the same sector is allowed.
         #expect(!step(input(8, sector: 7)))
         #expect(step(input(8.5, sector: 7)))
         shutter.allowRetry()
@@ -140,7 +142,7 @@ struct CaptureGuidanceTests {
         while t < 6 {
             if shutter.update(.init(time: t, rotationRate: 0, acceleration: 0, sector: sector, sectorCovered: false, busy: false)) {
                 fired.append(t)
-                sector += 1 // el usuario pasa al siguiente sector al instante
+                sector += 1 // the user moves to the next sector instantly
             }
             t += 0.05
         }
@@ -158,7 +160,7 @@ struct CaptureGuidanceTests {
         let pose = scene.pose(azimuth: 0.3, elevationDegrees: 40)
         let depth = scene.depth(pose: pose, width: 64, height: 48)
         let center = depth[24 * 64 + 32]
-        // La cámara está a 33 cm del objetivo; la superficie de la piedra queda algo más cerca.
+        // The camera is 33 cm from the target; the surface of the stone is somewhat closer.
         #expect(center > 0.2 && center < 0.33)
         #expect(depth.filter { $0 > 0 }.count > 100)
     }
@@ -166,20 +168,20 @@ struct CaptureGuidanceTests {
 
     @Test func ringFollowsTiltWithHysteresis() {
         var f = RingFollower()
-        // Cruzar el límite por poco no cambia; con margen y sostenido 0,8 s, sí.
+        // Crossing the limit slightly changes nothing; with margin and held for 0.8 s, it does.
         #expect(f.update(elevation: -24, time: 0, current: .low) == nil)
         #expect(f.update(elevation: -24, time: 2, current: .low) == nil)
         #expect(f.update(elevation: -35, time: 3, current: .low) == nil)
         #expect(f.update(elevation: -35, time: 3.5, current: .low) == nil)
         #expect(f.update(elevation: -35, time: 3.9, current: .low) == .mid)
-        // Un vistazo breve hacia abajo no cambia el anillo.
+        // A brief glance downward does not change the ring.
         #expect(f.update(elevation: -70, time: 4, current: .mid) == nil)
         #expect(f.update(elevation: -40, time: 4.3, current: .mid) == nil)
         #expect(f.update(elevation: -40, time: 6, current: .mid) == nil)
-        // Volteada y detalle no se tocan.
+        // Flipped and detail are not touched.
         #expect(f.update(elevation: -80, time: 7, current: .flipped) == nil)
         #expect(f.update(elevation: -80, time: 9, current: .flipped) == nil)
-        // Saltar de alto a bajo directamente.
+        // Jumping straight from high to low.
         var g = RingFollower()
         _ = g.update(elevation: -5, time: 0, current: .high)
         #expect(g.update(elevation: -5, time: 1, current: .high) == .low)
@@ -188,7 +190,7 @@ struct CaptureGuidanceTests {
 
     @Test func manualAutoShutterFollowsTheExposure() {
         var c = AutoShutter.Configuration()
-        // 48 MP (focal ~5900 px): a 1/120 s cabe el límite por defecto; a 1/60 s hay que estar más quieto.
+        // 48 MP (focal length ~5900 px): at 1/120 s the default limit fits; at 1/60 s you have to be stiller.
         c.limitMotionBlur(exposureSeconds: 1.0 / 120, focalPixels: 5900)
         #expect(c.maxRotationRate == 0.10)
         c.limitMotionBlur(exposureSeconds: 1.0 / 60, focalPixels: 5900)

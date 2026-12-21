@@ -1,40 +1,40 @@
 import Foundation
 import simd
 
-/// Cuánto se aparta cada forma ideal de la pieza (caras planas P*, cilindros C*, secciones de una pieza de revolución)
-/// de lo que salió en la malla: la medida exacta para decidir qué perfeccionar, además de las imágenes.
+/// How far each ideal shape of the part (flat faces P*, cylinders C*, sections of a part of revolution) departs from what
+/// came out in the mesh: the exact measurement to decide what to perfect, in addition to the images.
 public enum ShapeConformance {
     public struct Shape: Codable, Sendable, Equatable {
         public var id: String
-        /// "plano", "agujero", "resalte".
+        /// "plane", "hole", "boss".
         public var kind: String
         public var area: Double
-        /// RMS y extremos de la desviación (mm): + sobresale del ideal (hacia fuera del material), − se hunde.
+        /// RMS and extremes of the deviation (mm): + sticks out from the ideal (out of the material), − sinks in.
         public var rms: Double
         public var maxOut: Double
         public var maxIn: Double
-        /// Dónde está la mayor desviación.
+        /// Where the largest deviation is.
         public var worstAt: [Double]
-        /// Ø (cilindros) o normal (planos), para el texto.
+        /// Ø (cylinders) or normal (planes), for the text.
         public var detail: String
 
         public var text: String {
             let at = worstAt.map { String(format: "%.1f", $0) }.joined(separator: ", ")
-            return String(format: "%@ %@ %@ (%.0f mm²): RMS %.2f mm, sobresale hasta %+.2f y se hunde hasta %+.2f mm (peor en %@)",
+            return String(format: "%@ %@ %@ (%.0f mm²): RMS %.2f mm, sticks out up to %+.2f and sinks up to %+.2f mm (worst at %@)",
                           id, kind, detail, area, rms, maxOut, maxIn, at)
         }
     }
 
     public struct Section: Codable, Sendable, Equatable {
-        /// Altura a lo largo del eje desde la base de la pieza (mm).
+        /// Height along the axis from the base of the part (mm).
         public var height: Double
-        /// Radio sano (percentil 85) y cuánto se hunde lo peor de la sección respecto a él (mm).
+        /// Healthy radius (85th percentile) and how far the worst of the section sinks relative to it (mm).
         public var radius: Double
         public var dent: Double
         public var at: [Double]
     }
 
-    /// Caras planas y cilindros detectados con su desviación respecto a la forma ideal, de más a menos desviados.
+    /// Detected flat faces and cylinders with their deviation from the ideal shape, from most to least deviated.
     public static func shapes(_ mesh: TriangleMesh) -> (shapes: [Shape], features: MeshFeatures) {
         let (features, labels) = FeatureExtractor.extractLabeled(mesh)
         let planes = features.planes.count
@@ -52,7 +52,7 @@ public enum ShapeConformance {
                 let p = features.planes[k]
                 let n = p.normal.simd
                 for v in unique { let q = SIMD3<Double>(mesh.positions[v]); points.append(q); d.append(simd_dot(n, q) - p.offset) }
-                (id, kind, area) = (p.id, "plano", p.area)
+                (id, kind, area) = (p.id, "plane", p.area)
                 detail = String(format: "normal (%.2f, %.2f, %.2f)", n.x, n.y, n.z)
             } else {
                 let c = features.cylinders[k - planes]
@@ -62,10 +62,10 @@ public enum ShapeConformance {
                     let w = q - center
                     let r = simd_length(w - simd_dot(w, axis) * axis)
                     points.append(q)
-                    // + hacia fuera del material: en un agujero, radio menor (la pared entra en el hueco).
+                    // + out of the material: in a hole, smaller radius (the wall goes into the hole).
                     d.append(c.isHole ? c.radius - r : r - c.radius)
                 }
-                (id, kind, area) = (c.id, c.isHole ? "agujero" : "resalte", c.area)
+                (id, kind, area) = (c.id, c.isHole ? "hole" : "boss", c.area)
                 detail = String(format: "Ø %.2f mm", c.diameter)
             }
             let rms = (d.map { $0 * $0 }.reduce(0, +) / Double(d.count)).squareRoot()
@@ -78,7 +78,7 @@ public enum ShapeConformance {
         return (out, features)
     }
 
-    /// Pieza de revolución: las secciones (cada 2 mm) que más se apartan del círculo, con cuánto se hunden.
+    /// Part of revolution: the sections (every 2 mm) that depart most from the circle, with how far they sink.
     public static func sections(_ mesh: TriangleMesh, minimumDent: Double = 0.3, limit: Int = 6) -> (fit: RevolutionFit.Fit, worst: [Section])? {
         guard let fit = RevolutionFit.detect(mesh), fit.circularFraction >= 0.3 else { return nil }
         let d = fit.direction
@@ -95,7 +95,7 @@ public enum ShapeConformance {
             let healthy = sorted[Int(Double(sorted.count - 1) * 0.85)]
             guard let k = radii.indices.min(by: { radii[$0] < radii[$1] }) else { continue }
             let dent = healthy - radii[k]
-            // Solo lo que está entre el 25 % y el 100 % del radio sano: el centro de una tapa no es una abolladura.
+            // Only what is between 25% and 100% of the healthy radius: the center of a cap is not a dent.
             guard dent >= minimumDent, radii[k] > healthy * 0.5 else { continue }
             let q = p[idx[k]]
             worst.append(Section(height: Double(b) * 2 + 1, radius: healthy, dent: dent, at: [q.x, q.y, q.z]))

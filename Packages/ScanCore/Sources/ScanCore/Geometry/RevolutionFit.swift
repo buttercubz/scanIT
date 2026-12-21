@@ -1,70 +1,71 @@
 import Foundation
 import simd
 
-/// Piezas de revolución (latas, botellas, casquillos, poleas): abolladuras que no son de la pieza.
+/// Parts of revolution (cans, bottles, bushings, pulleys): dents that do not belong to the part.
 ///
-/// En las zonas lisas y brillantes la fotogrametría casi no encuentra textura y la superficie sale ondulada, «abollada».
-/// Si la pieza es de revolución se sabe cómo debería ser: a cada altura, un círculo. Se busca el eje, se mide el radio
-/// a cada altura (mediana alrededor del eje, que no se deja llevar por las abolladuras) y, donde la sección es de
-/// verdad circular, cada vértice va al radio del perfil. Las alturas que no lo son (el pulsador de un aerosol, una
-/// pestaña, un rótulo en relieve) no se tocan, ni los vértices que se apartan mucho del perfil (una cara plana del fondo).
+/// In smooth, shiny areas photogrammetry finds almost no texture and the surface comes out wavy, "dented". If the part is
+/// of revolution, what it should look like is known: at each height, a circle. The axis is searched for, the radius is
+/// measured at each height (median around the axis, which is not swayed by the dents) and, where the section is truly
+/// circular, each vertex goes to the profile radius. Heights that are not (the button of an aerosol can, a tab, a raised
+/// label) are not touched, nor are the vertices that depart a lot from the profile (a flat face at the bottom).
 public enum RevolutionFit {
     public struct Options: Sendable {
-        /// Alto de cada rodaja (mm).
+        /// Height of each slice (mm).
         public var sliceHeight = 1.0
-        /// Una rodaja es circular si al menos `minRoundFraction` de sus puntos están a esta distancia del círculo
-        /// (relativa al radio)…
+        /// A slice is circular if at least `minRoundFraction` of its points are within this distance of the circle
+        /// (relative to the radius)…
         public var maxRelativeSpread = 0.035
-        /// …o a esta en mm (piezas pequeñas). Así una abolladura grande (un cuarto de la vuelta) no le quita la redondez.
+        /// …or within this one in mm (small parts). That way a large dent (a quarter of the turn) does not take away its
+        /// roundness.
         public var maxAbsoluteSpread = 0.35
         public var minRoundFraction = 0.5
-        /// …y no más de esta fracción sobresale: las esquinas de un hexágono o un cuadrado sobresalen del círculo (y
-        /// no son abolladuras); las abolladuras de la fotogrametría se hunden.
+        /// …and no more than this fraction sticks out: the corners of a hexagon or a square stick out of the circle (and
+        /// are not dents); photogrammetry dents sink in.
         public var maxOutwardFraction = 0.12
-        /// Y tiene vértices en al menos esta fracción de las direcciones alrededor del eje (24 sectores).
+        /// And it has vertices in at least this fraction of the directions around the axis (24 sectors).
         public var minAngularCoverage = 0.75
-        /// Hacia fuera (relativo al radio y en mm) se corrige poco: lo que sobresale más puede ser de la pieza (un
-        /// saliente, una pestaña). Hacia dentro mucho más: las abolladuras de la fotogrametría se hunden.
+        /// Outward (relative to the radius and in mm) little is corrected: what sticks out further may belong to the part
+        /// (a protrusion, a tab). Inward much more: photogrammetry dents sink in.
         public var maxOutwardRelative = 0.06
         public var maxOutwardAbsolute = 1.5
         public var maxInwardRelative = 0.3
         public var maxInwardAbsolute = 8.0
-        /// En automático, la pieza es de revolución si lo es al menos esta fracción de su altura.
+        /// In automatic mode, the part is of revolution if at least this fraction of its height is.
         public var autoMinimumCircularFraction = 0.6
-        /// Llevar al perfil la aleta que deja la tapa de la base (ver `apply`). Apagado: aplastarla juntaba sus caras
-        /// de arriba y de abajo contra la pared (aristas con tres caras, huecos de 2–3 mm y paredes de 0,01 mm en el
-        /// aerosol de las 11:42); la aleta de 1 mm es menos mala.
+        /// Take to the profile the fin left by the base cap (see `apply`). Off: flattening it brought its top and bottom
+        /// faces against the wall (edges with three faces, 2–3 mm holes and 0.01 mm walls on the 11:42 aerosol can); the 1
+        /// mm fin is less bad.
         public var clampBaseFin = false
 
         public init() {}
     }
 
     public struct Report: Codable, Sendable, Equatable {
-        /// Eje (mm, sistema de la malla).
+        /// Axis (mm, mesh frame).
         public var axisPoint: [Double]
         public var axisDirection: [Double]
-        /// Fracción de la altura cuya sección es circular (y se corrigió).
+        /// Fraction of the height whose section is circular (and was corrected).
         public var circularFraction: Double
-        /// Corrección media y máxima de los vértices movidos (mm).
+        /// Mean and maximum correction of the moved vertices (mm).
         public var meanCorrection: Double
         public var maxCorrection: Double
         public var verticesMoved: Int
-        /// Diámetro mediano de las secciones circulares (mm), para el asistente y la interfaz.
+        /// Median diameter of the circular sections (mm), for the assistant and the interface.
         public var medianDiameter: Double
     }
 
-    /// Eje y perfil de una malla, si se parece a una pieza de revolución.
+    /// Axis and profile of a mesh, if it resembles a part of revolution.
     public struct Fit: Sendable {
         public var point: SIMD3<Double>
         public var direction: SIMD3<Double>
         public var bottom: Double
-        /// Radio por rodaja (desde `bottom`, cada `sliceHeight`) y si la rodaja es circular.
+        /// Radius per slice (from `bottom`, every `sliceHeight`) and whether the slice is circular.
         public var radius: [Double]
         public var circular: [Bool]
         public var circularFraction: Double
     }
 
-    /// Busca el mejor eje entre los de la malla (X, Y, Z) y su eje principal. `nil` si ninguno da secciones circulares.
+    /// Searches for the best axis among the mesh's (X, Y, Z) and its principal axis. `nil` if none gives circular sections.
     public static func detect(_ mesh: TriangleMesh, options: Options = Options()) -> Fit? {
         let p = mesh.positions.map { SIMD3<Double>($0) }
         guard p.count >= 200 else { return nil }
@@ -78,23 +79,23 @@ public enum RevolutionFit {
         return best
     }
 
-    /// Corrige las abolladuras. `force`: aunque la pieza entera no lo parezca, corrige las rodajas que sí son circulares.
+    /// Fixes the dents. `force`: even if the part as a whole does not look like it, fixes the slices that are circular.
     public static func apply(_ mesh: TriangleMesh, force: Bool = false, options: Options = Options()) -> (mesh: TriangleMesh, report: Report?) {
         guard let fit = detect(mesh, options: options), qualifies(fit, force: force, options: options) else { return (mesh, nil) }
         return apply(mesh, fit: fit, force: force, options: options)
     }
 
-    /// El ajuste vale para corregir (en automático, la mayor parte de la altura circular).
+    /// The fit is good enough to correct with (in automatic mode, most of the height circular).
     public static func qualifies(_ fit: Fit, force: Bool = false, options: Options = Options()) -> Bool {
         fit.circularFraction >= (force ? 0.15 : options.autoMinimumCircularFraction)
     }
 
-    /// Corrige `mesh` con un ajuste ya hecho (en el mismo sistema): así el modelo con textura recibe exactamente la misma
-    /// corrección que la malla que se imprime.
+    /// Corrects `mesh` with an already made fit (in the same frame): that way the textured model receives exactly the same
+    /// correction as the mesh that is printed.
     public static func apply(_ mesh: TriangleMesh, fit: Fit, force: Bool = false, options: Options = Options()) -> (mesh: TriangleMesh, report: Report?) {
         let n = fit.radius.count
-        // Perfil suavizado (mediana de 5 rodajas) y peso que pasa de 1 a 0 en dos rodajas en el borde de las zonas circulares
-        // (sin escalón entre lo corregido y lo que no).
+        // Smoothed profile (median of 5 slices) and a weight that goes from 1 to 0 over two slices at the border of the
+        // circular areas (no step between what is corrected and what is not).
         var profile = [Double](repeating: 0, count: n), weight = [Double](repeating: 0, count: n)
         for i in 0..<n {
             let window = (max(0, i - 2)...min(n - 1, i + 2)).filter { fit.circular[$0] }.map { fit.radius[$0] }.sorted()
@@ -105,8 +106,8 @@ public enum RevolutionFit {
         var out = mesh
         let d = fit.direction
         let count = mesh.positions.count
-        // Corrección radial de cada vértice; los que se apartan más de lo permitido dentro de una zona circular quedan
-        // «libres» y toman la de sus vecinos (si no, la abolladura profunda quedaba como un cráter de caras estiradas).
+        // Radial correction of each vertex; those that depart more than allowed inside a circular area are left "free" and
+        // take that of their neighbors (otherwise, the deep dent ended up as a crater of stretched faces).
         var correction = [Double](repeating: 0, count: count)
         var free = [Bool](repeating: false, count: count), protruding = [Bool](repeating: false, count: count)
         var geometry = [(h: Double, radial: SIMD3<Double>, r: Double)](repeating: (0, .zero, 0), count: count)
@@ -124,7 +125,7 @@ public enum RevolutionFit {
             guard w > 0 else { continue }
             let target = profile[i0] * (1 - t) + profile[i1] * t
             let delta = target - r
-            // Forzado (lo pidió el usuario o el asistente), también los bultos hacia fuera de hasta el doble.
+            // Forced (the user or the assistant asked for it), also outward bumps of up to double.
             let outward = force ? 2.0 : 1.0
             let limit = delta > 0 ? min(options.maxInwardRelative * target, options.maxInwardAbsolute)
                                   : outward * min(options.maxOutwardRelative * target, options.maxOutwardAbsolute)
@@ -135,8 +136,8 @@ public enum RevolutionFit {
             let a = Int(mesh.indices[t]), b = Int(mesh.indices[t + 1]), c = Int(mesh.indices[t + 2])
             neighbors[a] += [b, c]; neighbors[b] += [a, c]; neighbors[c] += [a, b]
         }
-        // Lo que sobresale se respeta (un saliente), salvo un pico suelto: si casi ninguno de sus vecinos sobresale,
-        // es ruido y sigue a los de alrededor.
+        // What sticks out is respected (a protrusion), except for a lone spike: if almost none of its neighbors sticks out,
+        // it is noise and follows those around it.
         for k in 0..<count where protruding[k] && !neighbors[k].isEmpty {
             let alsoOut = neighbors[k].filter { protruding[$0] }.count
             if Double(alsoOut) < 0.3 * Double(neighbors[k].count) { free[k] = true }
@@ -148,8 +149,9 @@ public enum RevolutionFit {
                 }
             }
         }
-        // Aleta en el pie: lo que sobresale en los 2 mm de abajo es lo que queda al tapar la base donde había restos de
-        // mesa u hoja (una pestaña de 1 mm), no la pieza: va al radio del perfil justo encima. Un pie de verdad es más alto.
+        // Fin at the foot: what sticks out in the bottom 2 mm is what remains after capping the base where there were
+        // leftovers of table or sheet (a 1 mm tab), not the part: it goes to the profile radius just above. A real foot is
+        // taller.
         let lowest = geometry.map(\.h).min() ?? 0
         let start = min(n - 1, max(0, Int(((lowest - fit.bottom) + 3) / options.sliceHeight)))
         if options.clampBaseFin, let reference = (start..<min(n, start + Int(12 / options.sliceHeight))).first(where: { fit.circular[$0] }) {
@@ -175,10 +177,10 @@ public enum RevolutionFit {
         return (out, moved > 0 ? report : nil)
     }
 
-    // MARK: - Ajuste
+    // MARK: - Fit
 
-    /// Rodajas a lo largo de `direction`: centro de cada sección (círculo por mínimos cuadrados), eje por la mediana de
-    /// los centros, y radio y redondez de cada rodaja.
+    /// Slices along `direction`: center of each section (least-squares circle), axis from the median of the centers, and
+    /// radius and roundness of each slice.
     static func fit(_ p: [SIMD3<Double>], direction: SIMD3<Double>, options: Options) -> Fit? {
         let d = simd_normalize(direction)
         let helper: SIMD3<Double> = abs(d.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
@@ -193,7 +195,8 @@ public enum RevolutionFit {
             slices[s].append(SIMD2(simd_dot(q, u), simd_dot(q, v)))
             sliceHeights[s].append(heights[i] - lo)
         }
-        // Centro: mediana de los centros de las rodajas con bastantes puntos (las tapas no cuentan: sus puntos llenan el disco).
+        // Center: median of the centers of the slices with enough points (the caps do not count: their points fill the
+        // disk).
         var cu: [Double] = [], cv: [Double] = []
         for s in slices where s.count >= 12 {
             if let c = circleCenter(s) { cu.append(c.x); cv.append(c.y) }
@@ -206,8 +209,8 @@ public enum RevolutionFit {
         for (s, pts) in slices.enumerated() {
             guard pts.count >= 12 else { continue }
             populated += 1
-            // Radio frente a altura dentro de la rodaja (recta por mínimos cuadrados): en un hombro o un cono el radio
-            // cambia con la altura y eso no es falta de redondez. Radio = la recta en el centro de la rodaja.
+            // Radius against height within the slice (least-squares line): on a shoulder or a cone the radius changes with
+            // height and that is not a lack of roundness. Radius = the line at the center of the slice.
             let rs = pts.map { simd_length($0 - center2) }
             let hs = sliceHeights[s]
             let mh = hs.reduce(0, +) / Double(hs.count), mr = rs.reduce(0, +) / Double(rs.count)
@@ -237,7 +240,7 @@ public enum RevolutionFit {
                    circularFraction: Double(circularCount) / Double(populated))
     }
 
-    /// Círculo por mínimos cuadrados (Kåsa): centro de los puntos de una sección.
+    /// Least-squares circle (Kåsa): center of the points of a section.
     public static func circleCenter(_ pts: [SIMD2<Double>]) -> SIMD2<Double>? {
         var sxx = 0.0, sxy = 0.0, syy = 0.0, sx = 0.0, sy = 0.0, sxz = 0.0, syz = 0.0, sz = 0.0
         let n = Double(pts.count)
@@ -246,14 +249,14 @@ public enum RevolutionFit {
             sxx += q.x * q.x; sxy += q.x * q.y; syy += q.y * q.y; sx += q.x; sy += q.y
             sxz += q.x * z; syz += q.y * z; sz += z
         }
-        // [sxx sxy sx; sxy syy sy; sx sy n] · [a b c] = [sxz syz sz]; centro = (a/2, b/2).
+        // [sxx sxy sx; sxy syy sy; sx sy n] · [a b c] = [sxz syz sz]; center = (a/2, b/2).
         let m = simd_double3x3(rows: [SIMD3(sxx, sxy, sx), SIMD3(sxy, syy, sy), SIMD3(sx, sy, n)])
         guard abs(m.determinant) > 1e-12 else { return nil }
         let sol = m.inverse * SIMD3(sxz, syz, sz)
         return SIMD2(sol.x / 2, sol.y / 2)
     }
 
-    /// Eje principal (el de mayor extensión) de los puntos.
+    /// Principal axis (the one of greatest extent) of the points.
     static func principalAxis(_ p: [SIMD3<Double>]) -> SIMD3<Double>? {
         let c = p.reduce(.zero, +) / Double(p.count)
         var cov = simd_double3x3(0)
@@ -261,7 +264,7 @@ public enum RevolutionFit {
             let v = q - c
             cov += simd_double3x3(columns: (v * v.x, v * v.y, v * v.z))
         }
-        // Iteración de potencias.
+        // Power iteration.
         var x = SIMD3<Double>(0.577, 0.577, 0.577)
         for _ in 0..<50 {
             let y = cov * x

@@ -1,18 +1,18 @@
 import Foundation
 import simd
 
-/// Rasgos geométricos medibles de la pieza: caras planas y superficies cilíndricas (agujeros y resaltes).
-/// Con IDs estables (`P1`, `C1`…) para que el usuario y el asistente se refieran a ellos sin ambigüedad.
+/// Measurable geometric features of the part: flat faces and cylindrical surfaces (holes and bosses). With stable IDs
+/// (`P1`, `C1`…) so that the user and the assistant can refer to them unambiguously.
 public struct MeshFeatures: Codable, Sendable, Equatable {
     public struct Plane: Codable, Sendable, Equatable {
         public var id: String
-        /// Normal unitaria (hacia fuera del material).
+        /// Unit normal (pointing out of the material).
         public var normal: Vector3
-        /// Plano: normal · x = offset.
+        /// Plane: normal · x = offset.
         public var offset: Double
         public var centroid: Vector3
         public var area: Double
-        /// Desviación RMS de los vértices respecto al plano ajustado (planitud).
+        /// RMS deviation of the vertices from the fitted plane (flatness).
         public var flatnessRMS: Double
         public var triangleCount: Int
     }
@@ -20,15 +20,15 @@ public struct MeshFeatures: Codable, Sendable, Equatable {
     public struct Cylinder: Codable, Sendable, Equatable {
         public var id: String
         public var axis: Vector3
-        /// Punto del eje en el centro de la superficie.
+        /// Point on the axis at the center of the surface.
         public var center: Vector3
         public var radius: Double
         public var diameter: Double { 2 * radius }
-        /// Longitud de la superficie a lo largo del eje.
+        /// Length of the surface along the axis.
         public var length: Double
-        /// Fracción de la circunferencia cubierta por la superficie (1 = cilindro completo).
+        /// Fraction of the circumference covered by the surface (1 = full cylinder).
         public var arcCoverage: Double
-        /// `true` = agujero (las normales miran al eje); `false` = resalte o eje macizo.
+        /// `true` = hole (the normals face the axis); `false` = boss or solid shaft.
         public var isHole: Bool
         public var residualRMS: Double
         public var area: Double
@@ -41,20 +41,20 @@ public struct MeshFeatures: Codable, Sendable, Equatable {
 
 public enum FeatureExtractor {
     public struct Options: Sendable {
-        /// Tolerancia de distancia a la superficie del rasgo (unidades de la malla: mm en el informe).
+        /// Distance tolerance to the feature surface (mesh units: mm in the report).
         public var distanceTolerance = 0.3
-        /// Ángulo máximo entre la normal de un triángulo y la del rasgo.
+        /// Maximum angle between a triangle's normal and the feature's.
         public var angleToleranceDegrees = 15.0
-        /// Área mínima de una cara plana, relativa al área total (evita "caras" en superficies orgánicas).
+        /// Minimum area of a flat face, relative to the total area (avoids "faces" on organic surfaces).
         public var minPlaneRelativeArea = 0.01
-        /// Un agujero pequeño es poca superficie pero importa: umbral relativo menor y mínimo absoluto.
+        /// A small hole is little surface but it matters: lower relative threshold and an absolute minimum.
         public var minCylinderRelativeArea = 0.002
         public var minCylinderArea = 15.0
-        /// Cobertura angular mínima para aceptar un cilindro (0,33 = 120°).
+        /// Minimum angular coverage to accept a cylinder (0.33 = 120°).
         public var minCylinderArc = 0.33
         public var maxCylinderRelativeResidual = 0.04
         public var maxFeatures = 40
-        /// Candidatos aleatorios por rasgo y triángulos de muestra para puntuarlos.
+        /// Random candidates per feature and sample triangles to score them.
         public var candidates = 600
         public var scoringSample = 4000
         public var seed: UInt64 = 0x5CA7
@@ -62,15 +62,15 @@ public enum FeatureExtractor {
         public init() {}
     }
 
-    /// RANSAC sobre triángulos (centroide + normal + área): en cada ronda compiten candidatos de plano
-    /// (1 triángulo) y de cilindro (2 triángulos: eje = n₁ × n₂) por área de inliers; el mejor se refina,
-    /// se queda con su componente conexa más grande y se retira. Determinista (semilla fija) → IDs estables.
+    /// RANSAC over triangles (centroid + normal + area): in each round, plane candidates (1 triangle) and cylinder
+    /// candidates (2 triangles: axis = n₁ × n₂) compete by inlier area; the best one is refined, keeps its largest
+    /// connected component and is removed. Deterministic (fixed seed) → stable IDs.
     public static func extract(_ input: TriangleMesh, options: Options = Options()) -> MeshFeatures {
         extractLabeled(input, options: options).features
     }
 
-    /// Igual que `extract`, y además el rasgo de cada triángulo (−1 = ninguno; 0…P−1 planos `P1…`; P… cilindros `C1…`),
-    /// para colorear la malla en los renders.
+    /// Same as `extract`, plus the feature of each triangle (−1 = none; 0…P−1 planes `P1…`; P… cylinders `C1…`), to color
+    /// the mesh in renders.
     public static func extractLabeled(_ input: TriangleMesh, options: Options = Options()) -> (features: MeshFeatures, labels: [Int32]) {
         let b = input.bounds
         let mesh = MeshAnalyzer.welded(input, tolerance: max(Double(simd_length(b.max - b.min)) * 1e-5, 1e-9))
@@ -126,7 +126,7 @@ public enum FeatureExtractor {
             let remaining = (0..<n).filter { alive[$0] }
             let remainingArea = remaining.reduce(0) { $0 + areas[$1] }
             guard remainingArea >= minArea, remaining.count >= 3 else { break }
-            // Muestreo ponderado por área para semillas y para puntuar.
+            // Area-weighted sampling for seeds and for scoring.
             var cumulative: [Double] = []
             cumulative.reserveCapacity(remaining.count)
             var acc = 0.0
@@ -139,8 +139,8 @@ public enum FeatureExtractor {
             }
             let sample = (0..<min(options.scoringSample, remaining.count * 2)).map { _ in pick() }
 
-            /// Segundo triángulo para un candidato de cilindro, tomado del entorno del primero (BFS acotado).
-            /// Con dos semillas al azar en toda la malla, un agujero pequeño casi nunca recibe las dos a la vez.
+            /// Second triangle for a cylinder candidate, taken from around the first one (bounded BFS). With two seeds
+            /// picked at random over the whole mesh, a small hole almost never gets both at once.
             func neighbor(of t1: Int) -> Int? {
                 var queue = [t1]
                 var seen: Set<Int> = [t1]
@@ -165,17 +165,17 @@ public enum FeatureExtractor {
                 if k % 2 == 0 {
                     candidate = .plane(normal: normals[t1], point: centroids[t1])
                 } else {
-                    // Alterna semilla global (cilindros grandes) y local (agujeros y resaltes pequeños).
+                    // Alternates a global seed (large cylinders) and a local one (small holes and bosses).
                     guard let t2 = k % 4 == 1 ? pick() : neighbor(of: t1) else { continue }
                     let axisRaw = simd_cross(normals[t1], normals[t2])
                     let la = simd_length(axisRaw)
                     guard la > 0.2 else { continue }
                     let axis = axisRaw / la
-                    // Intersección de las rectas normales proyectadas en el plano perpendicular al eje.
+                    // Intersection of the normal lines projected onto the plane perpendicular to the axis.
                     func proj(_ v: SIMD3<Double>) -> SIMD3<Double> { v - simd_dot(v, axis) * axis }
                     let c1 = proj(centroids[t1]), c2 = proj(centroids[t2])
                     let n1 = simd_normalize(proj(normals[t1])), n2 = simd_normalize(proj(normals[t2]))
-                    // c1 + s·n1 = c2 + u·n2  → mínimos cuadrados en 3D (las rectas son coplanares).
+                    // c1 + s·n1 = c2 + u·n2  → least squares in 3D (the lines are coplanar).
                     let w0 = c1 - c2
                     let bdot = simd_dot(n1, n2), d1 = simd_dot(n1, w0), e1 = simd_dot(n2, w0)
                     let den = 1 - bdot * bdot
@@ -186,15 +186,15 @@ public enum FeatureExtractor {
                     guard r > eps, r < Double(simd_length(b.max - b.min)) else { continue }
                     candidate = .cylinder(axis: axis, point: center, radius: r)
                 }
-                // La muestra ya está ponderada por área: cada acierto vale 1 (sumar el área la contaría dos veces
-                // y ganaría la región de triángulos más grandes, no la de más superficie).
+                // The sample is already weighted by area: each hit counts as 1 (adding the area would count it twice, and
+                // the region with the largest triangles would win, not the one with the most surface).
                 let score = sample.reduce(0.0) { isInlier($1, candidate) ? $0 + 1 : $0 }
                 if score > 0 { scored.append((candidate, score)) }
             }
-            // Se validan de mejor a peor: que el favorito no pase la validación no impide encontrar el siguiente.
+            // They are validated from best to worst: the favorite failing validation does not prevent finding the next one.
             let ranked = scored.indices.sorted { scored[$0].score != scored[$1].score ? scored[$0].score > scored[$1].score : $0 < $1 }
 
-            // Inliers en toda la malla → mayor componente conexa → reajuste → otra pasada de inliers.
+            // Inliers over the whole mesh → largest connected component → refit → another inlier pass.
             func component(_ c: Candidate) -> [Int] {
                 largestComponent(remaining.filter { isInlier($0, c) }, adjacency: adjacency)
             }
@@ -202,7 +202,7 @@ public enum FeatureExtractor {
             var accepted = false
             for index in ranked.prefix(12) {
                 let (winner, score) = scored[index]
-                // Área estimada por la muestra: por debajo de la mitad del mínimo no merece la validación completa.
+                // Area estimated from the sample: below half the minimum it is not worth the full validation.
                 if score / Double(sample.count) * remainingArea < 0.5 * minArea { break }
                 region = component(winner)
                 switch winner {
@@ -268,24 +268,24 @@ public enum FeatureExtractor {
         return best
     }
 
-    // MARK: - Medidas entre rasgos
+    // MARK: - Measurements between features
 
-    /// Distancia entre dos caras planas casi paralelas (espesor). `nil` si forman más de `maxAngle` grados.
+    /// Distance between two nearly parallel flat faces (thickness). `nil` if they are more than `maxAngle` degrees apart.
     public static func distance(between a: MeshFeatures.Plane, and b: MeshFeatures.Plane, maxAngleDegrees: Double = 5) -> Double? {
         let na = a.normal.simd, nb = b.normal.simd
         let c = abs(simd_dot(na, nb))
         guard c >= cos(maxAngleDegrees * .pi / 180) else { return nil }
-        // Distancia de los centroides medida en la normal media (robusta a pequeñas inclinaciones).
+        // Distance between the centroids measured along the mean normal (robust to small tilts).
         let n = simd_normalize(simd_dot(na, nb) >= 0 ? na + nb : na - nb)
         return abs(simd_dot(a.centroid.simd - b.centroid.simd, n))
     }
 
-    // MARK: - Ajustes
+    // MARK: - Fits
 
     private static func regionVertices(_ region: [Int], mesh: TriangleMesh) -> [Int] {
         var set = Set<Int>()
         for t in region { for k in 0..<3 { set.insert(Int(mesh.indices[3 * t + k])) } }
-        return set.sorted() // orden fijo: el de Set varía entre procesos y cambiaría las sumas en coma flotante
+        return set.sorted() // fixed order: a Set's order varies between processes and would change the floating-point sums
     }
 
     static func fitPlane(_ region: [Int], mesh: TriangleMesh, p: [SIMD3<Double>], normals: [SIMD3<Double>],
@@ -307,15 +307,15 @@ public enum FeatureExtractor {
 
     static func fitCylinder(_ region: [Int], mesh: TriangleMesh, p: [SIMD3<Double>], normals: [SIMD3<Double>],
                             areas: [Double], options: Options) -> MeshFeatures.Cylinder? {
-        // Eje: las normales de un cilindro son perpendiculares al eje → dirección de mínima varianza de las normales.
+        // Axis: a cylinder's normals are perpendicular to the axis → direction of minimum variance of the normals.
         var cov = simd_double3x3(0)
         for t in region { let nn = normals[t] * sqrt(areas[t]); cov += simd_double3x3(columns: (nn * nn.x, nn * nn.y, nn * nn.z)) }
         let (values, vectors) = symmetricEigen3(cov)
         let order = values.indices.sorted { values[$0] < values[$1] }
-        // Una superficie curva de verdad tiene normales repartidas en dos direcciones (no casi constantes).
+        // A truly curved surface has normals spread in two directions (not nearly constant).
         guard values[order[1]] > 0.05 * values[order[2]] else { return nil }
         let axis = simd_normalize(vectors[order[0]])
-        // Base ortonormal del plano perpendicular al eje.
+        // Orthonormal basis of the plane perpendicular to the axis.
         let helper: SIMD3<Double> = abs(axis.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
         let u = simd_normalize(simd_cross(axis, helper)), w = simd_cross(axis, u)
         let verts = regionVertices(region, mesh: mesh).map { p[$0] }
@@ -326,11 +326,11 @@ public enum FeatureExtractor {
         let rms = sqrt(residuals.reduce(0) { $0 + $1 * $1 } / Double(residuals.count))
         guard rms <= max(0.05, options.maxCylinderRelativeResidual * radius) else { return nil }
 
-        // Cobertura angular (36 sectores) y sentido de las normales. Cada triángulo marca todos los sectores que
-        // abarcan sus vértices: contando solo el centroide, un cilindro completo de 12 facetas daba un 67 % de arco.
+        // Angular coverage (36 sectors) and direction of the normals. Each triangle marks every sector its vertices span:
+        // counting only the centroid, a full 12-facet cylinder gave 67% of arc.
         var sectorHit = [Bool](repeating: false, count: 36)
         var towardAxis = 0.0, total = 0.0
-        // Regresión (ponderada por área) de la inclinación de la normal respecto al eje frente a la posición axial.
+        // Area-weighted regression of the normal's tilt relative to the axis against the axial position.
         var sh = 0.0, sn = 0.0, shh = 0.0, shn = 0.0, snn = 0.0
         for t in region {
             let corners = (0..<3).map { p[Int(mesh.indices[3 * t + $0])] }
@@ -359,8 +359,8 @@ public enum FeatureExtractor {
         guard arc >= options.minCylinderArc else { return nil }
         let heights = verts.map { simd_dot($0, axis) }
         let hMin = heights.min()!, hMax = heights.max()!
-        // Una banda de esfera (o un toro) también encaja como cilindro corto, pero sus normales se inclinan hacia el eje
-        // de forma sistemática a lo largo de él. En un cilindro esa inclinación es ruido sin tendencia.
+        // A band of a sphere (or a torus) also fits as a short cylinder, but its normals tilt toward the axis
+        // systematically along it. In a cylinder that tilt is noise with no trend.
         if total > 0 {
             let varH = shh / total - pow(sh / total, 2), varN = snn / total - pow(sn / total, 2)
             let cov = shn / total - (sh / total) * (sn / total)
@@ -374,7 +374,7 @@ public enum FeatureExtractor {
             residualRMS: rms, area: total, triangleCount: region.count)
     }
 
-    /// Ajuste algebraico de círculo (Kåsa): x² + y² + D x + E y + F = 0.
+    /// Algebraic circle fit (Kåsa): x² + y² + D x + E y + F = 0.
     static func fitCircle(_ pts: [SIMD2<Double>]) -> (SIMD2<Double>, Double)? {
         guard pts.count >= 3 else { return nil }
         var a = [[Double]](repeating: [0, 0, 0], count: 3)
@@ -389,7 +389,7 @@ public enum FeatureExtractor {
         return r2 > 0 ? (c, sqrt(r2)) : nil
     }
 
-    /// Refinamiento geométrico (Gauss–Newton) del círculo: el algebraico sesga el radio con ruido o arcos cortos.
+    /// Geometric refinement (Gauss–Newton) of the circle: the algebraic fit biases the radius with noise or short arcs.
     static func refineCircle(_ pts: [SIMD2<Double>], center: SIMD2<Double>, radius: Double) -> (SIMD2<Double>, Double) {
         var c = center, r = radius
         for _ in 0..<20 {
@@ -411,14 +411,14 @@ public enum FeatureExtractor {
         return (c, r)
     }
 
-    /// Autovalores/autovectores de una matriz simétrica 3×3 (Jacobi).
+    /// Eigenvalues/eigenvectors of a symmetric 3×3 matrix (Jacobi).
     static func symmetricEigen3(_ m: simd_double3x3) -> ([Double], [SIMD3<Double>]) {
         let rows = (0..<3).map { i in (0..<3).map { j in m[j][i] } }
         let (values, vectors) = MarkerScaleEstimator.jacobiEigen(rows)
         return (values, vectors.map { SIMD3($0[0], $0[1], $0[2]) })
     }
 
-    /// Triángulos vecinos por arista compartida.
+    /// Neighboring triangles by shared edge.
     public static func triangleAdjacency(_ mesh: TriangleMesh) -> [[Int]] {
         var byEdge: [UInt64: [Int]] = [:]
         for t in 0..<mesh.triangleCount {
@@ -431,12 +431,12 @@ public enum FeatureExtractor {
         for tris in byEdge.values where tris.count >= 2 {
             for a in tris { for b in tris where a != b { adjacency[a].append(b) } }
         }
-        // El orden de un Dictionary varía entre procesos: se ordena para que el resultado sea determinista.
+        // A Dictionary's order varies between processes: it is sorted so that the result is deterministic.
         return adjacency.map { $0.sorted() }
     }
 }
 
-/// Generador pseudoaleatorio reproducible (SplitMix64).
+/// Reproducible pseudorandom generator (SplitMix64).
 struct SplitMix {
     var state: UInt64
     init(seed: UInt64) { state = seed }

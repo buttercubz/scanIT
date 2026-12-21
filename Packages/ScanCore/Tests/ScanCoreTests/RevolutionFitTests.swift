@@ -3,9 +3,9 @@ import simd
 import Testing
 @testable import ScanCore
 
-@Suite("Piezas de revolución: abolladuras")
+@Suite("Parts of revolution: dents")
 struct RevolutionFitTests {
-    /// Tubo (sin tapas) de eje Z: `radius(θ, z)` da el radio de cada vértice. 72 × 60 vértices.
+    /// Tube (no lids) with Z axis: `radius(θ, z)` gives the radius of each vertex. 72 × 60 vertices.
     static func tube(height: Double = 60, segments: Int = 72, rings: Int = 60, radius: (Double, Double) -> Double) -> TriangleMesh {
         var p: [SIMD3<Float>] = [], idx: [UInt32] = []
         for j in 0..<rings {
@@ -25,7 +25,7 @@ struct RevolutionFitTests {
     }
 
     @Test func dentedCanIsRoundAgain() throws {
-        // Lata de Ø40 con una abolladura de 2,5 mm hacia dentro (un sexto de la vuelta, de z = 20 a 35).
+        // Ø40 can with a 2.5 mm inward dent (a sixth of the turn, from z = 20 to 35).
         let dent: (Double, Double) -> Double = { a, z in
             let inDent = a < .pi / 3 && z > 20 && z < 35
             return 20 - (inDent ? 2.5 * sin(3 * a) * sin((z - 20) / 15 * .pi) : 0)
@@ -37,11 +37,11 @@ struct RevolutionFitTests {
         #expect(abs(r.medianDiameter - 40) < 0.1)
         #expect(r.maxCorrection > 2 && r.maxCorrection < 2.6)
         let worst = fixed.positions.map { abs(Double(simd_length(SIMD2($0.x, $0.y))) - 20) }.max()!
-        #expect(worst < 0.15, "queda a \(worst) mm del círculo")
+        #expect(worst < 0.15, "is \(worst) mm from the circle")
     }
 
     @Test func profileIsKeptNotFlattened() throws {
-        // Cono (Ø40 → Ø20) con un escalón: el perfil se respeta, solo se corrige la redondez.
+        // Cone (Ø40 → Ø20) with a step: the profile is respected, only the roundness is corrected.
         let mesh = Self.tube { a, z in (z < 30 ? 20 - z / 3 : 10) + (a < 0.5 && z > 5 && z < 25 ? -1 : 0) }
         let (fixed, report) = RevolutionFit.apply(mesh)
         #expect(report != nil)
@@ -51,7 +51,7 @@ struct RevolutionFitTests {
     }
 
     @Test func polygonsAndBoxesAreNotRounded() {
-        // Prisma hexagonal y caja: sus esquinas sobresalen del círculo; no son abolladuras.
+        // Hexagonal prism and box: their corners stick out of the circle; they are not dents.
         let hex = Self.tube { a, _ in
             let sector = (a.truncatingRemainder(dividingBy: .pi / 3)) - .pi / 6
             return 20 / cos(sector)

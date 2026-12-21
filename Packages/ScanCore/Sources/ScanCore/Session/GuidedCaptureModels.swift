@@ -1,21 +1,20 @@
 import Foundation
 
-/// Pose de ARKit de una toma de la captura guiada.
+/// ARKit pose of a guided capture shot.
 ///
-/// Marco del mundo de ARKit de su pasada: metros, eje Y hacia arriba (alineado con la gravedad), origen y rumbo
-/// arbitrarios por pasada. Cada pasada (normal, volteada) tiene su propio mundo: solo se comparan poses de la
-/// misma pasada.
+/// ARKit world frame of its pass: meters, Y axis up (aligned with gravity), arbitrary origin and heading per pass. Each
+/// pass (normal, flipped) has its own world: only poses from the same pass are compared.
 public struct ARKitShotPose: Codable, Sendable, Equatable {
-    /// 1 = primera pasada (pieza en su posición), 2 = pieza volteada, …
+    /// 1 = first pass (part in its position), 2 = part flipped, …
     public var pass: Int
-    /// Centro óptico de la cámara en el mundo de la pasada (m).
+    /// Optical center of the camera in the pass's world (m).
     public var position: Vector3
-    /// Eje óptico (unitario, hacia donde mira la cámara).
+    /// Optical axis (unit vector, toward where the camera looks).
     public var forward: Vector3
-    /// `ARCamera.transform` completo (cámara → mundo, 16 valores por columnas). Ejes de ARKit en la orientación
-    /// nativa del sensor (horizontal): +X derecha, +Y arriba, −Z hacia delante.
+    /// Full `ARCamera.transform` (camera → world, 16 values in column order). ARKit axes in the sensor's native orientation
+    /// (landscape): +X right, +Y up, −Z forward.
     public var transform: [Double]
-    /// `normal` o el motivo por el que el seguimiento era limitado en el disparo.
+    /// `normal` or the reason tracking was limited at the shot.
     public var tracking: String
 
     public init(pass: Int, position: Vector3, forward: Vector3, transform: [Double], tracking: String = "normal") {
@@ -27,41 +26,42 @@ public struct ARKitShotPose: Codable, Sendable, Equatable {
     }
 }
 
-/// Lo que el iPhone sabe de la pieza durante la captura guiada (una entrada por pasada).
+/// What the iPhone knows about the part during guided capture (one entry per pass).
 public struct GuidedCaptureInfo: Codable, Sendable, Equatable {
     public struct Pass: Codable, Sendable, Equatable {
         public var id: Int
         public var flipped: Bool
-        /// Centro de la pieza en el mundo ARKit de la pasada (m). Se afina con la intersección de los ejes ópticos.
+        /// Center of the part in the pass's ARKit world (m). Refined with the intersection of the optical axes.
         public var center: Vector3
-        /// Radio horizontal aproximado de la pieza (m), medido con la máscara de Vision y los puntos de ARKit.
+        /// Approximate horizontal radius of the part (m), measured with the Vision mask and ARKit points.
         public var radius: Double
-        /// Altura aproximada de la pieza sobre la mesa (m).
+        /// Approximate height of the part above the table (m).
         public var height: Double
-        /// Altura (Y) del plano de la mesa en el mundo de la pasada, si ARKit lo detectó (m).
+        /// Height (Y) of the table plane in the pass's world, if ARKit detected it (m).
         public var tableHeight: Double?
-        /// Puntos de la cúpula de esta pasada y los ya fotografiados (ids de `CaptureDome`).
+        /// Dome points of this pass and those already photographed (`CaptureDome` ids).
         public var targetsTotal: Int
         public var capturedTargets: [Int]
-        /// La pieza se giró a mano sobre la mesa (grados, alrededor de la vertical) antes de esta pasada, para
-        /// fotografiar desde el mismo sitio el lado al que no se llegaba. `nil` = no se movió.
+        /// The part was turned by hand on the table (degrees, around the vertical) before this pass, to photograph from the
+        /// same spot the side that was out of reach. `nil` = it was not moved.
         public var rotationDegrees: Double?
-        /// Puntos que se saltaron (no se llegaba).
+        /// Points that were skipped (out of reach).
         public var skippedTargets: [Int]?
-        /// Captura girando la pieza en el sitio: alcance elegido (`CaptureDome.Reach`), número de giro (0 = sin girar),
-        /// rumbo desde el que se fotografía (mundo ARKit) y qué puntos de la cúpula entera tocaban en esta pasada.
+        /// Capture by turning the part in place: chosen reach (`CaptureDome.Reach`), turn number (0 = not turned), heading
+        /// it is photographed from (ARKit world) and which points of the whole dome were due in this pass.
         public var reach: String?
         public var turn: Int?
         public var userAzimuth: Double?
         public var targetIDs: [Int]?
-        /// El giro se midió con la hoja de calibración (que giró con la pieza) y no es el nominal.
+        /// The turn was measured with the calibration sheet (which turned with the part) and is not the nominal one.
         public var rotationMeasured: Bool?
-        /// La hoja giró con la pieza: sigue fija respecto a ella y vale para la escala. Si la pieza giró sobre la hoja
-        /// quieta, en el modelo la hoja sale en dos sitios y esas fotos no cuentan para la escala de la hoja.
+        /// The sheet turned with the part: it stays fixed relative to it and is valid for scale. If the part turned on a
+        /// stationary sheet, the sheet appears in two places in the model and those photos do not count for the sheet
+        /// scale.
         public var sheetTurned: Bool?
 
-        /// La pieza se movió respecto al entorno (volteada o girada): el Mac necesita aislarla en cada foto para unir
-        /// las pasadas.
+        /// The part moved relative to the surroundings (flipped or turned): the Mac needs to isolate it in each photo to
+        /// join the passes.
         public var movedPart: Bool { flipped || rotationDegrees != nil }
 
         public init(id: Int, flipped: Bool, center: Vector3, radius: Double, height: Double, tableHeight: Double?,
@@ -79,7 +79,7 @@ public struct GuidedCaptureInfo: Codable, Sendable, Equatable {
     }
 
     public var passes: [Pass]
-    /// Tamaño de las fotos de ARKit (vertical) y si llegaron a la resolución completa del sensor.
+    /// Size of the ARKit photos (portrait) and whether they reached the sensor's full resolution.
     public var photoSize: PixelSize?
 
     public init(passes: [Pass] = [], photoSize: PixelSize? = nil) {
@@ -88,17 +88,17 @@ public struct GuidedCaptureInfo: Codable, Sendable, Equatable {
     }
 }
 
-/// Escala métrica comparando las posiciones de la cámara medidas por ARKit (metros reales, por la IMU)
-/// con las que reconstruye la fotogrametría (unidades del modelo). Funciona en cualquier iPhone.
+/// Metric scale from comparing the camera positions measured by ARKit (real meters, from the IMU) with those reconstructed
+/// by photogrammetry (model units). Works on any iPhone.
 public struct ARKitScaleEstimate: Codable, Sendable, Equatable {
-    /// Mismo significado que `ScaleCalibration.factor`.
+    /// Same meaning as `ScaleCalibration.factor`.
     public var factor: Double
-    /// Desviación absoluta mediana de los cocientes de distancias, relativa (0.01 = 1 %).
+    /// Median absolute deviation of the distance ratios, relative (0.01 = 1%).
     public var relativeMAD: Double
-    /// Parejas de cámaras usadas y tomas con pose en ambos lados.
+    /// Camera pairs used and shots with a pose on both sides.
     public var pairsUsed: Int
     public var shotsUsed: Int
-    /// Error residual tras alinear las trayectorias (similitud), en milímetros reales.
+    /// Residual error after aligning the trajectories (similarity), in real millimeters.
     public var residualRMSMillimeters: Double
     public var estimatedAt: Date
 

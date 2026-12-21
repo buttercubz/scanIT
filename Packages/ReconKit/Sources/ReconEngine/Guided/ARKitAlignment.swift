@@ -2,19 +2,19 @@ import Foundation
 import ScanCore
 import simd
 
-/// Relación entre el mundo de ARKit de una pasada (metros reales, Y arriba por la gravedad) y el sistema del modelo
-/// reconstruido (unidades de RealityKit): `modelo = s · R · arkit + t`.
+/// Relationship between the ARKit world of a pass (real meters, Y up from gravity) and the system of the reconstructed
+/// model (RealityKit units): `model = s · R · arkit + t`.
 public struct ARKitPassAlignment: Codable, Sendable, Equatable {
     public var pass: Int
-    /// Unidades del modelo por metro de ARKit (= 1 / factor de escala).
+    /// Model units per ARKit meter (= 1 / scale factor).
     public var scale: Double
-    /// Rotación ARKit → modelo, por filas.
+    /// ARKit → model rotation, by rows.
     public var rotationRows: [[Double]]
     public var translation: [Double]
     public var shotsUsed: Int
-    /// Residuo de las posiciones de cámara tras alinear, en milímetros reales.
+    /// Residual of the camera positions after aligning, in real millimeters.
     public var residualRMSMillimeters: Double
-    /// Tomas descartadas por no encajar (seguimiento de ARKit perdido, foto mal alineada).
+    /// Shots discarded for not fitting (ARKit tracking lost, photo badly aligned).
     public var outlierShots: [Int]
 
     public var rotation: simd_double3x3 {
@@ -25,7 +25,7 @@ public struct ARKitPassAlignment: Codable, Sendable, Equatable {
 
     public func toModel(_ p: SIMD3<Double>) -> SIMD3<Double> { scale * (rotation * p) + translationVector }
     public func directionToModel(_ d: SIMD3<Double>) -> SIMD3<Double> { rotation * d }
-    /// Vertical real (contra la gravedad) de esta pasada, en el sistema del modelo.
+    /// Real vertical (against gravity) of this pass, in the model system.
     public var upInModel: SIMD3<Double> { simd_normalize(rotation * SIMD3(0, 1, 0)) }
 
     init(pass: Int, scale: Double, rotation: simd_double3x3, translation: SIMD3<Double>, shotsUsed: Int,
@@ -40,17 +40,17 @@ public struct ARKitPassAlignment: Codable, Sendable, Equatable {
     }
 }
 
-/// `exports/arkit_alignment.json`: alineaciones por pasada de la última reconstrucción (las usan el recorte,
-/// la orientación del STL y las capas del visor).
+/// `exports/arkit_alignment.json`: per-pass alignments of the last reconstruction (used by the crop, the STL orientation
+/// and the viewer layers).
 public struct ARKitAlignmentFile: Codable, Sendable {
     public var passes: [ARKitPassAlignment]
-    /// Huella de las poses de la reconstrucción con la que se calculó (si cambia la malla, hay que recalcular).
+    /// Fingerprint of the reconstruction poses it was computed with (if the mesh changes, it has to be recomputed).
     public var posesFingerprint: String
     public var estimatedAt: Date
 
     public static func url(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "arkit_alignment.json") }
 
-    /// Solo si corresponde a la reconstrucción actual: las coordenadas del modelo cambian en cada una.
+    /// Only if it corresponds to the current reconstruction: model coordinates change with each one.
     public static func load(_ folder: SessionFolder) -> ARKitAlignmentFile? {
         guard let data = try? Data(contentsOf: url(folder)),
               let file = try? ScanJSON.decoder().decode(ARKitAlignmentFile.self, from: data),
@@ -69,22 +69,22 @@ public enum ARKitScaleError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .noARKitPoses: "Esta sesión no tiene poses de ARKit (solo las trae la captura guiada)"
-        case .notEnoughShots(let n): "Solo \(n) tomas tienen pose de ARKit y de la reconstrucción; hacen falta al menos 4 por pasada"
-        case .degenerate: "Las cámaras están demasiado juntas para medir la escala"
+        case .noARKitPoses: "This session has no ARKit poses (only guided capture provides them)"
+        case .notEnoughShots(let n): "Only \(n) shots have both an ARKit pose and a reconstruction pose; at least 4 per pass are needed"
+        case .degenerate: "The cameras are too close together to measure the scale"
         }
     }
 }
 
-/// Escala métrica por la trayectoria de ARKit: compara distancias entre cámaras medidas por ARKit (metros, IMU)
-/// con las mismas distancias en el modelo reconstruido. Funciona en cualquier iPhone, sin LiDAR ni hoja.
+/// Metric scale from the ARKit trajectory: compares distances between cameras measured by ARKit (meters, IMU) with the same
+/// distances in the reconstructed model. Works on any iPhone, without LiDAR or a sheet.
 public enum ARKitScale {
     public struct Options: Sendable {
-        /// Parejas de cámaras más cercanas que esto (o que el 15 % de la distancia mediana) no cuentan: el ruido de
-        /// ARKit pesa demasiado en ellas.
+        /// Camera pairs closer than this (or than 15% of the median distance) do not count: ARKit noise weighs too much on
+        /// them.
         public var minBaselineMeters = 0.03
         public var relativeMinBaseline = 0.15
-        /// Una toma cuya pose no encaja (más de este múltiplo del residuo mediano) se descarta.
+        /// A shot whose pose does not fit (more than this multiple of the median residual) is discarded.
         public var outlierFactor = 3.5
         public var minimumShotsPerPass = 4
 
@@ -98,7 +98,7 @@ public enum ARKitScale {
 
     struct Pair { var arkit: SIMD3<Double>; var model: SIMD3<Double>; var index: Int }
 
-    /// Calcula la escala y las alineaciones sin tocar la sesión.
+    /// Computes the scale and the alignments without touching the session.
     public static func estimate(manifest: SessionManifest, poses: PoseFile, options: Options = Options()) throws -> Result {
         let model = poses.posesByID
         var byPass: [Int: [Pair]] = [:]
@@ -113,7 +113,7 @@ public enum ARKitScale {
         var inliers = byPass.filter { $0.value.count >= options.minimumShotsPerPass }
         guard !inliers.isEmpty else { throw ARKitScaleError.notEnoughShots(byPass.values.map(\.count).max() ?? 0) }
 
-        // Escala robusta con todas las parejas → alineación por pasada → fuera las tomas que no encajan → otra vez.
+        // Robust scale with all pairs → alignment per pass → drop the shots that do not fit → again.
         var factor = try robustFactor(inliers, options: options).factor
         var outliers: [Int: [Int]] = [:]
         for _ in 0..<2 {
@@ -151,7 +151,7 @@ public enum ARKitScale {
                       alignments: alignments)
     }
 
-    /// Lee las poses de la última reconstrucción, estima la escala y la guarda en `session.json`, y la alineación en
+    /// Reads the poses of the last reconstruction, estimates the scale and saves it in `session.json`, and the alignment in
     /// `exports/arkit_alignment.json`.
     @discardableResult
     public static func estimateAndStore(folder: SessionFolder, options: Options = Options()) throws -> Result {
@@ -165,9 +165,9 @@ public enum ARKitScale {
         return result
     }
 
-    // MARK: - Cálculo
+    // MARK: - Computation
 
-    /// Mediana de los cocientes distancia ARKit / distancia en el modelo, sobre parejas de la misma pasada.
+    /// Median of the ratios ARKit distance / model distance, over pairs from the same pass.
     static func robustFactor(_ passes: [Int: [Pair]], options: Options) throws -> (factor: Double, mad: Double, pairs: Int) {
         var ratios: [Double] = []
         for pairs in passes.values where pairs.count >= 2 {
@@ -195,7 +195,7 @@ public enum ARKitScale {
         func apply(_ p: SIMD3<Double>) -> SIMD3<Double> { scale * (rotation * p) + translation }
     }
 
-    /// Rotación por el método de Horn (cuaterniones) con la escala fijada; traslación por los centroides.
+    /// Rotation by Horn's method (quaternions) with the scale fixed; translation from the centroids.
     static func align(_ pairs: [Pair], scale: Double) -> Fit {
         let n = Double(pairs.count)
         let ca = pairs.map(\.arkit).reduce(.zero, +) / n
@@ -220,7 +220,7 @@ public enum ARKitScale {
     }
 }
 
-/// Vector propio de mayor valor propio de una matriz simétrica pequeña (Jacobi cíclico).
+/// Eigenvector with the largest eigenvalue of a small symmetric matrix (cyclic Jacobi).
 enum SymmetricEigen {
     static func largestEigenvector(_ input: [[Double]]) -> [Double] {
         let n = input.count

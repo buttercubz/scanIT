@@ -5,16 +5,16 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Lectura y escritura de las imágenes auxiliares del contrato:
-/// - `masks/NNNN_mask.tif`: 8 bits, 1 canal (255 = pieza).
-/// - `depth/NNNN_depth.tif`: float32, 1 canal, metros (0 o NaN = sin dato).
+/// Reading and writing of the contract's auxiliary images:
+/// - `masks/NNNN_mask.tif`: 8 bits, 1 channel (255 = part).
+/// - `depth/NNNN_depth.tif`: float32, 1 channel, meters (0 or NaN = no data).
 public enum AuxiliaryImageIO {
-    // MARK: - Profundidad
+    // MARK: - Depth
 
-    /// Escribe un búfer `kCVPixelFormatType_DepthFloat32` como TIFF float32 de un canal.
+    /// Writes a `kCVPixelFormatType_DepthFloat32` buffer as a single-channel float32 TIFF.
     public static func writeDepthTIFF(_ buffer: CVPixelBuffer, to url: URL) throws {
         guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_DepthFloat32 else {
-            throw ScanCoreError.imageDecodingFailed("profundidad debe ser DepthFloat32")
+            throw ScanCoreError.imageDecodingFailed("depth must be DepthFloat32")
         }
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
@@ -22,7 +22,7 @@ public enum AuxiliaryImageIO {
         let height = CVPixelBufferGetHeight(buffer)
         let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
         guard let base = CVPixelBufferGetBaseAddress(buffer) else {
-            throw ScanCoreError.imageDecodingFailed("búfer de profundidad vacío")
+            throw ScanCoreError.imageDecodingFailed("empty depth buffer")
         }
         var values = [Float](repeating: 0, count: width * height)
         for y in 0..<height {
@@ -44,18 +44,18 @@ public enum AuxiliaryImageIO {
                     | CGBitmapInfo.byteOrder32Little.rawValue
                     | CGImageAlphaInfo.none.rawValue),
                 provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        else { throw ScanCoreError.imageDecodingFailed("no se pudo crear el TIFF de profundidad") }
+        else { throw ScanCoreError.imageDecodingFailed("could not create the depth TIFF") }
         try writeTIFF(image, to: url)
     }
 
-    /// Lee un TIFF de profundidad como matriz de floats (metros).
+    /// Reads a depth TIFF as an array of floats (meters).
     public static func readDepthValues(from url: URL) throws -> (values: [Float], width: Int, height: Int) {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw ScanCoreError.imageDecodingFailed(url.lastPathComponent)
         }
         let width = image.width, height = image.height
-        // Camino exacto: TIFF float32 de un canal escrito por nosotros. Dibujarlo en un CGContext altera los valores.
+        // Exact path: single-channel float32 TIFF written by us. Drawing it into a CGContext alters the values.
         if image.bitsPerComponent == 32, image.bitsPerPixel == 32,
            image.bitmapInfo.contains(.floatComponents),
            let data = image.dataProvider?.data as Data? {
@@ -88,13 +88,13 @@ public enum AuxiliaryImageIO {
         return (values, width, height)
     }
 
-    /// Lee un TIFF de profundidad como `CVPixelBuffer` DepthFloat32, listo para `PhotogrammetrySample.depthDataMap`.
+    /// Reads a depth TIFF as a DepthFloat32 `CVPixelBuffer`, ready for `PhotogrammetrySample.depthDataMap`.
     public static func readDepthPixelBuffer(from url: URL, encoding: DepthEncoding = .meters) throws -> CVPixelBuffer {
         let (values, width, height) = try readDepthMeters(from: url, encoding: encoding)
         var buffer: CVPixelBuffer?
         let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
         CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_DepthFloat32, attrs as CFDictionary, &buffer)
-        guard let buffer else { throw ScanCoreError.imageDecodingFailed("búfer de profundidad") }
+        guard let buffer else { throw ScanCoreError.imageDecodingFailed("depth buffer") }
         CVPixelBufferLockBaseAddress(buffer, [])
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
         let rowBytes = CVPixelBufferGetBytesPerRow(buffer)
@@ -106,32 +106,32 @@ public enum AuxiliaryImageIO {
         return buffer
     }
 
-    // MARK: - Máscaras
+    // MARK: - Masks
 
-    /// Escribe una máscara 8 bits de un canal (OneComponent8) como TIFF.
+    /// Writes a single-channel 8-bit mask (OneComponent8) as TIFF.
     public static func writeMaskTIFF(_ buffer: CVPixelBuffer, to url: URL) throws {
         let ci = CIImage(cvPixelBuffer: buffer)
         let context = CIContext(options: [.workingColorSpace: NSNull()])
         guard let cg = context.createCGImage(ci, from: ci.extent, format: .L8, colorSpace: CGColorSpace(name: CGColorSpace.linearGray)) else {
-            throw ScanCoreError.imageDecodingFailed("máscara")
+            throw ScanCoreError.imageDecodingFailed("mask")
         }
         try writeTIFF(cg, to: url)
     }
 
-    /// Escribe una máscara dada como valores 8 bits (0 = fondo, 255 = pieza), fila a fila desde arriba.
+    /// Writes a mask given as 8-bit values (0 = background, 255 = part), row by row from the top.
     public static func writeMaskTIFF(values: [UInt8], width: Int, height: Int, to url: URL) throws {
         precondition(values.count == width * height)
         guard let provider = CGDataProvider(data: Data(values) as CFData),
               let cg = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
                                space: CGColorSpace(name: CGColorSpace.linearGray)!, bitmapInfo: CGBitmapInfo(rawValue: 0),
                                provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
-        else { throw ScanCoreError.imageDecodingFailed("máscara") }
+        else { throw ScanCoreError.imageDecodingFailed("mask") }
         try writeTIFF(cg, to: url)
     }
 
-    /// Lee una máscara y la reescala al tamaño pedido como `OneComponent8` (lo que espera `objectMask`).
-    /// `dilate` la agranda esa fracción del lado largo: un borde de más no estorba (el Mac recorta la hoja), uno de
-    /// menos le quita a la malla lo que la máscara no cubrió (un cable, un canto en sombra).
+    /// Reads a mask and rescales it to the requested size as `OneComponent8` (what `objectMask` expects). `dilate` enlarges
+    /// it by that fraction of the long side: an extra border does not get in the way (the Mac crops out the sheet), a
+    /// missing one takes from the mesh what the mask did not cover (a cable, an edge in shadow).
     public static func readMaskPixelBuffer(from url: URL, size: PixelSize, context: CIContext, dilate: Double = 0) throws -> CVPixelBuffer {
         guard var image = CIImage(contentsOf: url) else { throw ScanCoreError.imageDecodingFailed(url.lastPathComponent) }
         let sx = CGFloat(size.width) / image.extent.width
@@ -147,23 +147,23 @@ public enum AuxiliaryImageIO {
         var buffer: CVPixelBuffer?
         let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
         CVPixelBufferCreate(kCFAllocatorDefault, size.width, size.height, kCVPixelFormatType_OneComponent8, attrs as CFDictionary, &buffer)
-        guard let buffer else { throw ScanCoreError.imageDecodingFailed("búfer de máscara") }
+        guard let buffer else { throw ScanCoreError.imageDecodingFailed("mask buffer") }
         context.render(image, to: buffer, bounds: CGRect(x: 0, y: 0, width: size.width, height: size.height), colorSpace: nil)
         return buffer
     }
 
-    // MARK: - Común
+    // MARK: - Common
 
     static func writeTIFF(_ image: CGImage, to url: URL) throws {
         guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.tiff.identifier as CFString, 1, nil) else {
-            throw ScanCoreError.imageDecodingFailed("no se pudo crear \(url.lastPathComponent)")
+            throw ScanCoreError.imageDecodingFailed("could not create \(url.lastPathComponent)")
         }
         let props: [CFString: Any] = [
-            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: 5] as CFDictionary, // LZW sin pérdida
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFCompression: 5] as CFDictionary, // lossless LZW
         ]
         CGImageDestinationAddImage(dest, image, props as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
-            throw ScanCoreError.imageDecodingFailed("no se pudo escribir \(url.lastPathComponent)")
+            throw ScanCoreError.imageDecodingFailed("could not write \(url.lastPathComponent)")
         }
     }
 }

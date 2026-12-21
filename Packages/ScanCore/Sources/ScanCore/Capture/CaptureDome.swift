@@ -1,9 +1,9 @@
 import Foundation
 import simd
 
-// MARK: - Cúpula de puntos
+// MARK: - Dome of points
 
-/// Altura de un anillo de la cúpula.
+/// Height of a dome ring.
 public enum DomeBand: Int, Codable, Sendable, CaseIterable, Comparable {
     case low = 0, mid, high
 
@@ -11,13 +11,13 @@ public enum DomeBand: Int, Codable, Sendable, CaseIterable, Comparable {
 
     public var displayName: String {
         switch self {
-        case .low: "Bajo"
-        case .mid: "Medio"
-        case .high: "Alto"
+        case .low: "Low"
+        case .mid: "Middle"
+        case .high: "High"
         }
     }
 
-    /// Anillo equivalente en el manifest (lo usan la cobertura y la curación del Mac).
+    /// Equivalent ring in the manifest (used by the Mac's coverage and curation).
     public func ring(flipped: Bool) -> CaptureRing {
         if flipped { return .flipped }
         switch self {
@@ -28,28 +28,28 @@ public enum DomeBand: Int, Codable, Sendable, CaseIterable, Comparable {
     }
 }
 
-/// Un punto de vista de la cúpula: desde dónde hay que fotografiar la pieza.
+/// A dome viewpoint: where the part has to be photographed from.
 public struct DomeTarget: Codable, Sendable, Equatable, Identifiable, Hashable {
     public var id: Int
     public var band: DomeBand
-    /// Rumbo alrededor de la pieza, [0, 360). Crece hacia la derecha de quien mira la pieza.
+    /// Heading around the part, [0, 360). Grows toward the right of someone looking at the part.
     public var azimuthDegrees: Double
-    /// Altura del punto de vista sobre el horizonte del centro de la pieza.
+    /// Height of the viewpoint above the horizon of the part's center.
     public var elevationDegrees: Double
 }
 
-/// Dirección desde el centro de la pieza hasta la cámara.
+/// Direction from the part's center to the camera.
 public struct ViewDirection: Sendable, Equatable {
     public var azimuthDegrees: Double
     public var elevationDegrees: Double
-    /// Distancia cámara–centro (m).
+    /// Camera–center distance (m).
     public var distance: Double
 }
 
-/// Cúpula de puntos de vista alrededor de la pieza, como los puntos de una foto esférica pero mirando hacia dentro.
+/// Dome of viewpoints around the part, like the points of a photo sphere but looking inward.
 ///
-/// Normal: 24 puntos a 10°, 24 a 35° y 12 a 62° (60 fotos). Pieza volteada: 16 a 12° y 12 a 40° (28 fotos), para la
-/// base. Con 15° entre vecinos en el mismo anillo, cada foto se solapa de sobra con las de al lado.
+/// Normal: 24 points at 18°, 24 at 38° and 12 at 62° (60 photos). Flipped part: 16 at 12° and 12 at 40° (28 photos), for
+/// the base. With 15° between neighbors on the same ring, each photo overlaps amply with the ones beside it.
 public struct CaptureDome: Sendable, Equatable {
     public let flipped: Bool
     public let targets: [DomeTarget]
@@ -57,12 +57,12 @@ public struct CaptureDome: Sendable, Equatable {
     public static func standard(flipped: Bool = false) -> CaptureDome {
         let layout: [(DomeBand, Double, Int)] = flipped
             ? [(.low, 12, 16), (.mid, 40, 12)]
-            // El anillo bajo a 18° (antes 10°: el teléfono casi a ras de mesa obligaba a agacharse); sigue viendo los
-            // laterales enteros, y la base se fotografía volteando la pieza.
+            // The low ring at 18° (previously 10°: the phone almost level with the table forced people to crouch); it still
+            // sees the whole sides, and the base is photographed by flipping the part.
             : [(.low, 18, 24), (.mid, 38, 24), (.high, 62, 12)]
         var targets: [DomeTarget] = []
         for (band, elevation, count) in layout {
-            // Los anillos alternos se desplazan medio paso: los huecos de uno quedan cubiertos por el siguiente.
+            // Alternate rings are offset by half a step: the gaps of one are covered by the next.
             let offset = band == .mid ? 180.0 / Double(count) : 0
             for k in 0..<count {
                 targets.append(DomeTarget(id: targets.count, band: band,
@@ -73,12 +73,12 @@ public struct CaptureDome: Sendable, Equatable {
         return CaptureDome(flipped: flipped, targets: targets)
     }
 
-    /// Por id (no por posición: en una cúpula girada o parcial los ids son los de la cúpula entera).
+    /// By id (not by position: in a turned or partial dome the ids are those of the full dome).
     public func target(_ id: Int) -> DomeTarget? { targets.first { $0.id == id } }
 
-    /// Una cúpula con solo algunos puntos, girados en rumbo: lo que falta de una pasada después de girar la pieza
-    /// (media vuelta = 180°) para fotografiarlo desde el mismo sitio. Los ids siguen siendo los de la cúpula entera
-    /// (antes se renumeraban y los visores pintaban cada foto en otro punto).
+    /// A dome with only some points, turned in heading: what is left of a pass after turning the part (half turn = 180°) to
+    /// photograph it from the same spot. The ids are still those of the full dome (they used to be renumbered and the
+    /// viewers painted each photo at a different point).
     public func rotated(keeping ids: [Int], byDegrees degrees: Double) -> CaptureDome {
         let kept = ids.compactMap(target).sorted { ($0.elevationDegrees, $0.azimuthDegrees) < ($1.elevationDegrees, $1.azimuthDegrees) }
         return CaptureDome(flipped: flipped, targets: kept.map { t in
@@ -91,27 +91,27 @@ public struct CaptureDome: Sendable, Equatable {
         return r < 0 ? r + 360 : r
     }
 
-    // MARK: Captura sin rodear la pieza (girándola en el sitio)
+    // MARK: Capturing without going around the part (turning it in place)
 
-    /// Hasta dónde se puede rodear la pieza donde está (un escritorio contra la pared, una mesa en una esquina…).
-    /// Lo que no se alcanza se fotografía girando la pieza sobre la mesa entre pasadas, desde el mismo sitio.
+    /// How far the part can be circled where it is (a desk against the wall, a table in a corner…). What cannot be reached
+    /// is photographed by turning the part on the table between passes, from the same spot.
     public enum Reach: String, Codable, Sendable, CaseIterable {
-        /// Se puede dar la vuelta entera: una sola pasada.
+        /// You can go all the way around: a single pass.
         case full
-        /// Media vuelta: dos giros de 180°.
+        /// Half turn: two turns of 180°.
         case half
-        /// Solo desde delante: tres giros de 120°.
+        /// Front only: three turns of 120°.
         case front
 
         public var displayName: String {
             switch self {
-            case .full: "Vuelta entera"
-            case .half: "Media vuelta"
-            case .front: "Solo de frente"
+            case .full: "Full turn"
+            case .half: "Half turn"
+            case .front: "Front only"
             }
         }
 
-        /// Cuánto se gira la pieza entre pasadas.
+        /// How much the part is turned between passes.
         public var stepDegrees: Double {
             switch self {
             case .full: 360
@@ -120,13 +120,13 @@ public struct CaptureDome: Sendable, Equatable {
             }
         }
 
-        /// Arco de rumbos que se fotografía en cada pasada: el giro más 30° de solape (la pieza nunca se gira exacta).
+        /// Arc of headings photographed in each pass: the turn plus 30° of overlap (the part is never turned exactly).
         public var arcDegrees: Double { self == .full ? 360 : stepDegrees + 30 }
     }
 
-    /// Los puntos pendientes que, con la pieza girada `partRotation` grados respecto a la primera pasada, quedan en el
-    /// arco alcanzable (centrado en el rumbo `userAzimuth` desde el que se fotografía, en el mundo de ARKit). Se devuelven
-    /// en rumbos del mundo y con los ids de la cúpula entera (los de la pieza): así se sabe qué falta de la pieza entera.
+    /// The pending points that, with the part turned `partRotation` degrees from the first pass, fall in the reachable arc
+    /// (centered on the heading `userAzimuth` photographed from, in the ARKit world). They are returned in world headings
+    /// and with the ids of the full dome (the part's): that way it is known what is missing of the whole part.
     public func reachable(userAzimuth: Double, partRotation: Double, arcDegrees: Double, excluding done: Set<Int>) -> CaptureDome {
         let half = arcDegrees / 2
         return CaptureDome(flipped: flipped, targets: targets.compactMap { t in
@@ -141,14 +141,14 @@ public struct CaptureDome: Sendable, Equatable {
 
     public var bands: [DomeBand] { DomeBand.allCases.filter { b in targets.contains { $0.band == b } } }
 
-    /// Banda cuyo anillo está más cerca de una elevación.
+    /// Band whose ring is closest to an elevation.
     public func band(nearestTo elevation: Double) -> DomeBand {
         bands.min { a, b in
             abs((targets(in: a).first?.elevationDegrees ?? 0) - elevation) < abs((targets(in: b).first?.elevationDegrees ?? 0) - elevation)
         } ?? .low
     }
 
-    // MARK: Geometría
+    // MARK: Geometry
 
     public static func direction(camera: SIMD3<Double>, center: SIMD3<Double>) -> ViewDirection {
         let d = camera - center
@@ -158,7 +158,7 @@ public struct CaptureDome: Sendable, Equatable {
         return ViewDirection(azimuthDegrees: azimuth, elevationDegrees: atan2(d.y, horizontal) * 180 / .pi, distance: simd_length(d))
     }
 
-    /// Ángulo entre dos direcciones (círculo máximo), en grados.
+    /// Angle between two directions (great circle), in degrees.
     public static func angularDistance(_ az1: Double, _ el1: Double, _ az2: Double, _ el2: Double) -> Double {
         let r = Double.pi / 180
         let dLat = (el2 - el1) * r, dLon = (az2 - az1) * r
@@ -166,7 +166,7 @@ public struct CaptureDome: Sendable, Equatable {
         return 2 * atan2(a.squareRoot(), (1 - a).squareRoot()) / r
     }
 
-    /// Diferencia de rumbo con signo, en (−180, 180]: positiva = el destino está a la derecha.
+    /// Signed heading difference, in (−180, 180]: positive = the target is to the right.
     public static func signedAzimuthDelta(from a: Double, to b: Double) -> Double {
         var d = (b - a).truncatingRemainder(dividingBy: 360)
         if d > 180 { d -= 360 }
@@ -174,15 +174,15 @@ public struct CaptureDome: Sendable, Equatable {
         return d
     }
 
-    /// Punto pendiente más cercano a una dirección.
+    /// Pending point closest to a direction.
     public func nearest(to view: ViewDirection, excluding captured: Set<Int>) -> (target: DomeTarget, degrees: Double)? {
         targets.lazy.filter { !captured.contains($0.id) }
             .map { ($0, Self.angularDistance(view.azimuthDegrees, view.elevationDegrees, $0.azimuthDegrees, $0.elevationDegrees)) }
             .min { $0.1 < $1.1 }
     }
 
-    /// Siguiente punto sugerido: el más cercano en rumbo dentro del anillo en el que ya se está; si ese anillo está
-    /// completo, el anillo pendiente más bajo (de abajo arriba, como se rodea una pieza).
+    /// Next suggested point: the closest in heading within the ring you are already on; if that ring is complete, the
+    /// lowest pending ring (bottom to top, the way you go around a part).
     public func next(from view: ViewDirection, excluding captured: Set<Int>) -> DomeTarget? {
         let pending = targets.filter { !captured.contains($0.id) }
         guard !pending.isEmpty else { return nil }
@@ -205,46 +205,46 @@ public struct CaptureDome: Sendable, Equatable {
     }
 }
 
-// MARK: - Disparo guiado
+// MARK: - Guided shutter
 
-/// Decide cuándo disparar solo en la captura guiada y qué decirle al usuario mientras tanto.
+/// Decides when to shoot automatically in guided capture and what to tell the user in the meantime.
 ///
-/// Dispara cuando la cámara está sobre un punto pendiente de la cúpula, la pieza está en el centro de la imagen,
-/// la distancia es la de siempre y el teléfono lleva un instante quieto. No toca la cámara: recibe poses y
-/// devuelve decisiones (se prueba sin dispositivo).
+/// It shoots when the camera is over a pending dome point, the part is in the center of the image, the distance is the
+/// usual one and the phone has been still for a moment. It does not touch the camera: it receives poses and returns
+/// decisions (testable without a device).
 public struct GuidedShutter: Sendable {
     public struct Configuration: Sendable, Equatable {
-        /// Radio angular de cada punto de la cúpula (los puntos están a 15° en los anillos: 11° deja acertar sin
-        /// precisión de cirujano y cada punto sigue teniendo su foto).
+        /// Angular radius of each dome point (points are 15° apart on the rings: 11° lets you hit them without a surgeon's
+        /// precision and each point still gets its own photo).
         public var captureRadiusDegrees = 11.0
-        /// Cuánto puede apartarse la pieza del centro de la imagen.
+        /// How far the part can stray from the center of the image.
         public var maxAimErrorDegrees = 14.0
-        /// Quietud exigida, como velocidad de la imagen (°/s): el giro del teléfono más su desplazamiento visto desde
-        /// la pieza (moverse 1 cm/s a 30 cm equivale a girar ~1,9 °/s). `limitMotionBlur` la ajusta a la exposición.
+        /// Required stillness, as image speed (°/s): the phone's rotation plus its displacement seen from the part (moving
+        /// 1 cm/s at 30 cm equals turning ~1.9°/s). `limitMotionBlur` adjusts it to the exposure.
         public var maxImageMotion = 22.0
-        /// Quietud antes de disparar. La nitidez de cada foto se comprueba después (una movida se repite), así que no
-        /// hace falta esperar tanto.
+        /// Stillness before shooting. The sharpness of each photo is checked afterwards (a blurry one is retaken), so there
+        /// is no need to wait that long.
         public var steadySeconds = 0.15
-        /// La velocidad se mide contra los fotogramas de hace `motionBaseline`…`motionWindow` s y se toma la mediana:
-        /// un movimiento real aparece en todas las parejas y el temblor de la pose de ARKit no impide disparar.
+        /// Speed is measured against the frames from `motionBaseline`…`motionWindow` s ago and the median is taken: a real
+        /// movement shows up in all the pairs and the jitter of the ARKit pose does not block shooting.
         public var minimumInterval = 0.6
-        /// Distancia aceptada respecto a la de la primera foto (relativa). Antes 0,6–1,7: en las capturas reales la focal
-        /// que da ARKit cambiaba un 3 % entre la foto más cercana y la más lejana (al reenfocar, la lente «respira»:
-        /// −1 % cada 10 cm a 20–45 cm), quince veces la precisión de la hoja. Con 0,8–1,25 queda en ~1,2–1,6 %.
+        /// Accepted distance relative to that of the first photo. It used to be 0.6–1.7: in real captures the focal length
+        /// ARKit reports changed by 3% between the closest and the farthest photo (on refocusing, the lens "breathes": −1%
+        /// every 10 cm at 20–45 cm), fifteen times the accuracy of the sheet. With 0.8–1.25 it stays at ~1.2–1.6%.
         public var distanceRange = 0.8...1.25
-        /// Distancia buena para el tamaño de la pieza (m): la primera foto se pide cerca de ella (después manda la de esa
-        /// foto). `nil` = cualquiera.
+        /// Good distance for the size of the part (m): the first photo is requested near it (after that, that photo's
+        /// distance rules). `nil` = any.
         public var preferredDistance: Double?
-        /// Más cerca no enfoca el iPhone (m).
+        /// Any closer and the iPhone does not focus (m).
         public var minimumDistance: Double?
         public var motionWindow = 0.3
         public var motionBaseline = 0.1
 
         public init() {}
 
-        /// Velocidad de imagen máxima para que una foto con exposición `exposureSeconds` no se mueva más de
-        /// `blurPixels` píxeles (con la focal `focalPixels` de la foto). Entre 6 y 22 °/s: por debajo, a pulso
-        /// no habría manera de disparar; por encima, sobra.
+        /// Maximum image speed so that a photo with `exposureSeconds` exposure does not blur more than `blurPixels` pixels
+        /// (with the photo's focal length `focalPixels`). Between 6 and 22°/s: below that, there would be no way to shoot
+        /// handheld; above it, it is more than enough.
         public mutating func limitMotionBlur(exposureSeconds: Double, focalPixels: Double, blurPixels: Double = 4) {
             guard exposureSeconds > 0, focalPixels > 0 else { return }
             let degreesPerSecond = blurPixels / (focalPixels * exposureSeconds) * 180 / .pi
@@ -255,10 +255,10 @@ public struct GuidedShutter: Sendable {
     public struct Frame: Sendable, Equatable {
         public var time: TimeInterval
         public var cameraPosition: SIMD3<Double>
-        /// Eje óptico unitario.
+        /// Unit optical axis.
         public var cameraForward: SIMD3<Double>
         public var trackingNormal: Bool
-        /// Hay una foto en curso o la cámara no está lista.
+        /// A photo is in progress or the camera is not ready.
         public var busy: Bool
 
         public init(time: TimeInterval, cameraPosition: SIMD3<Double>, cameraForward: SIMD3<Double>, trackingNormal: Bool = true,
@@ -276,23 +276,23 @@ public struct GuidedShutter: Sendable {
         case aimAtObject
         case moveCloser
         case moveFarther
-        /// Más cerca de lo que enfoca la cámara.
+        /// Closer than the camera can focus.
         case tooCloseToFocus
         case slowDown
-        /// Sobre un punto: falta quedarse quieto (progreso 0…1).
+        /// Over a point: it still needs to hold still (progress 0…1).
         case holdSteady(Double)
-        /// Hacia el siguiente punto: rumbo (+ = rodear hacia la derecha) y altura (+ = subir), en grados.
+        /// Toward the next point: heading (+ = move around to the right) and height (+ = move up), in degrees.
         case move(horizontal: Double, vertical: Double)
         case complete
     }
 
     public struct Decision: Sendable, Equatable {
-        /// Punto a fotografiar ahora mismo (dispara).
+        /// Point to photograph right now (shoots).
         public var fire: DomeTarget?
         public var hint: Hint
         public var next: DomeTarget?
         public var view: ViewDirection
-        /// Ángulo entre el eje óptico y la dirección a la pieza.
+        /// Angle between the optical axis and the direction to the part.
         public var aimErrorDegrees: Double
     }
 
@@ -300,18 +300,18 @@ public struct GuidedShutter: Sendable {
     public let dome: CaptureDome
     public var center: SIMD3<Double>
     public private(set) var captured: Set<Int> = []
-    /// Distancia de la primera foto: el resto se pide parecido para que la pieza salga del mismo tamaño.
+    /// Distance of the first photo: the rest are asked to be similar so the part comes out the same size.
     public private(set) var referenceDistance: Double?
 
-    /// Fotogramas recientes (últimos ~0,35 s) para medir la velocidad.
+    /// Recent frames (last ~0.35 s) to measure speed.
     private var history: [Frame] = []
-    /// Velocidad de la imagen (°/s) en la última ventana.
+    /// Image speed (°/s) in the last window.
     public private(set) var imageMotion = 0.0
     private var steadySince: TimeInterval?
     private var lastFire: TimeInterval = -.infinity
 
-    /// `referenceDistance`: la de las pasadas anteriores (girar o voltear la pieza), para que todas las fotos de la
-    /// sesión se hagan a la misma distancia y con el mismo enfoque.
+    /// `referenceDistance`: that of the previous passes (turning or flipping the part), so that all the photos in the
+    /// session are taken at the same distance and with the same focus.
     public init(dome: CaptureDome, center: SIMD3<Double>, captured: Set<Int> = [], configuration: Configuration = .init(),
                 referenceDistance: Double? = nil) {
         self.dome = dome
@@ -321,38 +321,38 @@ public struct GuidedShutter: Sendable {
         self.referenceDistance = referenceDistance
     }
 
-    /// Puntos a los que no se llega (pieza contra la pared, sin sitio para rodearla): no se piden. Si aun así se pasa por
-    /// ellos, se fotografían igual.
+    /// Points that cannot be reached (part against the wall, no room to go around it): they are not requested. If you pass
+    /// over them anyway, they are photographed all the same.
     public private(set) var skipped: Set<Int> = []
 
     public var isComplete: Bool { dome.targets.allSatisfy { captured.contains($0.id) || skipped.contains($0.id) } }
 
-    /// Lo pendiente de verdad (ni fotografiado ni saltado).
+    /// What is really pending (neither photographed nor skipped).
     public var pending: [DomeTarget] { dome.targets.filter { !captured.contains($0.id) && !skipped.contains($0.id) } }
 
     public mutating func skip(_ ids: Set<Int>) {
         skipped.formUnion(ids.subtracting(captured))
     }
 
-    /// Los puntos pendientes de un lado (todas las alturas) en ±`halfWidth` grados de rumbo.
+    /// The pending points on one side (all heights) within ±`halfWidth` degrees of heading.
     public func side(around azimuth: Double, halfWidth: Double = 60) -> Set<Int> {
         Set(pending.filter { abs(CaptureDome.signedAzimuthDelta(from: azimuth, to: $0.azimuthDegrees)) <= halfWidth }.map(\.id))
     }
 
-    /// La foto de `target` se guardó bien.
+    /// The photo of `target` was saved successfully.
     public mutating func markCaptured(_ target: Int, distance: Double) {
         captured.insert(target)
         skipped.remove(target)
         if referenceDistance == nil { referenceDistance = distance }
     }
 
-    /// Puntos ya hechos que hay que repetir (la foto salió movida): vuelven a estar pendientes.
+    /// Points already done that must be retaken (the photo came out blurry): they are pending again.
     public mutating func reopen(_ ids: some Sequence<Int>) {
         captured.subtract(ids)
         steadySince = nil
     }
 
-    /// Un disparo no sirvió (movido): el punto sigue pendiente y se exige otra vez quietud.
+    /// A shot was no good (blurry): the point stays pending and stillness is required again.
     public mutating func shotRejected() { steadySince = nil }
 
     public mutating func update(_ frame: Frame) -> Decision {
@@ -361,7 +361,7 @@ public struct GuidedShutter: Sendable {
         let aimError = acos(max(-1, min(1, simd_dot(simd_normalize(frame.cameraForward), toCenter)))) * 180 / .pi
         let next = dome.next(from: view, excluding: captured.union(skipped))
 
-        // Velocidad de la imagen (giro + desplazamiento visto desde la pieza): mediana contra los fotogramas recientes.
+        // Image speed (rotation + displacement seen from the part): median against the recent frames.
         history.removeAll { frame.time - $0.time > configuration.motionWindow + 1e-6 || $0.time > frame.time }
         let speeds = history.filter { frame.time - $0.time >= configuration.motionBaseline - 1e-6 }.map { ref -> Double in
             let c = max(-1, min(1, simd_dot(simd_normalize(frame.cameraForward), simd_normalize(ref.cameraForward))))
@@ -389,7 +389,7 @@ public struct GuidedShutter: Sendable {
             return decision(.tooCloseToFocus)
         }
         if let ref = referenceDistance ?? configuration.preferredDistance {
-            // Sin foto todavía, más estricto: esa primera distancia es la que se pedirá en todas.
+            // No photo yet, so stricter: that first distance is the one that will be asked for in all of them.
             let range = referenceDistance == nil ? 0.75...1.4 : configuration.distanceRange
             let ratio = view.distance / ref
             if ratio < range.lowerBound { steadySince = nil; return decision(.moveFarther) }
@@ -415,23 +415,23 @@ public struct GuidedShutter: Sendable {
     }
 }
 
-// MARK: - A qué distancia fotografiar
+// MARK: - How far away to photograph
 
-/// Distancia y tamaño de la pieza: que llene buena parte de la foto sin acercarse más de lo que enfoca el iPhone.
+/// Distance and size of the part: it should fill a good part of the photo without getting closer than the iPhone can focus.
 public enum CaptureFraming {
     public enum Size: String, Sendable, Equatable {
         case small, medium, large
 
         public var displayName: String {
             switch self {
-            case .small: "pequeña"
-            case .medium: "mediana"
-            case .large: "grande"
+            case .small: "small"
+            case .medium: "medium"
+            case .large: "large"
             }
         }
     }
 
-    /// Radio de la esfera que envuelve la pieza (m).
+    /// Radius of the sphere enclosing the part (m).
     public static func enclosingRadius(radius: Double, height: Double) -> Double { (radius * radius + height * height / 4).squareRoot() }
 
     public static func size(radius: Double, height: Double) -> Size {
@@ -439,8 +439,8 @@ public enum CaptureFraming {
         return r < 0.04 ? .small : r > 0.2 ? .large : .medium
     }
 
-    /// Distancia a la que la pieza (su esfera envolvente) ocupa `fill` del lado corto de la foto, sin bajar de
-    /// `minimumFocus` × 1,1. `fieldOfView`: campo de visión del lado corto (rad).
+    /// Distance at which the part (its bounding sphere) takes up `fill` of the short side of the photo, without going below
+    /// `minimumFocus` × 1.1. `fieldOfView`: field of view of the short side (rad).
     public static func preferredDistance(radius: Double, height: Double, fieldOfView: Double, fill: Double = 0.6,
                                          minimumFocus: Double? = nil) -> Double {
         let r = enclosingRadius(radius: radius, height: height)
@@ -448,22 +448,22 @@ public enum CaptureFraming {
         return max(d, (minimumFocus ?? 0) * 1.1, 0.1)
     }
 
-    /// Fracción del lado corto que ocupa la pieza a `distance`.
+    /// Fraction of the short side the part takes up at `distance`.
     public static func fill(radius: Double, height: Double, distance: Double, fieldOfView: Double) -> Double {
         let r = enclosingRadius(radius: radius, height: height)
         return 2 * atan(r / max(distance, 1e-3)) / fieldOfView
     }
 }
 
-// MARK: - Dónde está la pieza
+// MARK: - Where the part is
 
-/// Centro y tamaño de la pieza a partir de lo que ve ARKit.
+/// Center and size of the part from what ARKit sees.
 public enum ObjectLocator {
     public struct Estimate: Sendable, Equatable {
         public var center: SIMD3<Double>
-        /// Radio horizontal (m).
+        /// Horizontal radius (m).
         public var radius: Double
-        /// Altura sobre la mesa (m).
+        /// Height above the table (m).
         public var height: Double
         public var tableHeight: Double?
 
@@ -475,13 +475,14 @@ public enum ObjectLocator {
         }
     }
 
-    /// A partir de puntos 3D de la pieza (los puntos característicos de ARKit que caen dentro de la máscara de Vision).
-    /// Robusto a puntos sueltos: medianas y percentiles, no extremos.
+    /// From 3D points of the part (ARKit feature points that fall inside the Vision mask). Robust to stray points: medians
+    /// and percentiles, not extremes.
     public static func estimate(points: [SIMD3<Double>], tableHeight: Double?) -> Estimate? {
         guard points.count >= 6 else { return nil }
         let cx = percentile(points.map(\.x).sorted(), 0.5), cz = percentile(points.map(\.z).sorted(), 0.5)
         func radial(_ p: SIMD3<Double>) -> Double { ((p.x - cx) * (p.x - cx) + (p.z - cz) * (p.z - cz)).squareRoot() }
-        // Fuera los puntos lejos del grupo central en planta (fondo que se coló en la máscara): sesgarían la altura.
+        // Discard points far from the central cluster in plan view (background that slipped into the mask): they would bias
+        // the height.
         let typical = percentile(points.map(radial).sorted(), 0.5)
         let kept = points.filter { radial($0) <= max(3 * typical, 0.02) }
         guard kept.count >= 6 else { return nil }
@@ -492,15 +493,16 @@ public enum ObjectLocator {
         return Estimate(center: SIMD3(cx, (bottom + top) / 2, cz), radius: radius, height: top - bottom, tableHeight: tableHeight)
     }
 
-    /// Sin puntos suficientes: el rayo del centro de la máscara contra el plano de la mesa da la base, y el tamaño de la
-    /// máscara en la imagen (fracción del campo de visión) da el tamaño.
+    /// Without enough points: the ray through the mask center against the table plane gives the base, and the size of the
+    /// mask in the image (fraction of the field of view) gives the size.
     public static func estimate(rayOrigin: SIMD3<Double>, rayDirection: SIMD3<Double>, tableHeight: Double,
                                 maskWidthRadians: Double, maskHeightRadians: Double) -> Estimate? {
         guard let hit = intersect(origin: rayOrigin, direction: rayDirection, planeHeight: tableHeight) else { return nil }
         let distance = simd_length(hit - rayOrigin)
         let width = 2 * distance * tan(maskWidthRadians / 2)
         let height = max(0.01, 2 * distance * tan(maskHeightRadians / 2))
-        // El rayo del centro de la silueta toca la mesa detrás de la base: se adelanta medio ancho hacia la cámara.
+        // The ray through the silhouette center hits the table behind the base: it is brought forward half a width toward
+        // the camera.
         var horizontal = rayOrigin - hit
         horizontal.y = 0
         let base = simd_length(horizontal) > 1e-6 ? hit + simd_normalize(horizontal) * (width / 2) : hit
@@ -508,15 +510,15 @@ public enum ObjectLocator {
                         tableHeight: tableHeight)
     }
 
-    /// Intersección de un rayo con el plano horizontal `y = planeHeight` (solo hacia delante).
+    /// Intersection of a ray with the horizontal plane `y = planeHeight` (forward only).
     public static func intersect(origin: SIMD3<Double>, direction: SIMD3<Double>, planeHeight: Double) -> SIMD3<Double>? {
         guard abs(direction.y) > 1e-6 else { return nil }
         let t = (planeHeight - origin.y) / direction.y
         return t > 0 ? origin + direction * t : nil
     }
 
-    /// Punto más cercano (mínimos cuadrados) a un haz de rayos: dónde se cruzan los ejes ópticos de las fotos, que es
-    /// el centro de la pieza si se la ha ido apuntando. `nil` si los rayos son casi paralelos.
+    /// Closest point (least squares) to a bundle of rays: where the optical axes of the photos cross, which is the center
+    /// of the part if it has been aimed at. `nil` if the rays are almost parallel.
     public static func closestPoint(toRays rays: [(origin: SIMD3<Double>, direction: SIMD3<Double>)]) -> SIMD3<Double>? {
         guard rays.count >= 2 else { return nil }
         var a = simd_double3x3(0), b = SIMD3<Double>(repeating: 0)
@@ -530,8 +532,8 @@ public enum ObjectLocator {
         return a.inverse * b
     }
 
-    /// Centro afinado con los ejes ópticos de las fotos ya hechas, si están bien repartidas (≥ 45° de rumbo) y el
-    /// resultado no se va lejos del estimado inicial (la pieza no se mueve).
+    /// Center refined with the optical axes of the photos already taken, if they are well spread (≥ 45° of heading) and the
+    /// result does not stray far from the initial estimate (the part does not move).
     public static func refinedCenter(initial: SIMD3<Double>, rays: [(origin: SIMD3<Double>, direction: SIMD3<Double>)]) -> SIMD3<Double>? {
         guard rays.count >= 6 else { return nil }
         let azimuths = rays.map { CaptureDome.direction(camera: $0.origin, center: initial).azimuthDegrees }

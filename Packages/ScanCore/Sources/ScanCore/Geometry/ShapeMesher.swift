@@ -1,14 +1,14 @@
 import Foundation
 import simd
 
-/// De una distancia con signo a una malla cerrada con aristas vivas (dual contouring) y sin triángulos de más.
+/// From a signed distance to a closed mesh with sharp edges (dual contouring) and without excess triangles.
 public enum ShapeMesher {
     public struct Options: Sendable {
-        /// Lado de la celda (mm): lo más fino que se distingue.
+        /// Cell side (mm): the finest detail that can be told apart.
         public var cell: Double
-        /// Error máximo al simplificar (mm); 0 = sin simplificar.
+        /// Maximum error when simplifying (mm); 0 = no simplification.
         public var maxError: Double
-        /// Cuánto se busca la superficie exacta en cada celda.
+        /// How much the exact surface is searched for in each cell.
         public var refine: Int
         public init(cell: Double = 0.35, maxError: Double = 0.01, refine: Int = 4) {
             self.cell = cell; self.maxError = maxError; self.refine = refine
@@ -17,15 +17,15 @@ public enum ShapeMesher {
 
     private struct Chunk { var keys: [UInt64] = []; var points: [SIMD3<Double>] = []; var quads: [SIMD4<UInt64>] = [] }
 
-    /// Número de la arista de una celda que sale de la esquina `start` a lo largo de `axis`.
+    /// Number of the edge of a cell that starts at corner `start` along `axis`.
     @inline(__always) static func edge(_ start: Int, _ axis: Int) -> Int {
         let low = start & (1 << axis - 1), high = (start >> (axis + 1)) << axis
         return axis * 4 + (low | high)
     }
 
-    /// Para cada combinación de esquinas de dentro, a qué trozo de superficie pertenece cada arista cruzada de la celda:
-    /// cada trozo lleva su vértice (con dos superficies en una celda y un solo vértice, la malla se pegaría a sí misma).
-    /// El reparto se decide cara a cara, así dos celdas vecinas siempre coinciden en la que comparten y la malla cierra.
+    /// For each combination of inside corners, which surface patch each crossed edge of the cell belongs to: each patch
+    /// gets its own vertex (with two surfaces in one cell and a single vertex, the mesh would stick to itself). The split
+    /// is decided face by face, so two neighboring cells always agree on the one they share and the mesh closes.
     static let patches: [[Int8]] = (0..<256).map { m in
         var parent = Array(0..<12)
         func find(_ x: Int) -> Int { var x = x; while parent[x] != x { x = parent[x] }; return x }
@@ -33,13 +33,13 @@ public enum ShapeMesher {
         for f in 0..<3 { for side in 0...1 {
             let p = (f + 1) % 3, q = (f + 2) % 3, base = side << f
             let corners = [base, base | 1 << p, base | 1 << p | 1 << q, base | 1 << q]
-            // Aristas de la cara: esquina 0–1, 1–2, 2–3 y 3–0.
+            // Face edges: corner 0–1, 1–2, 2–3 and 3–0.
             let edges = [edge(corners[0], p), edge(corners[1], q), edge(corners[3], p), edge(corners[0], q)]
             let crossed = (0..<4).filter { inside(corners[$0]) != inside(corners[($0 + 1) % 4]) }
             if crossed.count == 2 {
                 parent[find(edges[crossed[0]])] = find(edges[crossed[1]])
             } else if crossed.count == 4 {
-                // Cara en ajedrez: las dos esquinas de dentro quedan separadas.
+                // Checkerboard face: the two inside corners stay separate.
                 for k in 0..<4 where inside(corners[k]) { parent[find(edges[k])] = find(edges[(k + 3) % 4]) }
             }
         } }
@@ -53,20 +53,20 @@ public enum ShapeMesher {
         }
     }
 
-    /// Celda recomendada para una pieza y un nivel de detalle (la memoria crece con el cubo del tamaño).
+    /// Recommended cell for a part and a detail level (memory grows with the cube of the size).
     public static func cell(for radius: Double, finest: Double = 0.3) -> Double { max(finest, radius / 420) }
 
     public static func mesh<F: DistanceField>(_ field: F, options: Options = Options()) throws -> TriangleMesh {
         let h = options.cell, block = 8
         let span = 2 * field.radius + 4 * h + 2
         let nb = Int((span / (h * Double(block))).rounded(.up)) + 1
-        guard h > 0, nb < 400 else { throw ShapeError("la pieza es demasiado grande para mallarla a \(h) mm") }
-        // Un pequeño desfase: las caras en coordenadas redondas no caen justo en los nodos de la rejilla.
+        guard h > 0, nb < 400 else { throw ShapeError("the part is too large to mesh at \(h) mm") }
+        // A small offset: faces at round coordinates do not fall right on the grid nodes.
         let origin = field.center - span / 2 - h * SIMD3(0.137, 0.211, 0.173)
         let half = Double(block) * h * 3.0.squareRoot() / 2
 
-        // Bloques que pueden tener superficie: su centro está a menos de su media diagonal (con margen por si la
-        // distancia exagera un poco).
+        // Blocks that may have surface: their center is closer than their half diagonal (with a margin in case the distance
+        // overestimates a little).
         let side = nb
         let active = UnsafeMutableBufferPointer<Bool>.allocate(capacity: side * side * side)
         _ = active.initialize(from: repeatElement(false, count: side * side * side))
@@ -79,9 +79,9 @@ public enum ShapeMesher {
             } }
         }
         let blocks = active.indices.filter { active[$0] }
-        guard !blocks.isEmpty else { throw ShapeError("el modelo no tiene superficie") }
+        guard !blocks.isEmpty else { throw ShapeError("the model has no surface") }
 
-        // Por bloque: vértices de sus celdas y triángulos que los unen con los de alrededor (por clave de celda).
+        // Per block: vertices of its cells and triangles that join them with those around (by cell key).
         let chunks = UnsafeMutableBufferPointer<Chunk>.allocate(capacity: blocks.count)
         _ = chunks.initialize(from: repeatElement(Chunk(), count: blocks.count))
         defer { chunks.deinitialize(); chunks.deallocate() }
@@ -89,14 +89,14 @@ public enum ShapeMesher {
         let refine = options.refine
         field.parallel(blocks.count, batch: 16) { field, b in
             let id = blocks[b], base = SIMD3(id % side, id / side % side, id / (side * side)) &* block
-            let n = block + 2 // celdas −1…8: las aristas del bloque necesitan las celdas de alrededor
+            let n = block + 2 // cells −1…8: the block's edges need the surrounding cells
             var values = [Double](repeating: 0, count: (n + 1) * (n + 1) * (n + 1))
             func at(_ i: Int, _ j: Int, _ k: Int) -> Int { ((k + 1) * (n + 1) + j + 1) * (n + 1) + i + 1 }
             func node(_ i: Int, _ j: Int, _ k: Int) -> SIMD3<Double> {
                 origin + SIMD3(Double(base.x + i), Double(base.y + j), Double(base.z + k)) * h
             }
             var negative = false, positive = false
-            // De tres en tres nodos: si el del centro está lejos de la superficie, los de alrededor quedan del mismo lado.
+            // Three nodes at a time: if the middle one is far from the surface, those around it are on the same side.
             let reach = 2 * h * 3.0.squareRoot() * 1.5
             for k0 in stride(from: -1, to: block + 1, by: 3) { for j0 in stride(from: -1, to: block + 1, by: 3) { for i0 in stride(from: -1, to: block + 1, by: 3) {
                 let middle = field.value(node(i0 + 1, j0 + 1, k0 + 1)), far = abs(middle) > reach
@@ -116,7 +116,7 @@ public enum ShapeMesher {
                 for c in 0..<8 where values[at(i + (c & 1), j + (c >> 1 & 1), k + (c >> 2))] < 0 { m |= 1 << c }
                 return m
             }
-            // Vértice de cada superficie de cada celda propia del bloque.
+            // Vertex of each surface of each of the block's own cells.
             for k in 0..<block { for j in 0..<block { for i in 0..<block {
                 let m = mask(i, j, k)
                 if m == 0 || m == 255 { continue }
@@ -142,7 +142,7 @@ public enum ShapeMesher {
                     let mine = crossings.filter { $0.group == g }
                     guard !mine.isEmpty else { continue }
                     let mean = mine.map(\.point).reduce(.zero, +) / Double(mine.count)
-                    // Punto que mejor cumple todos los planos (la arista o la esquina, si las hay).
+                    // Point that best satisfies all the planes (the edge or the corner, if any).
                     var ata = simd_double3x3(diagonal: SIMD3(repeating: 0.02)), atb = SIMD3<Double>.zero
                     for c in mine {
                         ata += simd_double3x3(columns: (c.normal * c.normal.x, c.normal * c.normal.y, c.normal * c.normal.z))
@@ -154,23 +154,23 @@ public enum ShapeMesher {
                     chunk.points.append(p)
                 }
             } } }
-            // Cuatro celdas alrededor de cada arista cruzada que sale de los nodos propios del bloque.
+            // Four cells around each crossed edge that starts at the block's own nodes.
             for k in 0..<block { for j in 0..<block { for i in 0..<block {
                 let v0 = values[at(i, j, k)]
                 for axis in 0..<3 {
                     let e = SIMD3(axis == 0 ? 1 : 0, axis == 1 ? 1 : 0, axis == 2 ? 1 : 0)
                     let v1 = values[at(i + e.x, j + e.y, k + e.z)]
                     guard (v0 < 0) != (v1 < 0) else { continue }
-                    let u = SIMD3(axis == 2 ? 1 : 0, axis == 0 ? 1 : 0, axis == 1 ? 1 : 0) // los otros dos ejes, a derechas
+                    let u = SIMD3(axis == 2 ? 1 : 0, axis == 0 ? 1 : 0, axis == 1 ? 1 : 0) // the other two axes, right-handed
                     let w = SIMD3(axis == 1 ? 1 : 0, axis == 2 ? 1 : 0, axis == 0 ? 1 : 0)
                     func corner(_ du: Int, _ dw: Int) -> UInt64 {
                         let c = SIMD3(i, j, k) &- u &* du &- w &* dw
                         let m = mask(c.x, c.y, c.z)
-                        // Esquina de esa celda donde empieza la arista.
+                        // Corner of that cell where the edge starts.
                         let start = (u.x * du + w.x * dw) | (u.y * du + w.y * dw) << 1 | (u.z * du + w.z * dw) << 2
                         return key(c.x, c.y, c.z, Int(Self.patches[m][Self.edge(start, axis)]))
                     }
-                    // u × w = eje: en ese orden la cara mira hacia +eje.
+                    // u × w = axis: in that order the face looks toward +axis.
                     let q = SIMD4(corner(1, 1), corner(0, 1), corner(0, 0), corner(1, 0))
                     chunk.quads.append(v0 < 0 ? q : SIMD4(q.x, q.w, q.z, q.y))
                 }
@@ -188,9 +188,9 @@ public enum ShapeMesher {
         triangles.reserveCapacity(total * 2)
         for c in chunks { for q in c.quads {
             guard let a = index[q.x], let b = index[q.y], let d = index[q.z], let e = index[q.w] else {
-                throw ShapeError("no se pudo cerrar la malla del modelo") // superficie que se salta un bloque: distancia mal calculada
+                throw ShapeError("the model mesh could not be closed") // surface that skips a block: distance computed wrong
             }
-            // Diagonal que menos dobla el cuadrilátero.
+            // Diagonal that bends the quadrilateral the least.
             func bend(_ a: UInt32, _ b: UInt32, _ c: UInt32, _ d: UInt32) -> Double {
                 let p = points[Int(a)], n1 = simd_cross(points[Int(b)] - p, points[Int(c)] - p), n2 = simd_cross(points[Int(c)] - p, points[Int(d)] - p)
                 let l = simd_length(n1) * simd_length(n2)
@@ -207,18 +207,19 @@ public enum ShapeMesher {
         return TriangleMesh(positions: points.map { SIMD3<Float>($0) }, indices: triangles.flatMap { [$0.x, $0.y, $0.z] })
     }
 
-    // MARK: - Simplificar
+    // MARK: - Simplify
 
-    /// Quita triángulos de sobra sin mover la superficie más de `maxError` mm.
+    /// Removes excess triangles without moving the surface more than `maxError` mm.
     public static func simplified(_ mesh: TriangleMesh, maxError: Double = Options().maxError) -> TriangleMesh {
         let t = (0..<mesh.triangleCount).map { SIMD3(mesh.indices[3 * $0], mesh.indices[3 * $0 + 1], mesh.indices[3 * $0 + 2]) }
         let (p, q) = simplify(mesh.positions.map { SIMD3<Double>($0) }, t, maxError: maxError)
         return TriangleMesh(positions: p.map { SIMD3<Float>($0) }, indices: q.flatMap { [$0.x, $0.y, $0.z] })
     }
 
-    /// Une aristas mientras la superficie no se mueva más de `maxError` (cuádricas), sin girar triángulos ni romper la malla.
+    /// Collapses edges as long as the surface does not move more than `maxError` (quadrics), without flipping triangles or
+    /// breaking the mesh.
     static func simplify(_ input: [SIMD3<Double>], _ triangles: [SIMD3<UInt32>], maxError: Double) -> ([SIMD3<Double>], [SIMD3<UInt32>]) {
-        // Millones de vueltas: con memoria propia y sin listas nuevas en cada una tarda varias veces menos.
+        // Millions of iterations: with its own memory and without new lists on each one it takes several times less.
         let n = input.count
         let v = UnsafeMutableBufferPointer<SIMD3<Double>>.allocate(capacity: n)
         _ = v.initialize(from: input)
@@ -251,7 +252,7 @@ public enum ShapeMesher {
         let limit = maxError * maxError
         for pass in 0..<40 {
             let threshold = min(limit, limit * pow(Double(pass + 1) / 12, 4))
-            // Triángulos de cada vértice.
+            // Triangles of each vertex.
             var start = [Int32](repeating: 0, count: n + 1)
             for f in t { start[Int(f.x) + 1] += 1; start[Int(f.y) + 1] += 1; start[Int(f.z) + 1] += 1 }
             for i in 0..<n { start[i + 1] += start[i] }
@@ -284,7 +285,7 @@ public enum ShapeMesher {
                     ring(i, &ri)
                     if ri.contains(where: { dirty[Int($0)] }) { continue }
                     ring(j, &rj)
-                    // Solo si la arista tiene justo dos vecinos comunes: si no, la malla dejaría de ser una superficie.
+                    // Only if the edge has exactly two common neighbors: otherwise, the mesh would stop being a surface.
                     guard ri.reduce(0, { $0 + (rj.contains($1) ? 1 : 0) }) == 2, !rj.contains(where: { dirty[Int($0)] }) else { continue }
                     let p = best.1
                     var fine = true
@@ -298,7 +299,7 @@ public enum ShapeMesher {
                             let n0 = simd_cross(b - a, c - a), n1 = simd_cross(b1 - a1, c1 - a1)
                             let l0 = simd_length(n0), l1 = simd_length(n1)
                             let edge = max(simd_length_squared(b1 - a1), simd_length_squared(c1 - b1), simd_length_squared(a1 - c1))
-                            // Ni girado, ni hecho una aguja.
+                            // Neither flipped, nor turned into a needle.
                             if l1 < 1e-10 || (l0 > 1e-10 && simd_dot(n0, n1) < 0.8 * l0 * l1) || (l1 / edge < 0.02 && l1 / edge < l0 / max(edge, 1e-12)) {
                                 fine = false
                                 break

@@ -5,14 +5,14 @@ import ImageIO
 import ScanCore
 import simd
 
-/// Cuánto se parece la pieza que se imprime a la pieza REAL de las fotos, medido y no solo mirado:
-/// - silueta de la malla frente a la máscara de la pieza en cada foto (dónde sobra material, dónde falta, en mm),
-/// - espesor de pared en cada vértice,
-/// - la foto recortada a la pieza (o con los dos contornos encima) para mirarlas de cerca.
+/// How much the part that gets printed resembles the REAL part in the photos, measured and not just eyeballed:
+/// - mesh silhouette against the part mask in each photo (where there is excess material, where it is missing, in mm),
+/// - wall thickness at each vertex,
+/// - the photo cropped to the part (or with both outlines on top) to look at them up close.
 public enum PartFidelity {
-    // MARK: - La pieza que se imprime, vista por las cámaras
+    // MARK: - The part being printed, as seen by the cameras
 
-    /// La malla del STL (mm) y cada vértice en el sistema de las cámaras de la reconstrucción.
+    /// The STL mesh (mm) and each vertex in the reconstruction's camera system.
     public struct Printed: Sendable {
         public var mesh: TriangleMesh
         public var inCameras: [SIMD3<Double>]
@@ -25,37 +25,37 @@ public enum PartFidelity {
         return Printed(mesh: prepared.part.mesh, inCameras: points)
     }
 
-    // MARK: - Silueta frente a las fotos
+    // MARK: - Silhouette against the photos
 
     public struct PhotoFit: Sendable, Equatable {
         public var index: Int
-        /// Intersección / unión de la silueta de la malla y la de la pieza en la foto.
+        /// Intersection / union of the mesh silhouette and the part silhouette in the photo.
         public var iou: Double
-        /// Banda de malla fuera de la pieza real (sobra) y de pieza real sin malla (falta): percentil 95 en mm.
+        /// Band of mesh outside the real part (excess) and of real part with no mesh (missing): 95th percentile in mm.
         public var excessMillimeters: Double
         public var missingMillimeters: Double
-        /// Grosor medio de esas bandas a lo largo del contorno de la pieza (mm).
+        /// Mean width of those bands along the part's outline (mm).
         public var excessMeanMillimeters: Double
         public var missingMeanMillimeters: Double
-        /// Tamaño de un píxel de la comparación a la distancia de la pieza (por debajo, es ruido de la máscara).
+        /// Size of one comparison pixel at the part's distance (below it, it is mask noise).
         public var millimetersPerPixel: Double
-        /// Dónde falta más (punto de la malla junto a esa zona, sistema del STL).
+        /// Where the most is missing (point on the mesh next to that area, STL system).
         public var missingNear: SIMD3<Double>?
         public var hasMask: Bool
     }
 
-    /// Zona de la malla que cae fuera de la silueta real en muchas fotos: material que la pieza no tiene.
+    /// Area of the mesh that falls outside the real silhouette in many photos: material the part does not have.
     public struct Zone: Sendable, Equatable {
         public var id: String
         public var center: SIMD3<Double>
         public var radius: Double
         public var vertices: Int
-        /// Fracción de las fotos que la ven en que queda fuera (la peor de la zona).
+        /// Fraction of the photos that see it in which it falls outside (the worst in the area).
         public var worstFraction: Double
-        /// Cuánto se sale, de media, en las fotos en que queda fuera (mm, el peor vértice de la zona).
+        /// How far it sticks out, on average, in the photos where it falls outside (mm, the worst vertex in the area).
         public var protrusionMillimeters: Double
         public var text: String {
-            String(format: "%@ sobra material: centro (%.1f, %.1f, %.1f) mm, radio %.1f mm, se sale de la silueta real hasta %.2f mm en el %.0f %% de las fotos que la ven",
+            String(format: "%@ excess material: center (%.1f, %.1f, %.1f) mm, radius %.1f mm, sticks out of the real silhouette by up to %.2f mm in %.0f%% of the photos that see it",
                    id, center.x, center.y, center.z, radius, protrusionMillimeters, worstFraction * 100)
         }
     }
@@ -63,7 +63,7 @@ public enum PartFidelity {
     public struct Check: Sendable {
         public var photos: [PhotoFit]
         public var zones: [Zone]
-        /// Por vértice del STL: fracción de fotos en que cae fuera de la silueta real (para el mapa de color).
+        /// Per STL vertex: fraction of photos in which it falls outside the real silhouette (for the color map).
         public var vertexOutside: [Double]
         public var masksUsed: Int
         public var meanIoU: Double
@@ -75,12 +75,12 @@ public enum PartFidelity {
         func at(_ x: Int, _ y: Int) -> Bool { values[y * width + x] > 127 }
     }
 
-    /// Silueta de la malla vista por una cámara, en una rejilla de `width × height` (filas de arriba abajo, como las fotos).
+    /// Silhouette of the mesh as seen by a camera, on a `width × height` grid (rows from top to bottom, like the photos).
     static func silhouette(of points: [SIMD3<Double>], indices: [UInt32], camera: PartCamera, width: Int, height: Int) -> Bitmap? {
         let sx = Double(width) / camera.width, sy = Double(height) / camera.height
         let px = points.map { camera.pixel($0).map { SIMD2($0.x * sx, $0.y * sy) } }
-        // Triángulo a triángulo, por filas: un píxel cuenta si su centro cae dentro. (Con un trazado de Core Graphics, una
-        // malla exacta de 170 000 triángulos tardaba medio minuto en compararse con todas las fotos.)
+        // Triangle by triangle, by rows: a pixel counts if its center falls inside. (With a Core Graphics path, an exact
+        // mesh of 170,000 triangles took half a minute to compare against all the photos.)
         var values = [UInt8](repeating: 0, count: width * height)
         values.withUnsafeMutableBufferPointer { out in
             for t in stride(from: 0, to: indices.count - 2, by: 3) {
@@ -103,7 +103,7 @@ public enum PartFidelity {
         return Bitmap(width: width, height: height, values: values)
     }
 
-    /// Distancia (en píxeles, aproximación de chaflán 3-4) de cada píxel al más cercano marcado.
+    /// Distance (in pixels, 3-4 chamfer approximation) from each pixel to the nearest marked one.
     static func distance(to marked: Bitmap) -> [Float] {
         let w = marked.width, h = marked.height
         var d = [Float](repeating: .greatestFiniteMagnitude, count: w * h)
@@ -140,15 +140,15 @@ public enum PartFidelity {
     nonisolated(unsafe) private static var cache: [String: Check] = [:]
     private static let cacheLock = NSLock()
 
-    /// Compara la pieza que se imprime con la silueta de la pieza en cada foto que tenga máscara de la pieza.
-    /// `nil` si no hay poses o ninguna foto tiene máscara de la pieza sola.
+    /// Compares the part being printed with the part's silhouette in every photo that has a part mask. `nil` if there are
+    /// no poses or no photo has a mask of the part alone.
     public static func check(folder: SessionFolder, context: Diagnostics.Context, longSide: Int = 1024) throws -> Check? {
         let manifest = try folder.readManifest()
         let key = folder.root.path + "|" + ((try? ScanJSON.encoder().encode(manifest.printPrep ?? PrintPrep())).map { String(decoding: $0, as: UTF8.self) } ?? "")
             + "|" + (AssistantEditLog.reconstructionStamp(folder) ?? "") + "|" + String(longSide) + "|" + CameraRefinement.stamp(folder)
             + "|" + (((try? folder.root.appending(path: "masks").resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate)
                 .map { String($0.timeIntervalSince1970) } ?? "")
-            + (PrintPart.checkingDraft ? "|borrador " + String(ExactModel.load(folder, id: ExactModel.draftID)?.date.timeIntervalSince1970 ?? 0) : "")
+            + (PrintPart.checkingDraft ? "|draft " + String(ExactModel.load(folder, id: ExactModel.draftID)?.date.timeIntervalSince1970 ?? 0) : "")
         if let hit = cacheLock.withLock({ cache[key] }) { return hit }
 
         let printed = try printed(folder: folder, context: context)
@@ -159,7 +159,7 @@ public enum PartFidelity {
         let center = printed.inCameras.reduce(SIMD3<Double>(), +) / Double(max(1, n))
         let cameras = context.cameras
 
-        // Cada foto por separado y en paralelo; por vértice: −1 no la ve, 0 dentro de la silueta real, > 0 mm fuera.
+        // Each photo separately and in parallel; per vertex: −1 not seen, 0 inside the real silhouette, > 0 mm outside.
         @Sendable func evaluate(_ camera: PartCamera) -> (PhotoFit, [Float])? {
             guard let shot = shots[camera.shotIndex], shot.hasPartMask, let path = shot.maskFile, let url = try? folder.resolve(path),
                   let raster = SilhouetteCarve.Raster(url: url, longSide: longSide, dilation: 0, context: ci) else { return nil }
@@ -167,7 +167,7 @@ public enum PartFidelity {
             guard let mesh = silhouette(of: printed.inCameras, indices: printed.mesh.indices, camera: camera,
                                         width: mask.width, height: mask.height) else { return nil }
             let w = mask.width, h = mask.height
-            // mm por píxel de esta rejilla a la distancia de la pieza.
+            // mm per pixel of this grid at the part's distance.
             let depth = simd_distance(camera.center, center)
             let mmPerPixel = depth / camera.fx * (camera.width / Double(w))
             let toMask = distance(to: mask), toMesh = distance(to: mesh)
@@ -186,14 +186,14 @@ public enum PartFidelity {
                 }
             }
             guard union > 0, maskArea > 50 else { return nil }
-            // Píxeles del contorno de la pieza: para pasar de área de banda a grosor medio.
+            // Pixels of the part's outline: to go from band area to mean width.
             var contour = 0
             for y in 1..<(h - 1) { for x in 1..<(w - 1) where mask.values[y * w + x] > 127 {
                 let i = y * w + x
                 if mask.values[i - 1] <= 127 || mask.values[i + 1] <= 127 || mask.values[i - w] <= 127 || mask.values[i + w] <= 127 { contour += 1 }
             } }
             contour = max(contour, 1)
-            // Los bordes de una máscara bailan ±1 píxel: por debajo de 1,5 px no cuenta.
+            // Mask edges jitter by ±1 pixel: below 1.5 px it does not count.
             let ex = excess.filter { $0 > 1.5 }, mi = missing.filter { $0 > 1.5 }
             var near: SIMD3<Double>?
             var votes = [Float](repeating: -1, count: n)
@@ -249,7 +249,7 @@ public enum PartFidelity {
         return result
     }
 
-    /// Agrupa los vértices marcados en zonas (rejilla de 2,5 mm, vecinos en 3D), de la peor a la menos grave.
+    /// Groups the marked vertices into areas (2.5 mm grid, neighbors in 3D), from worst to least severe.
     static func cluster(_ p: [SIMD3<Double>], flagged: [Int], fraction: [Double], protrusion: [Double], cell: Double = 2.5) -> [Zone] {
         struct Key: Hashable { var x, y, z: Int }
         func key(_ q: SIMD3<Double>) -> Key { Key(x: Int((q.x / cell).rounded(.down)), y: Int((q.y / cell).rounded(.down)), z: Int((q.z / cell).rounded(.down))) }
@@ -278,10 +278,10 @@ public enum PartFidelity {
         return zones.prefix(10).enumerated().map { i, z in var z = z; z.id = "F\(i + 1)"; return z }
     }
 
-    // MARK: - Espesor de pared
+    // MARK: - Wall thickness
 
-    /// Espesor en cada vértice: distancia hasta la otra cara siguiendo la normal hacia dentro (∞ si no hay otra cara
-    /// a menos de `maxDistance`).
+    /// Thickness at each vertex: distance to the other face following the inward normal (∞ if there is no other face closer
+    /// than `maxDistance`).
     public static func wallThickness(_ mesh: TriangleMesh, maxDistance: Double = 40) -> [Double] {
         let n = mesh.positions.count
         var normals = [SIMD3<Float>](repeating: .zero, count: n)
@@ -312,22 +312,22 @@ public enum PartFidelity {
         return Array(out)
     }
 
-    // MARK: - Fotos de la pieza
+    // MARK: - Photos of the part
 
     public enum PhotoView: String, Sendable, CaseIterable {
-        /// La pieza recortada de la foto (el fondo apagado), a la máxima resolución posible.
+        /// The part cropped from the photo (background dimmed), at the highest possible resolution.
         case cutout
-        /// La foto con el contorno de la pieza (máscara) en verde.
+        /// The photo with the part's outline (mask) in green.
         case outline
-        /// Contorno real (verde) y silueta de la malla que se imprime (magenta); sobra en magenta, falta en cian.
+        /// Real outline (green) and silhouette of the mesh being printed (magenta); excess in magenta, missing in cyan.
         case compare
     }
 
-    /// Foto `index` recortada a la pieza según `view`. `printed`: para `compare`.
+    /// Photo `index` cropped to the part according to `view`. `printed`: for `compare`.
     public static func photo(folder: SessionFolder, context: Diagnostics.Context, index: Int, view: PhotoView,
                              printed: Printed?, maxSide: Int = 1400) throws -> CGImage {
         let manifest = try folder.readManifest()
-        guard let shot = manifest.shot(index: index) else { throw ScanCoreError.imageDecodingFailed("no existe la foto #\(index)") }
+        guard let shot = manifest.shot(index: index) else { throw ScanCoreError.imageDecodingFailed("photo #\(index) does not exist") }
         let photoURL = try folder.resolve(shot.frameFile)
         guard let source = CGImageSourceCreateWithURL(photoURL as CFURL, nil),
               let photo = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -347,7 +347,7 @@ public enum PartFidelity {
         if view == .compare, let printed, let camera = context.cameras.first(where: { $0.shotIndex == index }) {
             mesh = silhouette(of: printed.inCameras, indices: printed.mesh.indices, camera: camera, width: w, height: h)
         }
-        // Encuadre: la pieza (máscara y malla) con un 15 % de margen.
+        // Framing: the part (mask and mesh) with a 15% margin.
         var lo = SIMD2<Int>(w, h), hi = SIMD2<Int>(0, 0)
         for b in [mask, mesh].compactMap({ $0 }) {
             for y in stride(from: 0, to: h, by: 2) { for x in stride(from: 0, to: w, by: 2) where b.at(x, y) {
@@ -361,11 +361,11 @@ public enum PartFidelity {
             crop = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
         }
         let cw = Int(crop.width), chh = Int(crop.height)
-        // Capa encima: fondo apagado, contornos y diferencias.
+        // Overlay: dimmed background, outlines and differences.
         var overlay = [UInt8](repeating: 0, count: cw * chh * 4)
         func paint(_ x: Int, _ y: Int, _ c: (UInt8, UInt8, UInt8, UInt8)) {
             let i = ((y - Int(crop.minY)) * cw + (x - Int(crop.minX))) * 4
-            // Premultiplicado.
+            // Premultiplied.
             let a = Double(c.3) / 255
             overlay[i] = UInt8(Double(c.0) * a); overlay[i + 1] = UInt8(Double(c.1) * a); overlay[i + 2] = UInt8(Double(c.2) * a)
             overlay[i + 3] = c.3
@@ -399,18 +399,18 @@ public enum PartFidelity {
               let layer = CGImage(width: cw, height: chh, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: cw * 4, space: space,
                                   bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: provider,
                                   decode: nil, shouldInterpolate: false, intent: .defaultIntent) else {
-            throw ScanCoreError.imageDecodingFailed("recorte de la foto #\(index)")
+            throw ScanCoreError.imageDecodingFailed("crop of photo #\(index)")
         }
         let s = min(1, Double(maxSide) / Double(max(cw, chh)))
         let ow = max(1, Int(Double(cw) * s)), oh = max(1, Int(Double(chh) * s))
         guard let ctx = CGContext(data: nil, width: ow, height: oh, bitsPerComponent: 8, bytesPerRow: 0, space: space,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            throw ScanCoreError.imageDecodingFailed("foto #\(index)")
+            throw ScanCoreError.imageDecodingFailed("photo #\(index)")
         }
         ctx.interpolationQuality = .high
         ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: ow, height: oh))
         ctx.draw(layer, in: CGRect(x: 0, y: 0, width: ow, height: oh))
-        guard let image = ctx.makeImage() else { throw ScanCoreError.imageDecodingFailed("foto #\(index)") }
+        guard let image = ctx.makeImage() else { throw ScanCoreError.imageDecodingFailed("photo #\(index)") }
         return image
     }
 }

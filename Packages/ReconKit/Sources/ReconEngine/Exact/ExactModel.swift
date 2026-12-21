@@ -2,37 +2,38 @@ import Foundation
 import ScanCore
 import simd
 
-/// Una versión exacta de la pieza hecha para imprimir en lugar de la malla escaneada: un modelo de formas ajustado a las
-/// fotos o una malla hecha fuera (OpenSCAD, Blender, Fusion…). Vive en `exports/exact/`, aparte de la reconstrucción: se
-/// activa con `PrintPrep.exactModel` y se quita igual. Sigue en su sitio aunque se vuelva a procesar o cambie la escala.
+/// An exact version of the part made to be printed instead of the scanned mesh: a shape model fitted to the photos or a
+/// mesh made elsewhere (OpenSCAD, Blender, Fusion…). It lives in `exports/exact/`, apart from the reconstruction: it is
+/// activated with `PrintPrep.exactModel` and removed the same way. It stays in place even if the scan is processed again or
+/// the scale changes.
 public struct ExactModel: Codable, Sendable, Equatable {
-    public static let draftID = "borrador"
+    public static let draftID = "draft"
 
     public var id: String
     public var date: Date
-    /// `nil` si es una malla hecha fuera.
+    /// `nil` if it is a mesh made elsewhere.
     public var model: ShapeModel?
-    /// Archivo del que salió la malla importada.
+    /// File the imported mesh came from.
     public var importedFrom: String?
-    /// Sistema en el que está escrita: mm = R·(p_modelo · scale) + t.
+    /// System it is written in: mm = R·(p_model · scale) + t.
     public var rotation: [Double]
     public var scale: Double
     public var translation: [Double]
-    /// Centro de cada cámara en la reconstrucción con la que se hizo: si se vuelve a procesar, con ellos se encuentra su
-    /// sitio en la nueva.
+    /// Center of each camera in the reconstruction it was made with: if the scan is processed again, they are used to find
+    /// its place in the new one.
     public var anchors: [Int: [Double]]
-    /// Incertidumbre de cada medida ajustada (mm o grados).
+    /// Uncertainty of each fitted dimension (mm or degrees).
     public var sigmas: [String: Double]
-    /// Error típico entre la pieza y su contorno en las fotos (mm), y el de la malla escaneada para comparar.
+    /// Typical error between the part and its outline in the photos (mm), and that of the scanned mesh for comparison.
     public var medianError: Double?
     public var scanError: Double?
     public var fittedAt: Date?
-    /// Es la pieza que había antes de volver a procesar, conservada.
+    /// It is the part that existed before processing again, preserved.
     public var kept: Bool? = nil
-    /// Carpeta (dentro de `exports/`) con la malla de la que salió y su textura: de ahí toma los colores en el visor.
+    /// Folder (inside `exports/`) with the mesh it came from and its texture: the viewer takes the colors from there.
     public var colors: String? = nil
 
-    /// Dónde se guarda: las versiones de la pieza, o cómo quedó tras cada cambio (línea de tiempo).
+    /// Where it is stored: the versions of the part, or how it looked after each change (timeline).
     public enum Shelf: String, Sendable { case exact, history = "ai_history" }
 
     public static func directory(_ folder: SessionFolder, _ shelf: Shelf = .exact) -> URL {
@@ -50,7 +51,7 @@ public struct ExactModel: Codable, Sendable, Equatable {
         return try? ScanJSON.decoder().decode(ExactModel.self, from: data)
     }
 
-    /// Versiones guardadas, de la más antigua a la más nueva (sin el borrador).
+    /// Saved versions, from oldest to newest (without the draft).
     public static func versions(_ folder: SessionFolder) -> [ExactModel] {
         let files = (try? FileManager.default.contentsOfDirectory(at: directory(folder), includingPropertiesForKeys: nil)) ?? []
         return files.filter { $0.pathExtension == "json" && $0.deletingPathExtension().lastPathComponent != draftID }
@@ -61,15 +62,15 @@ public struct ExactModel: Codable, Sendable, Equatable {
         "M\((versions(folder).compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1)"
     }
 
-    /// Guarda la definición y su malla (mm, en su propio sistema).
+    /// Saves the definition and its mesh (mm, in its own system).
     public func save(_ folder: SessionFolder, mesh: TriangleMesh, in shelf: Shelf = .exact) throws {
         try FileManager.default.createDirectory(at: Self.directory(folder, shelf), withIntermediateDirectories: true)
-        // Primero la malla: quien vea la definición nueva ya la encuentra.
+        // The mesh first: whoever sees the new definition already finds it.
         try Self.write(mesh, to: Self.meshURL(folder, id, shelf))
         try ScanJSON.encoder().encode(self).write(to: Self.url(folder, id, shelf), options: .atomic)
     }
 
-    // MARK: - Malla
+    // MARK: - Mesh
 
     static func write(_ mesh: TriangleMesh, to url: URL) throws {
         var data = Data("SXM1".utf8)
@@ -97,7 +98,7 @@ public struct ExactModel: Codable, Sendable, Equatable {
     nonisolated(unsafe) private static var cache: [String: TriangleMesh] = [:]
     private static let lock = NSLock()
 
-    /// La malla en su propio sistema (mm).
+    /// The mesh in its own system (mm).
     public func mesh(_ folder: SessionFolder, in shelf: Shelf = .exact) -> TriangleMesh? {
         let url = Self.meshURL(folder, id, shelf)
         let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSince1970 ?? 0
@@ -111,9 +112,9 @@ public struct ExactModel: Codable, Sendable, Equatable {
         return mesh
     }
 
-    // MARK: - Dónde está
+    // MARK: - Where it is
 
-    /// Sistema en el que está escrita, como `PartFrame`.
+    /// System it is written in, like `PartFrame`.
     public func frame(like other: PartFrame) -> PartFrame {
         var f = other
         f.rotation = simd_quatd(ix: rotation[0], iy: rotation[1], iz: rotation[2], r: rotation[3])
@@ -126,24 +127,24 @@ public struct ExactModel: Codable, Sendable, Equatable {
         ([f.rotation.imag.x, f.rotation.imag.y, f.rotation.imag.z, f.rotation.real], [f.translation.x, f.translation.y, f.translation.z])
     }
 
-    /// De una reconstrucción a otra: la semejanza que lleva los centros de las cámaras de entonces a los de ahora.
-    /// `nil` si son las mismas; error si no hay bastantes fotos en común.
+    /// From one reconstruction to another: the similarity transform that takes the camera centers from then to those of
+    /// now. `nil` if they are the same; error if there are not enough photos in common.
     func rebase(_ poses: PoseFile) throws -> (scale: Double, rotation: simd_quatd, translation: SIMD3<Double>)? {
         let now = Dictionary(poses.entries.map { ($0.id, SIMD3<Double>($0.pose.translation)) }, uniquingKeysWith: { a, _ in a })
         let pairs = anchors.compactMap { id, a in now[id].map { (SIMD3(a[0], a[1], a[2]), $0) } }
-        guard pairs.count >= 4 else { throw ShapeError("el modelo exacto se hizo con otras fotos: hay que volver a crearlo") }
+        guard pairs.count >= 4 else { throw ShapeError("the exact model was made with other photos: it has to be created again") }
         if pairs.allSatisfy({ simd_distance($0.0, $0.1) < 1e-6 }) { return nil }
         let a = pairs.map(\.0).reduce(.zero, +) / Double(pairs.count), b = pairs.map(\.1).reduce(.zero, +) / Double(pairs.count)
-        // Cocientes de distancias al centro: la mediana aguanta alguna cámara mal puesta.
+        // Ratios of distances to the center: the median tolerates the odd misplaced camera.
         let ratios = pairs.map { simd_distance($0.1, b) / max(1e-9, simd_distance($0.0, a)) }.sorted()
         let s = ratios[ratios.count / 2]
         let fit = ARKitScale.align(pairs.enumerated().map { .init(arkit: $1.0, model: $1.1, index: $0) }, scale: s)
         return (s, simd_quatd(fit.rotation), fit.translation)
     }
 
-    /// La malla exacta en el sistema `frame` (el de la pieza ahora: otra escala u otra reconstrucción).
+    /// The exact mesh in the `frame` system (the part's current one: another scale or another reconstruction).
     public func placed(_ folder: SessionFolder, in frame: PartFrame, from shelf: Shelf = .exact) throws -> TriangleMesh {
-        guard let mesh = mesh(folder, in: shelf) else { throw ShapeError("falta la malla del modelo exacto \(id)") }
+        guard let mesh = mesh(folder, in: shelf) else { throw ShapeError("the mesh of exact model \(id) is missing") }
         guard let data = try? Data(contentsOf: folder.posesURL), let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) else {
             throw ReconError.missingPoses
         }
@@ -157,13 +158,13 @@ public struct ExactModel: Codable, Sendable, Equatable {
 }
 
 extension ShapeModel {
-    /// Malla para imprimir: cerrada, con las aristas vivas y sin triángulos de más.
+    /// Mesh for printing: closed, with sharp edges and no surplus triangles.
     public func printMesh(finest: Double = 0.3) throws -> TriangleMesh {
         let solid = try ShapeSolid(self), cell = ShapeMesher.cell(for: solid.radius, finest: finest)
-        // Se simplifica una sola vez, al final: es lo que más tarda.
+        // It is simplified only once, at the end: that is what takes longest.
         var mesh = try ShapeMesher.mesh(solid, options: .init(cell: cell, maxError: 0)).withoutCrumbs()
-        // Donde dos paredes quedan más juntas que una celda (una rejilla muy tupida) la malla se toca a sí misma: se sueldan
-        // esos puntos con una gota de material y se vuelve a mallar.
+        // Where two walls end up closer than one cell (a very dense grid), the mesh touches itself: those points are welded
+        // with a drop of material and it is meshed again.
         var welds: [SIMD3<Double>] = []
         for _ in 0..<3 {
             let touching = mesh.selfTouchingEdges()
@@ -178,7 +179,7 @@ extension ShapeModel {
     }
 }
 
-/// Una superficie con gotas de material en unos puntos.
+/// A surface with drops of material at some points.
 struct WeldedField: DistanceField {
     var base: ShapeSolid
     var welds: [SIMD3<Double>]
@@ -194,7 +195,7 @@ struct WeldedField: DistanceField {
 }
 
 extension TriangleMesh {
-    /// Aristas compartidas por más de dos triángulos (su punto medio): sitios donde la malla se toca a sí misma.
+    /// Edges shared by more than two triangles (their midpoint): places where the mesh touches itself.
     func selfTouchingEdges() -> [SIMD3<Double>] {
         var count: [UInt64: Int] = [:]
         count.reserveCapacity(indices.count / 2)
@@ -209,8 +210,8 @@ extension TriangleMesh {
         }
     }
 
-    /// Sin las migas: trozos sueltos de menos de 1 mm³ (virutas entre un corte y el siguiente, a veces largas y finas como una
-    /// aguja). Un trozo mayor se queda: es una parte mal unida y hay que decirlo.
+    /// Without the crumbs: loose pieces under 1 mm³ (slivers between one cut and the next, sometimes long and thin like a
+    /// needle). A larger piece stays: it is a badly joined part and that has to be reported.
     func withoutCrumbs() -> TriangleMesh {
         var parent = Array(0..<positions.count)
         func find(_ x: Int) -> Int { var x = x; while parent[x] != x { parent[x] = parent[parent[x]]; x = parent[x] }; return x }

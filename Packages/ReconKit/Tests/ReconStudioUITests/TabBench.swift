@@ -3,11 +3,11 @@ import SwiftUI
 import Testing
 @testable import ReconStudioUI
 
-/// Cuánto ocupa el hilo principal un cambio de pestaña, con un escaneo de verdad: TABBENCH=<carpeta de escaneos> swift test --filter TabBench
+/// How long a tab switch keeps the main thread busy, with a real scan: TABBENCH=<scans folder> swift test --filter TabBench
 @MainActor
-@Suite("Banco de pestañas", .enabled(if: ProcessInfo.processInfo.environment["TABBENCH"] != nil))
+@Suite("Tab benchmark", .enabled(if: ProcessInfo.processInfo.environment["TABBENCH"] != nil))
 struct TabBench {
-    struct Old: View { // como era: se destruye una y se construye la otra
+    struct Old: View { // as it used to be: one is destroyed and the other is built
         @Environment(StudioModel.self) private var model
         let item: StudioModel.SessionItem
         var body: some View {
@@ -32,10 +32,10 @@ struct TabBench {
         let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 1100, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: Host(content: content).environment(model))
         window.orderBack(nil)
-        for _ in 0..<70 { spin(0.05); try await Task.sleep(for: .milliseconds(50)) } // carga y pestañas preparadas
+        for _ in 0..<70 { spin(0.05); try await Task.sleep(for: .milliseconds(50)) } // loading and tabs prepared
         var out: [String: [Double]] = [:]
         for _ in 0..<4 { for mode in [StudioModel.DetailMode.photos, .model, .diagnostics, .model, .photos, .diagnostics] {
-            // Lo más que se queda el hilo principal sin dar una vuelta durante el medio segundo siguiente.
+            // The longest the main thread goes without completing a loop during the following half second.
             var worst = 0.0, total = 0.0, last = CACurrentMediaTime()
             model.detailMode = mode
             for _ in 0..<60 {
@@ -46,7 +46,7 @@ struct TabBench {
             out[mode.rawValue, default: []].append(worst * 1000)
             out[mode.rawValue + " total", default: []].append(total * 1000)
         } }
-        for (k, v) in out.sorted(by: { $0.key < $1.key }) { print("BENCH \(name) \(k): mediana \(Int(v.sorted()[v.count / 2])) ms · peor \(Int(v.max()!)) ms") }
+        for (k, v) in out.sorted(by: { $0.key < $1.key }) { print("BENCH \(name) \(k): median \(Int(v.sorted()[v.count / 2])) ms · worst \(Int(v.max()!)) ms") }
         window.orderOut(nil)
     }
 
@@ -78,7 +78,7 @@ struct TabBench {
             }
             if round > 0 { out[label, default: []].append(worst * 1000) }
         } }
-        for (k, v) in out.sorted(by: { $0.key < $1.key }) { print("BENCH \(name) \(k): mediana \(Int(v.sorted()[v.count / 2])) ms · peor \(Int(v.max()!)) ms") }
+        for (k, v) in out.sorted(by: { $0.key < $1.key }) { print("BENCH \(name) \(k): median \(Int(v.sorted()[v.count / 2])) ms · worst \(Int(v.max()!)) ms") }
     }
 
     @Test func inspectorAndWindow() async throws {
@@ -87,7 +87,7 @@ struct TabBench {
         model.select(model.sessions.first { $0.manifest.shots.count > 50 }!.id)
         let item = model.selected!
         let panes: [(String, () -> Void)] = ["scale", "ai", "export", "process"].map { (p: String) in (p, { UserDefaults.standard.set(p, forKey: "inspectorPane") }) }
-        for (name, view) in [("panel antes", AnyView(OldInspector(item: item))), ("panel ahora", AnyView(SessionInspector(item: item)))] {
+        for (name, view) in [("panel before", AnyView(OldInspector(item: item))), ("panel now", AnyView(SessionInspector(item: item)))] {
             let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 340, height: 760), styleMask: [.titled], backing: .buffered, defer: false)
             window.contentView = NSHostingView(rootView: view.environment(model))
             window.orderBack(nil)
@@ -101,8 +101,8 @@ struct TabBench {
         window.setContentSize(NSSize(width: 1500, height: 880))
         window.orderBack(nil)
         for _ in 0..<70 { spin(0.05); try await Task.sleep(for: .milliseconds(50)) }
-        try await timed("ventana", [("fotos", { model.detailMode = .photos }), ("modelo", { model.detailMode = .model }), ("diagnóstico", { model.detailMode = .diagnostics }), ("modelo2", { model.detailMode = .model })])
-        try await timed("ventana panel", panes)
+        try await timed("window", [("photos", { model.detailMode = .photos }), ("model", { model.detailMode = .model }), ("diagnosis", { model.detailMode = .diagnostics }), ("model2", { model.detailMode = .model })])
+        try await timed("window panel", panes)
         window.orderOut(nil)
     }
 
@@ -111,7 +111,7 @@ struct TabBench {
         let model = StudioModel(sessionsRoot: root)
         try await Task.sleep(for: .seconds(1))
         model.select(model.sessions.first { $0.manifest.shots.count > 50 }!.id)
-        try await measure("antes", model) { Old(item: $0) }
-        try await measure("ahora", model) { SessionDetailView(item: $0) }
+        try await measure("before", model) { Old(item: $0) }
+        try await measure("now", model) { SessionDetailView(item: $0) }
     }
 }

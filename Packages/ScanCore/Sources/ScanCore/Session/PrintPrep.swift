@@ -1,40 +1,40 @@
 import Foundation
 
-/// Cómo se prepara la malla de una sesión para imprimir. Va en `session.json` para que el STL, el 3MF, la estimación
-/// y el asistente usen siempre lo mismo; el modelo reconstruido no se toca.
+/// How a session's mesh is prepared for printing. It goes in `session.json` so that the STL, the 3MF, the estimate and the
+/// assistant always use the same thing; the reconstructed model is not touched.
 public struct PrintPrep: Codable, Sendable, Hashable {
     public enum Surface: Codable, Sendable, Hashable {
-        /// Sin compensar.
+        /// No compensation.
         case off
-        /// Lo que digan las cotas del calibre, si las hay y lo determinan; si no, nada.
+        /// Whatever the caliper dimensions say, if there are any and they determine it; otherwise, nothing.
         case auto
-        /// Desplazar la superficie hacia dentro estos mm (positivo = la malla está inflada).
+        /// Offset the surface inward by these mm (positive = the mesh is swollen).
         case manual(Double)
     }
 
-    /// Cerrar huecos pequeños, quitar piezas sueltas y orientar las caras.
+    /// Close small holes, remove loose pieces and orient the faces.
     public var repair = true
     public var surface: Surface = .auto
-    /// Ajustar escala y superficie a las cotas medidas con calibre (si hay alguna resuelta).
+    /// Fit scale and surface to the dimensions measured with calipers (if any is resolved).
     public var fitToDimensions = true
-    /// Aplanar las caras planas y redondear agujeros y resaltes detectados (piezas mecánicas).
+    /// Flatten the flat faces and round the detected holes and bosses (mechanical parts).
     public var straighten = false
-    /// Piezas de revolución (latas, botellas, casquillos): quitar las abolladuras que deja la fotogrametría en las zonas
-    /// lisas, llevando cada sección circular a su radio (`RevolutionFit`).
+    /// Parts of revolution (cans, bottles, bushings): remove the dents that photogrammetry leaves in smooth areas, bringing
+    /// each circular cross-section to its radius (`RevolutionFit`).
     public var revolution: Revolution = .auto
-    /// Retoques locales (aplanar un hoyo, suavizar un bulto, tapar huecos grandes), en orden, en el sistema del STL.
+    /// Local touch-ups (flatten a dent, smooth a bump, cover large holes), in order, in the STL's coordinate system.
     public var meshEdits: [MeshEdit] = []
-    /// Ajustar la malla a las siluetas de la pieza en las fotos (envolvente visual): rellena abolladuras lisas de las zonas
-    /// brillantes y mete lo que se sale de la silueta real. Necesita poses y máscaras de la pieza.
+    /// Fit the mesh to the part's silhouettes in the photos (visual hull): fills smooth dents in shiny areas and pulls in
+    /// whatever sticks out past the real silhouette. Needs poses and part masks.
     public var silhouette: Bool = true
-    /// Imprimir una versión exacta de la pieza (`exports/exact/<id>`) en lugar de la malla escaneada. `nil`: la escaneada.
+    /// Print an exact version of the part (`exports/exact/<id>`) instead of the scanned mesh. `nil`: the scanned one.
     public var exactModel: String?
 
     public enum Revolution: String, Codable, Sendable, Hashable, CaseIterable {
-        /// Solo si se ve claro que la pieza es de revolución (la mayor parte de su altura tiene secciones circulares).
+        /// Only if the part is clearly a part of revolution (most of its height has circular cross-sections).
         case auto
         case off
-        /// Corrige las secciones circulares aunque el resto de la pieza no lo sea.
+        /// Corrects the circular cross-sections even if the rest of the part is not circular.
         case on
     }
 

@@ -4,15 +4,15 @@ import ReconEngine
 import ScanCore
 import SwiftUI
 
-/// Cómo se pinta la superficie del modelo.
+/// How the model surface is painted.
 enum SurfaceLayer: String, CaseIterable, Identifiable {
     case texture, shaded, coverage
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .texture: "Textura"
-        case .shaded: "Forma"
-        case .coverage: "Cobertura"
+        case .texture: "Texture"
+        case .shaded: "Shape"
+        case .coverage: "Coverage"
         }
     }
     var symbol: String {
@@ -24,15 +24,15 @@ enum SurfaceLayer: String, CaseIterable, Identifiable {
     }
 }
 
-/// Visor 3D de la sesión con capas: superficie (textura, forma, cobertura), pieza aislada, cámaras, trayectoria de
-/// ARKit, volumen de recorte y cúpula de la captura guiada.
+/// 3D viewer of the session with layers: surface (texture, shape, coverage), isolated part, cameras, ARKit path, crop
+/// volume and guided capture dome.
 struct ModelStage: View {
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
 
     @AppStorage("layerSurface") private var surfaceRaw = SurfaceLayer.texture.rawValue
-    /// La pieza aislada (sin la hoja ni la mesa) es lo que se ve siempre al abrir un escaneo; la malla entera se puede
-    /// mirar un momento desactivándola, pero no se recuerda.
+    /// The isolated part (without the sheet or table) is what you always see when opening a scan; the whole mesh can be
+    /// looked at for a moment by turning it off, but that is not remembered.
     @State private var isolated = true
     @AppStorage("layerCameras") private var showCameras = false
     @AppStorage("layerARKit") private var showARKit = false
@@ -42,11 +42,11 @@ struct ModelStage: View {
     @AppStorage("layerBox") private var showBox = false
     @AppStorage("layerThin") private var showThin = false
     @AppStorage("layerDepth") private var showDepth = false
-    /// Puntos de la profundidad de las fotos (TrueDepth, LiDAR) sobre el modelo; se calculan al encender la capa.
+    /// Points from the photos' depth (TrueDepth, LiDAR) over the model; they are computed when the layer is turned on.
     @ViewState private var depthCloud: DepthPointCloud?
     @ViewState private var depthCloudKey: LayersKey?
     @ViewState private var depthBusy = false
-    /// Rejilla de la cama y caja de la pieza, en el mismo sistema que el STL.
+    /// Bed grid and bounding box of the part, in the same system as the STL.
     @ViewState private var guides: BedGuides?
     @ViewState private var preset: OrbitARView.Preset?
     @ViewState private var presetToken = 0
@@ -59,26 +59,26 @@ struct ModelStage: View {
     @ViewState private var coverage: ModelEntityBox?
     @ViewState private var coverageBusy = false
     @ViewState private var isolatedEntity: ModelEntityBox?
-    /// La misma pieza con la textura de las fotos y la corrección de abolladuras aplicada.
+    /// The same part with the texture from the photos and the dent correction applied.
     @ViewState private var isolatedTextured: ModelEntityBox?
-    /// Eje de giro de la cámara (la vertical por el centro de la base) de la malla `orbitKey`. No se borra al recalcular
-    /// las capas: un retoque no debe mover la vista.
+    /// Camera rotation axis (the vertical through the center of the base) of the mesh `orbitKey`. It is not cleared when
+    /// the layers are recalculated: a touch-up must not move the view.
     @ViewState private var orbit: OrbitFrame?
     @ViewState private var orbitKey: MeshKey?
-    /// Para elegir puntos sobre la pieza aislada (la que se ve), no sobre la malla entera.
+    /// For picking points on the isolated part (the one you see), not on the whole mesh.
     @ViewState private var isolatedRays: RayMesh?
-    /// Cobertura de la pieza aislada (se calcula al elegir «Cobertura»).
+    /// Coverage of the isolated part (computed when “Coverage” is chosen).
     @ViewState private var isolatedCoverage: ModelEntityBox?
     @ViewState private var layers: ViewerLayerData?
     @ViewState private var overlay: EntityBox?
     @ViewState private var loadError: String?
     @ViewState private var reframe = 0
-    /// Lo que se enseña en lugar de la pieza actual: el borrador de la IA o la pieza en otro momento.
+    /// What is shown instead of the current part: the AI's draft or the part at another moment.
     @ViewState private var previewEntity: ModelEntityBox?
     @ViewState private var previewRays: RayMesh?
     @ViewState private var previewKey: PreviewKey?
     @ViewState private var previewChange: Evolution.Difference?
-    /// Momentos ya preparados, para recorrerlos sin esperar (los últimos: cada uno son decenas de MB).
+    /// Moments already prepared, to go through them without waiting (the latest ones: each is tens of MB).
     @ViewState private var previewCache: [(key: PreviewKey, shown: Prepared)] = []
 
     struct Prepared {
@@ -96,16 +96,19 @@ struct ModelStage: View {
     var wantedPreview: PreviewKey? {
         model.stagePreview.map { PreviewKey(session: $0.session, source: $0.source, stamp: $0.source == .draft ? model.ai.draftStamp : nil) }
     }
-    /// Se está viendo otra cosa que la pieza actual (mientras se prepara la siguiente versión del borrador sigue la anterior).
+    /// Something other than the current part is being viewed (while the next version of the draft is prepared, the previous
+    /// one stays).
     var showingPreview: Bool {
         guard let wanted = wantedPreview, let shown = previewKey, previewEntity != nil else { return false }
-        // En el recorrido, mientras llega el momento siguiente sigue el anterior: sin esto asomaba la pieza de ahora entre uno y otro.
+        // In the walkthrough, while the next moment arrives the previous one stays: without this the current part peeked
+        // through between them.
         return shown.session == wanted.session && (shown.source == wanted.source || (model.evolution != nil && shown.source != .draft))
     }
 
     var surface: SurfaceLayer { SurfaceLayer(rawValue: surfaceRaw) ?? .texture }
 
-    /// Mientras se reconstruye este escaneo no se ve: su malla y su textura se sueltan, y vuelven al acabar.
+    /// While this scan is being reconstructed it is not shown: its mesh and texture are released, and come back when it
+    /// finishes.
     struct LoadKey<K: Hashable>: Hashable {
         var key: K
         var paused: Bool
@@ -120,7 +123,8 @@ struct ModelStage: View {
         var mesh: MeshKey
         var crop: Int
         var report: Date?
-        /// La pieza aislada es la que se imprime: cambia con la preparación (reparar, revolución, cotas…).
+        /// The isolated part is the one that gets printed: it changes with the preparation (repair, revolution,
+        /// dimensions…).
         var prep: PrintPrep?
     }
 
@@ -132,7 +136,7 @@ struct ModelStage: View {
         var depthLoaded: Bool
         var loaded: Bool
         var guides: Bool
-        /// La capa necesita también la malla: sin esto, si las capas llegaban antes que la malla, no se dibujaban.
+        /// The layer also needs the mesh: without this, if the layers arrived before the mesh, they weren't drawn.
         var mesh: Bool
     }
 
@@ -145,8 +149,8 @@ struct ModelStage: View {
 
     var shownEntity: ModelEntity? {
         if showingPreview { return previewEntity?.entity }
-        // Pieza aislada: en las tres vistas la MISMA superficie, la que se imprime. Con textura, sus colores reales encima
-        // (lo que no sale en ninguna foto, en gris); con cobertura, sus cámaras.
+        // Isolated part: the SAME surface in all three views, the one that gets printed. With texture, its real colors on
+        // top (what appears in no photo, in gray); with coverage, its cameras.
         if isolated, let isolatedEntity {
             switch surface {
             case .texture: return (isolatedTextured ?? isolatedEntity).entity
@@ -174,14 +178,14 @@ struct ModelStage: View {
                 }
                 .ignoresSafeArea()
                 .accessibilityElement()
-                .accessibilityLabel("Modelo 3D de «\(item.manifest.name)»")
-                .accessibilityHint("Arrastra para girar, Opción y arrastrar para desplazar, rueda para acercar, clic para marcar un punto. Con el teclado: flechas y más o menos.")
+                .accessibilityLabel("3D model of “\(item.manifest.name)”")
+                .accessibilityHint("Drag to rotate, Option-drag to pan, scroll to zoom, click to mark a point. With the keyboard: arrows and plus or minus.")
             } else if let loadError {
-                ContentUnavailableView("No se pudo cargar el modelo", systemImage: "exclamationmark.triangle", description: Text(loadError))
+                ContentUnavailableView("Couldn't load the model", systemImage: "exclamationmark.triangle", description: Text(loadError))
             } else if !item.hasModel {
                 EmptyModelView(item: item)
             } else {
-                ProgressView("Cargando malla…")
+                ProgressView("Loading mesh…")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -207,8 +211,8 @@ struct ModelStage: View {
             if loaded != nil, !model.selectedIsReconstructing, let preview = model.stagePreview, preview.source == .draft, showingPreview {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkles").symbolEffect(.pulse)
-                    Text("\(preview.title), en vivo").lineLimit(1)
-                    Button("Ver la actual") { model.followAI = false }
+                    Text("\(preview.title), live").lineLimit(1)
+                    Button("Show current") { model.followAI = false }
                     .controlSize(.small)
                 }
                 .font(.callout)
@@ -219,14 +223,14 @@ struct ModelStage: View {
             }
         }
         .overlay(alignment: .top) {
-            // Sin «Pieza aislada» se ve otra cosa que en el STL: que se sepa.
+            // Without “Isolated part” you see something different from the STL: make that clear.
             if loaded != nil, !showingIsolated, !showingPreview, layers?.crop?.enabled == true, !model.selectedIsReconstructing {
-                Label("Reconstrucción sin preparar", systemImage: "info.circle")
+                Label("Unprepared reconstruction", systemImage: "info.circle")
                     .font(.caption)
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .glassEffect(in: .capsule)
                     .padding(.top, 52)
-                    .help("Así salió de las fotos, con mesa y restos y sin las correcciones. Lo que se imprime es lo que se ve con «Pieza aislada» en cualquier vista.")
+                    .help("This is how it came out of the photos, with table and remnants and without the corrections. What gets printed is what you see with “Isolated part” in any view.")
             }
         }
         .task(id: wantedPreview) { await loadPreview() }
@@ -254,7 +258,7 @@ struct ModelStage: View {
         .task(id: surface == .shaded ? meshKey : nil) { await loadShaded() }
     }
 
-    // MARK: Controles
+    // MARK: Controls
 
     private var layerControls: some View {
         GlassEffectContainer(spacing: 8) {
@@ -272,47 +276,47 @@ struct ModelStage: View {
                     }
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    layerToggle("Pieza aislada", "scissors", $isolated, enabled: layers?.crop?.enabled == true,
-                                help: "La pieza tal como se imprime: sin mesa ni restos, con la base cerrada, reparada y con lo de «Precisión de la pieza» (abolladuras de revolución, caras enderezadas, cotas) y los cambios de la IA. Con «Textura», con sus colores reales y la misma corrección. Apagada: la reconstrucción tal como salió de las fotos")
-                    layerToggle("Cámaras", "camera.viewfinder", $showCameras, enabled: layers.map { !$0.cameras.isEmpty } == true,
-                                help: "Dónde estaba cada foto según la reconstrucción")
-                    layerToggle("Trayectoria ARKit", "point.3.connected.trianglepath.dotted", $showARKit,
+                    layerToggle("Isolated part", "scissors", $isolated, enabled: layers?.crop?.enabled == true,
+                                help: "The part as it is printed: without table or remnants, with the base closed, repaired and with what's in “Part accuracy” (revolution dents, straightened faces, dimensions) and the AI's changes. With “Texture”, with its real colors and the same correction. Off: the reconstruction as it came out of the photos")
+                    layerToggle("Cameras", "camera.viewfinder", $showCameras, enabled: layers.map { !$0.cameras.isEmpty } == true,
+                                help: "Where each photo was according to the reconstruction")
+                    layerToggle("ARKit path", "point.3.connected.trianglepath.dotted", $showARKit,
                                 enabled: layers.map { !$0.arkitTrajectory.isEmpty } == true,
-                                help: "Dónde dijo ARKit que estaba el iPhone: si coincide con las cámaras, la escala es fiable")
-                    layerToggle("Volumen", "cylinder", $showCrop, enabled: layers?.crop != nil,
-                                help: "El volumen de la pieza que midió el iPhone: lo de fuera se recorta")
-                    layerToggle("Cúpula", "circle.hexagongrid", $showDome, enabled: layers.map { !$0.dome.isEmpty } == true,
-                                help: "Los puntos de la captura guiada: verdes hechos, rojos pendientes")
-                    layerToggle("Puntos de profundidad", "circle.dotted", $showDepth, enabled: item.hasModel && item.manifest.hasAnyDepthFile,
+                                help: "Where ARKit said the iPhone was: if it matches the cameras, the scale is reliable")
+                    layerToggle("Volume", "cylinder", $showCrop, enabled: layers?.crop != nil,
+                                help: "The part volume the iPhone measured: what's outside is cropped")
+                    layerToggle("Dome", "circle.hexagongrid", $showDome, enabled: layers.map { !$0.dome.isEmpty } == true,
+                                help: "The guided capture points: green done, red pending")
+                    layerToggle("Depth points", "circle.dotted", $showDepth, enabled: item.hasModel && item.manifest.hasAnyDepthFile,
                                 help: depthHelp)
                     if showDepth { depthLegend }
-                    layerToggle("Cama (10 mm)", "squareshape.split.3x3", $showBed, enabled: guides != nil,
-                                help: "La rejilla de la impresora bajo la pieza, cada 10 mm: así se apoyará en el STL")
-                    layerToggle("Paredes finas", "exclamationmark.triangle", $showThin, enabled: item.hasModel,
+                    layerToggle("Bed (10 mm)", "squareshape.split.3x3", $showBed, enabled: guides != nil,
+                                help: "The printer grid under the part, every 10 mm: this is how it will rest in the STL")
+                    layerToggle("Thin walls", "exclamationmark.triangle", $showThin, enabled: item.hasModel,
                                 help: model.printStatus[item.id].map { s in
-                                    s.check.thinRegions.isEmpty ? String(format: "Ninguna pared por debajo de %.1f mm", s.check.minWallThickness)
-                                        : String(format: "%d zona(s) por debajo de %.1f mm (puntos rojos)", s.check.thinRegions.count, s.check.minWallThickness)
-                                } ?? "Dónde la pared es más fina que el mínimo de Exportar › Pared mínima")
-                    layerToggle("Caja y medidas", "cube", $showBox, enabled: guides != nil,
-                                help: guides.map { String(format: "La caja que envuelve la pieza: %.1f × %.1f × %.1f mm", $0.sizeMillimeters.x, $0.sizeMillimeters.y, $0.sizeMillimeters.z) }
-                                    ?? "La caja que envuelve la pieza")
+                                    s.check.thinRegions.isEmpty ? String(format: "No wall below %.1f mm", s.check.minWallThickness)
+                                        : String(format: "%d area(s) below %.1f mm (red dots)", s.check.thinRegions.count, s.check.minWallThickness)
+                                } ?? "Where the wall is thinner than the minimum in Export › Minimum wall")
+                    layerToggle("Box and measurements", "cube", $showBox, enabled: guides != nil,
+                                help: guides.map { String(format: "The box around the part: %.1f × %.1f × %.1f mm", $0.sizeMillimeters.x, $0.sizeMillimeters.y, $0.sizeMillimeters.z) }
+                                    ?? "The box around the part")
                 }
                 .padding(10)
                 .glassEffect(.regular, in: .rect(cornerRadius: 14))
                 HStack(spacing: 4) {
-                    Button { reframe += 1 } label: { Label("Encuadrar", systemImage: "scope").labelStyle(.iconOnly).frame(width: 22, height: 18) }
+                    Button { reframe += 1 } label: { Label("Frame", systemImage: "scope").labelStyle(.iconOnly).frame(width: 22, height: 18) }
                         .buttonStyle(.glass)
-                        .help("Volver a encuadrar la pieza")
-                    Button { model.showDemoVideo = true } label: { Label("Grabar vídeo", systemImage: "video").labelStyle(.iconOnly).frame(width: 22, height: 18) }
+                        .help("Frame the part again")
+                    Button { model.showDemoVideo = true } label: { Label("Record video", systemImage: "video").labelStyle(.iconOnly).frame(width: 22, height: 18) }
                         .buttonStyle(.glass)
-                        .help("Grabar un vídeo de la pieza girando, de 10, 20 o 30 segundos")
+                        .help("Record a video of the part turning, 10, 20 or 30 seconds long")
                     if model.evolutionSteps.count > 1 {
                         Button { if model.evolution == nil { model.showEvolution() } else { model.evolution = nil } } label: {
-                            Label("Evolución", systemImage: "clock.arrow.circlepath").frame(height: 18)
+                            Label("Evolution", systemImage: "clock.arrow.circlepath").frame(height: 18)
                         }
                         .buttonStyle(.glass)
                         .tint(model.evolution != nil ? .accentColor : nil)
-                        .help("Ver cómo ha ido cambiando la pieza, del escaneo a la de ahora")
+                        .help("See how the part has been changing, from the scan to the current one")
                     }
                 }
             }
@@ -320,38 +324,38 @@ struct ModelStage: View {
     }
 
     private var depthHelp: String {
-        guard item.manifest.hasAnyDepthFile else { return "Este escaneo no tiene fotos con profundidad (LiDAR o TrueDepth)" }
-        return "Lo que midió el sensor de profundidad de cada foto (TrueDepth, LiDAR), puesto sobre el modelo con la posición "
-            + "de la foto y a la escala de la propia profundidad. Verde: sobre la superficie (≤ 1 mm); amarillo 1–3 mm; "
-            + "naranja 3–8 mm; gris: lo que no es la pieza (mesa, hoja) o ruido"
+        guard item.manifest.hasAnyDepthFile else { return "This scan has no photos with depth (LiDAR or TrueDepth)" }
+        return "What the depth sensor measured in each photo (TrueDepth, LiDAR), placed on the model using the photo's "
+            + "position and at the scale of the depth itself. Green: on the surface (≤ 1 mm); yellow 1–3 mm; "
+            + "orange 3–8 mm; gray: what isn't the part (table, sheet) or noise"
     }
 
-    /// Leyenda con el reparto de los puntos por distancia a la malla.
+    /// Legend with the distribution of points by distance to the mesh.
     @ViewBuilder private var depthLegend: some View {
         if depthBusy {
-            HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Calculando puntos…") }.font(.caption2)
+            HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Computing points…") }.font(.caption2)
         } else if let c = depthCloud, depthCloudKey == layersKey {
             let n = Double(max(1, c.points.count))
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(c.points.count.formatted()) puntos · \(c.shots) fotos · \(c.sources.map(\.displayName).joined(separator: ", "))")
+                Text("\(c.points.count.formatted()) points · \(c.shots) photos · \(c.sources.map(\.displayName).joined(separator: ", "))")
                 HStack(spacing: 8) {
                     ForEach(DepthPointCloud.Band.allCases, id: \.self) { band in
                         HStack(spacing: 3) {
                             Circle().fill(Color(nsColor: LayerEntities.depthColor(band))).frame(width: 7, height: 7)
-                            Text(String(format: "%.0f %%", Double(c.count(band)) / n * 100))
+                            Text(String(format: "%.0f%%", Double(c.count(band)) / n * 100))
                         }
                     }
                 }
-                if let mm = c.medianDistanceMillimeters { Text(String(format: "Mediana sobre la pieza: %.2f mm", mm)) }
+                if let mm = c.medianDistanceMillimeters { Text(String(format: "Median on the part: %.2f mm", mm)) }
                 if let d = c.differenceFromCurrentScale, abs(d) > 0.005 {
-                    Text(String(format: "Su escala difiere %+.1f %% de la vigente", d * 100)).foregroundStyle(.orange)
+                    Text(String(format: "Its scale differs %+.1f%% from the current one", d * 100)).foregroundStyle(.orange)
                 }
             }
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.secondary)
             .padding(.leading, 22)
         } else if depthCloudKey == layersKey {
-            Text("Sin puntos: faltan las poses de esas fotos").font(.caption2).foregroundStyle(.secondary).padding(.leading, 22)
+            Text("No points: the poses of those photos are missing").font(.caption2).foregroundStyle(.secondary).padding(.leading, 22)
         }
     }
 
@@ -380,11 +384,11 @@ struct ModelStage: View {
             .help(help)
     }
 
-    // MARK: Carga
+    // MARK: Loading
 
     struct MarkKey: Hashable { var point: SIMD3<Double>?; var layers: LayersKey; var loaded: Bool }
 
-    /// Punto señalado desde «Qué revisar» (mm del STL → modelo).
+    /// Point flagged from "What to check" (STL mm → model).
     private func buildMark() async {
         guard let p = model.stageMark, let loaded else { mark = nil; return }
         let folder = item.folder
@@ -404,7 +408,7 @@ struct ModelStage: View {
             previewChange = shown.change
             previewKey = key
         }
-        // El siguiente, por adelantado.
+        // The next one, ahead of time.
         if model.evolution != nil, let next = nextPreview(after: key), !Task.isCancelled { _ = await prepared(next) }
     }
 
@@ -434,7 +438,7 @@ struct ModelStage: View {
         let entity: ModelEntity? = if let change { try? await MeshEntityBuilder.change(change) } else { try? await MeshEntityBuilder.isolated(mesh) }
         guard let entity, !Task.isCancelled else { return nil }
         let shown = Prepared(entity: ModelEntityBox(entity: entity), rays: rays, change: change)
-        // El borrador en vivo cambia cada segundo: no se guarda.
+        // The live draft changes every second: it is not saved.
         if source != .draft {
             previewCache.append((key, shown))
             if previewCache.count > 8 { previewCache.removeFirst() }
@@ -442,7 +446,7 @@ struct ModelStage: View {
         return shown
     }
 
-    /// Un momento cada segundo y pico, sin adelantarse a lo que ya se ve.
+    /// One moment every second or so, without getting ahead of what is already visible.
     private func playEvolution() async {
         while model.evolution?.playing == true, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(1300))
@@ -453,12 +457,12 @@ struct ModelStage: View {
     }
 
     private func loadMesh() async {
-        // La malla anterior, y los puntos marcados sobre ella, no valen para la nueva.
+        // The previous mesh, and the points marked on it, are not valid for the new one.
         loaded = nil; render = nil; textured = nil; shaded = nil; coverage = nil; isolatedEntity = nil; isolatedTextured = nil; isolatedRays = nil; loadError = nil
         model.pickedPoints = []
         guard !model.selectedIsReconstructing else { return }
         guard item.hasModel, let url = ReconOutputs.objURL(for: item.folder) else { return }
-        // Volver a la pestaña Modelo (o a un escaneo recién visto) no vuelve a leer ni a construir la malla.
+        // Returning to the Model tab (or to a recently seen scan) does not read or build the mesh again.
         let key = meshKey
         if let hit = model.viewerCache.mesh(key) {
             await setInitialOrbit(hit.loaded, key: key)
@@ -481,7 +485,7 @@ struct ModelStage: View {
         }
     }
 
-    /// El modelo aparece ya de pie sobre su base; al preparar la pieza se afina (`guides.orbit`).
+    /// The model appears already standing on its base; it is refined when the part is prepared (`guides.orbit`).
     private func setInitialOrbit(_ m: LoadedModel, key: MeshKey) async {
         guard orbitKey != key else { return }
         let manifest = item.manifest
@@ -520,7 +524,7 @@ struct ModelStage: View {
                                                            isolatedRays: isolatedRays, guides: guides))
             }
         }
-        // Una sola preparación para todo lo de la pieza que se imprime: forma, textura, caja y cama.
+        // A single preparation for everything about the part that gets printed: shape, texture, box and bed.
         if data.crop?.enabled == true,
            let (views, rays) = await offMain(work: { ViewerLayers.printedViews(folder: folder).map { ($0, RayMesh(mesh: $0.mesh)) } }),
            let entity = try? await MeshEntityBuilder.isolated(views.mesh), !Task.isCancelled {
@@ -534,7 +538,7 @@ struct ModelStage: View {
                 let model = LoadedModel(obj: obj, rays: rays, center: (b.min + b.max) / 2, radius: max(1e-4, simd_length(b.max - b.min) / 2))
                 if let built = try? await MeshEntityBuilder.entities(for: model),
                    let underlay = try? await MeshEntityBuilder.isolated(views.underlay), !Task.isCancelled {
-                    // Debajo de la textura, la pieza que se imprime en gris (tapa de la base, huecos cerrados).
+                    // Under the texture, the part that gets printed in gray (base cap, closed holes).
                     built.textured.addChild(underlay)
                     texturedSource = built.textured
                     isolatedTextured = ModelEntityBox(entity: built.textured.clone(recursive: true))
@@ -557,7 +561,7 @@ struct ModelStage: View {
         isolatedCoverage = ModelEntityBox(entity: entity)
     }
 
-    /// Vistas rápidas, como en un programa de CAD.
+    /// Quick views, as in a CAD program.
     private var viewPresets: some View {
         GlassEffectContainer(spacing: 4) {
             HStack(spacing: 4) {
@@ -566,7 +570,7 @@ struct ModelStage: View {
                         Text(p.title).font(.caption.weight(.medium)).frame(minWidth: 34)
                     }
                     .buttonStyle(.glass)
-                    .help("Vista \(p.title.lowercased())")
+                    .help("View: \(p.title.lowercased())")
                 }
             }
         }
@@ -612,20 +616,20 @@ struct ModelStage: View {
     }
 }
 
-/// Trabajo pesado fuera del hilo principal que se cancela con la tarea que lo espera. Con `Task.detached` a secas, al pasar por varios
-/// escaneos seguidos todos seguían preparándose hasta el final para tirar el resultado.
+/// Heavy work off the main thread that is cancelled along with the task awaiting it. With plain `Task.detached`, when going
+/// through several scans in a row they all kept preparing to the end only to throw away the result.
 func offMain<T: Sendable>(_ priority: TaskPriority = .userInitiated, work: @escaping @Sendable () -> T) async -> T {
     let task = Task.detached(priority: priority, operation: work)
     return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
 }
 
-/// Envoltorios para pasar entidades por `@State` sin exigir `Sendable`.
+/// Wrappers to pass entities through `@State` without requiring `Sendable`.
 struct EntityBox { let entity: Entity }
 struct ModelEntityBox { let entity: ModelEntity }
 
-/// Lo que el visor ya cargó de los últimos escaneos: volver a la pestaña Modelo era leer el OBJ dos veces, recortarlo,
-/// construir las entidades y la textura (en el hilo principal) cada vez. Se guardan los originales y se enseñan copias
-/// (comparten malla y materiales).
+/// What the viewer already loaded from the latest scans: returning to the Model tab meant reading the OBJ twice, cropping
+/// it and building the entities and the texture (on the main thread) every time. The originals are kept and copies are
+/// shown (they share mesh and materials).
 @MainActor
 final class ViewerCache {
     struct Mesh {
@@ -642,7 +646,7 @@ final class ViewerCache {
         let guides: BedGuides?
     }
 
-    /// Mallas grandes (cientos de MB con la textura): solo las dos últimas.
+    /// Large meshes (hundreds of MB with the texture): only the last two.
     private let capacity = 2
     private var meshes: [(key: ModelStage.MeshKey, value: Mesh)] = []
     private var layerEntries: [(key: ModelStage.LayersKey, value: Layers)] = []
@@ -651,7 +655,7 @@ final class ViewerCache {
 
     func clear() { meshes = []; layerEntries = []; clouds = [] }
 
-    /// Los puntos de profundidad de los últimos escaneos (unos 2 MB cada uno; calcularlos lee todos los mapas).
+    /// The depth points of the latest scans (about 2 MB each; computing them reads all the maps).
     func cloud(_ key: ModelStage.LayersKey) -> DepthPointCloud? { clouds.first { $0.key == key }?.value }
     func store(_ key: ModelStage.LayersKey, cloud: DepthPointCloud) {
         clouds.removeAll { $0.key.mesh.session == key.mesh.session }
@@ -675,29 +679,29 @@ final class ViewerCache {
     }
 }
 
-// MARK: - Piezas del escenario
+// MARK: - Stage pieces
 
-/// Sin modelo todavía: qué hacer.
+/// No model yet: what to do.
 struct EmptyModelView: View {
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
 
     var body: some View {
         ContentUnavailableView {
-            Label("Aún no hay modelo", systemImage: "cube.transparent")
+            Label("No model yet", systemImage: "cube.transparent")
         } description: {
             Text(item.manifest.captureFinishedAt == nil && item.manifest.guided != nil
-                 ? "La captura sigue en marcha en el iPhone. Al pulsar «Terminar», el Mac la procesa sola."
-                 : "«Procesar» hace todo: poda, reconstrucción, escala, recorte de la pieza y STL.")
+                 ? "The capture is still running on the iPhone. When you tap “Finish”, the Mac processes it on its own."
+                 : "“Process” does everything: pruning, reconstruction, scale, part crop and STL.")
         } actions: {
-            Button { model.process(item.id) } label: { Label("Procesar", systemImage: "wand.and.sparkles") }
+            Button { model.process(item.id) } label: { Label("Process", systemImage: "wand.and.sparkles") }
                 .buttonStyle(.glassProminent)
                 .disabled(item.manifest.activeShots.count < 3 || model.isQueuedOrProcessing(item.id))
         }
     }
 }
 
-/// Progreso mientras se procesa o reconstruye la sesión que se está viendo.
+/// Progress while the session on screen is processed or reconstructed.
 struct ProcessingCard: View {
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
@@ -707,18 +711,18 @@ struct ProcessingCard: View {
             Image(systemName: "cube.transparent")
                 .font(.system(size: 44, weight: .light))
                 .foregroundStyle(.tint)
-            // Sin pulso infinito: la barra de progreso ya dice que trabaja y la animación costaba hilo principal mientras
-            // se procesa (que es cuando más falta hace que la app responda).
-            Text(model.autoRunningID == item.id ? "Procesando" : "Reconstruyendo").font(.title2.weight(.semibold))
+            // No endless pulse: the progress bar already says it is working, and the animation cost main thread time during
+            // processing (which is when the app most needs to respond).
+            Text(model.autoRunningID == item.id ? "Processing" : "Reconstructing").font(.title2.weight(.semibold))
             ProgressView(value: model.progress).frame(width: 280)
-            Text(model.stage ?? "Preparando…").font(.callout).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
+            Text(model.stage ?? "Preparing…").font(.callout).foregroundStyle(.secondary).lineLimit(2).multilineTextAlignment(.center)
             if let r = model.remaining, model.autoRunningID == nil {
-                Text("quedan ~\(Duration.seconds(r).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow)))")
+                Text("~\(Duration.seconds(r).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .narrow))) left")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Button(role: .destructive) {
                 if model.autoRunningID == item.id { model.cancelProcessing(item.id) } else { model.cancelRecon() }
-            } label: { Label("Detener", systemImage: "stop.fill") }
+            } label: { Label("Stop", systemImage: "stop.fill") }
             .buttonStyle(.glass)
         }
         .padding(28)
@@ -727,15 +731,15 @@ struct ProcessingCard: View {
     }
 }
 
-/// Medidas de la pieza y distancia entre los puntos marcados.
+/// Part measurements and distance between the marked points.
 struct InfoCapsule: View {
     let item: StudioModel.SessionItem
     let points: [SIMD3<Float>]
-    /// Ancho del visor.
+    /// Viewer width.
     let width: CGFloat
 
     var body: some View {
-        // En una ventana estrecha, primero sobra la fuente de la escala (está en el inspector): las medidas, nunca.
+        // In a narrow window, the first thing to go is the scale source (it's in the inspector): the measurements, never.
         let showSource = width >= (points.isEmpty ? 440 : 590)
         let scale = item.manifest.effectiveScale
         return HStack(spacing: 14) {
@@ -744,7 +748,7 @@ struct InfoCapsule: View {
                       systemImage: "ruler")
             }
             if showSource || scale.source == .none {
-                Label(scale.source == .none ? "Sin escala" : StudioModel.scaleName(scale.source),
+                Label(scale.source == .none ? "No scale" : StudioModel.scaleName(scale.source),
                       systemImage: scale.source == .none ? "exclamationmark.triangle" : "checkmark.seal")
                     .foregroundStyle(scale.source == .none ? .orange : .secondary)
             }
@@ -752,7 +756,7 @@ struct InfoCapsule: View {
                 Label(String(format: "A–B %.2f mm", Calibration.millimeters(between: points[0], and: points[1], factor: scale.factor)),
                       systemImage: "arrow.left.and.right")
             } else if points.count == 1 {
-                Text("Marca el punto B").foregroundStyle(.secondary)
+                Text("Mark point B").foregroundStyle(.secondary)
             }
         }
         .font(.callout.monospacedDigit())
@@ -766,10 +770,10 @@ struct CoverageLegend: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            if busy { ProgressView().controlSize(.small); Text("Calculando…") }
-            legend(.red, "Sin fotos")
-            legend(.orange, "1–2 cámaras")
-            legend(.green, "3 o más")
+            if busy { ProgressView().controlSize(.small); Text("Computing…") }
+            legend(.red, "No photos")
+            legend(.orange, "1–2 cameras")
+            legend(.green, "3 or more")
         }
         .font(.caption)
         .padding(.horizontal, 12).padding(.vertical, 7)
@@ -781,12 +785,12 @@ struct CoverageLegend: View {
     }
 }
 
-// MARK: - Entidades de las capas
+// MARK: - Layer entities
 
 @MainActor
 enum LayerEntities {
-    /// Pirámides de visión de las cámaras (abiertas, por las dos caras).
-    /// Malla de un color, sin luz (guías del visor).
+    /// Camera view pyramids (open, seen from both sides).
+    /// Single-color, unlit mesh (viewer guides).
     static func flat(_ mesh: TriangleMesh, color: NSColor) -> ModelEntity? {
         guard !mesh.indices.isEmpty else { return nil }
         var d = MeshDescriptor(name: "guide")
@@ -839,8 +843,8 @@ enum LayerEntities {
         }
     }
 
-    /// Nube de puntos de profundidad: un tetraedro diminuto por punto, una malla por color (miles de esferas sueltas
-    /// serían demasiadas entidades).
+    /// Depth point cloud: a tiny tetrahedron per point, one mesh per color (thousands of separate spheres would be too many
+    /// entities).
     static func depthCloud(_ cloud: DepthPointCloud, size: Float) -> [Entity] {
         var out: [Entity] = []
         let corners: [SIMD3<Float>] = [[1, 1, 1], [1, -1, -1], [-1, 1, -1], [-1, -1, 1]].map { $0 * size }
@@ -879,7 +883,7 @@ enum LayerEntities {
         }
     }
 
-    /// Cilindro translúcido del volumen de la pieza, con aros en la base y arriba.
+    /// Translucent cylinder of the part volume, with hoops at the base and top.
     static func crop(_ crop: CropVolume) -> Entity {
         let root = Entity()
         let axis = SIMD3<Float>(crop.axisD), base = SIMD3<Float>(crop.axisP)

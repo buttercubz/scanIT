@@ -1,29 +1,29 @@
 import Foundation
 import ScanCore
 
-/// Lo que está haciendo la IA conectada por MCP, para que la app lo enseñe en vivo (`exports/ai_activity.json`). El
-/// servidor MCP es otro proceso: lo escribe en la carpeta del escaneo y la app lo lee en cuanto cambia.
+/// What the AI connected over MCP is doing, so the app can show it live (`exports/ai_activity.json`). The MCP server is
+/// another process: it writes it in the scan folder and the app reads it as soon as it changes.
 public struct AIActivity: Codable, Sendable, Equatable {
     public struct Step: Codable, Sendable, Equatable, Identifiable {
         public var id: Int
         public var tool: String
-        /// Qué hace, en una frase para el usuario.
+        /// What it is doing, in one sentence for the user.
         public var title: String
-        /// Por qué, si lo dijo.
+        /// Why, if it said.
         public var reason: String?
         public var startedAt: Date
         public var finishedAt: Date?
         public var failed: Bool
-        /// Avance o resultado, en una línea.
+        /// Progress or result, in one line.
         public var detail: String?
         public var look: AssistantToolbox.Look?
-        /// Imagen que vio (archivo dentro de `exports/ai_activity/`).
+        /// Image it saw (file inside `exports/ai_activity/`).
         public var image: String?
     }
 
-    /// Programa conectado ("claude-code", "codex", "gemini-cli"…).
+    /// Connected program ("claude-code", "codex", "gemini-cli"…).
     public var client: String
-    /// Proceso del servidor: si ya no existe, lo que quedara a medias no sigue.
+    /// Server process: if it no longer exists, whatever was left halfway does not continue.
     public var process: Int32
     public var steps: [Step]
     public var updatedAt: Date
@@ -36,61 +36,61 @@ public struct AIActivity: Codable, Sendable, Equatable {
         return try? ScanJSON.decoder().decode(AIActivity.self, from: data)
     }
 
-    /// Trabajando ahora mismo, o hace un momento (entre llamada y llamada el LLM piensa).
+    /// Working right now, or a moment ago (between calls the LLM is thinking).
     public func isLive(now: Date = Date()) -> Bool {
         guard kill(process, 0) == 0 || errno == EPERM else { return false }
         return steps.last?.finishedAt == nil || now.timeIntervalSince(updatedAt) < 90
     }
 
-    /// Nombre para enseñar.
+    /// Display name.
     public var clientName: String { Self.displayName(client) }
     static func displayName(_ raw: String) -> String {
         let c = raw.lowercased()
         return c.contains("claude") ? "Claude" : c.contains("codex") || c.contains("openai") || c.contains("gpt") ? "Codex" : c.contains("gemini") ? "Gemini"
-            : c.contains("cursor") ? "Cursor" : raw.isEmpty ? "La IA" : raw
+            : c.contains("cursor") ? "Cursor" : raw.isEmpty ? "The AI" : raw
     }
 
-    /// La misma frase para todas las herramientas: lo que ve el usuario, sin nombres internos.
+    /// The same phrase for all tools: what the user sees, without internal names.
     public static func title(_ tool: String, _ args: JSONValue) -> String {
         func photos(_ key: String) -> String { (args[key]?.array ?? []).compactMap(\.int).map { "#\($0)" }.joined(separator: ", ") }
         let explicit = args["title"]?.string.flatMap { $0.isEmpty ? nil : $0 }
         return switch tool {
-        case "get_session_context", "get_diagnostics", "list_photos": "Leyendo los datos del escaneo"
-        case "get_photos", "get_part_photos": "Mirando las fotos \(photos("indices"))"
-        case "face_photo": "Midiendo una cara en la foto"
-        case "zoom_photo": "Mirando un detalle de cerca"
-        case "locate_points": "Midiendo puntos entre fotos"
-        case "section_part": "Cortando la pieza para medirla"
-        case "render_view", "view_part", "render_region", "inspect_print_mesh": "Mirando la pieza en 3D"
-        case "request_photos": "Pidiendo las fotos que faltan"
-        case "find_defects": "Buscando bultos y hoyos"
-        case "inspect_topology": "Comprobando si se puede imprimir"
-        case "compare_with_photos": "Comparando la pieza con las fotos"
-        case "compare_with_depth": "Comparando la pieza con el sensor de profundidad"
-        case "measure_features", "check_known_dimensions": "Midiendo la pieza"
-        case "modeling_guide": "Preparando el modelo exacto"
-        case "build_model": "Dibujando el modelo exacto"
-        case "edit_model": "Cambiando el modelo exacto"
-        case "get_model", "list_edits": "Repasando lo hecho"
-        case "fit_model": "Ajustando las medidas a las fotos"
-        case "apply_model": explicit ?? "Aplicando el modelo exacto"
-        case "import_model": explicit ?? "Trayendo una malla hecha fuera"
-        case "use_model": "Cambiando de versión"
-        case "set_scale": "Corrigiendo la escala"
-        case "apply_print_fix", "edit_mesh", "perfect_shape": explicit ?? "Retocando la pieza"
-        case "clean_remnants": explicit ?? "Quitando restos de hoja y mesa"
-        case "set_crop": "Cambiando el recorte"
-        case "add_known_dimension": "Guardando una medida real"
-        case "undo_edit": "Deshaciendo un cambio"
-        case "export_part": "Preparando el archivo para imprimir"
-        case "request_processing": "Pidiendo volver a procesar"
-        case "report_findings": "Resumiendo qué hay que revisar"
+        case "get_session_context", "get_diagnostics", "list_photos": "Reading the scan data"
+        case "get_photos", "get_part_photos": "Looking at photos \(photos("indices"))"
+        case "face_photo": "Measuring a face in the photo"
+        case "zoom_photo": "Looking closely at a detail"
+        case "locate_points": "Measuring points between photos"
+        case "section_part": "Sectioning the part to measure it"
+        case "render_view", "view_part", "render_region", "inspect_print_mesh": "Looking at the part in 3D"
+        case "request_photos": "Asking for the missing photos"
+        case "find_defects": "Looking for bumps and dents"
+        case "inspect_topology": "Checking whether it can be printed"
+        case "compare_with_photos": "Comparing the part with the photos"
+        case "compare_with_depth": "Comparing the part with the depth sensor"
+        case "measure_features", "check_known_dimensions": "Measuring the part"
+        case "modeling_guide": "Preparing the exact model"
+        case "build_model": "Drawing the exact model"
+        case "edit_model": "Changing the exact model"
+        case "get_model", "list_edits": "Reviewing what was done"
+        case "fit_model": "Fitting the measurements to the photos"
+        case "apply_model": explicit ?? "Applying the exact model"
+        case "import_model": explicit ?? "Bringing in a mesh made elsewhere"
+        case "use_model": "Switching versions"
+        case "set_scale": "Correcting the scale"
+        case "apply_print_fix", "edit_mesh", "perfect_shape": explicit ?? "Touching up the part"
+        case "clean_remnants": explicit ?? "Removing sheet and table remnants"
+        case "set_crop": "Changing the crop"
+        case "add_known_dimension": "Saving a real measurement"
+        case "undo_edit": "Undoing a change"
+        case "export_part": "Preparing the file for printing"
+        case "request_processing": "Asking to process again"
+        case "report_findings": "Summarizing what to check"
         default: explicit ?? tool
         }
     }
 }
 
-/// Escribe la actividad de un escaneo (solo el servidor MCP).
+/// Writes the activity of a scan (MCP server only).
 public final class AIActivityRecorder: @unchecked Sendable {
     public var client = ""
     private let lock = NSLock()
@@ -101,7 +101,7 @@ public final class AIActivityRecorder: @unchecked Sendable {
     private func change(_ folder: SessionFolder, _ body: (inout AIActivity) -> Void) {
         lock.withLock {
             var a = activities[folder.root] ?? AIActivity.load(folder) ?? AIActivity(client: client, process: getpid(), steps: [], updatedAt: Date())
-            // Lo que otro servidor dejó a medias ya no va a terminar.
+            // What another server left halfway will not finish now.
             if a.process != getpid() { for i in a.steps.indices where a.steps[i].finishedAt == nil { a.steps[i].finishedAt = a.updatedAt } }
             (a.client, a.process) = (client, getpid())
             body(&a)
@@ -126,8 +126,8 @@ public final class AIActivityRecorder: @unchecked Sendable {
         change(folder) { a in if let i = a.steps.lastIndex(where: { $0.id == id }) { a.steps[i].detail = text } }
     }
 
-    /// - Parameter outcome: el resultado en palabras para el usuario. El texto de las herramientas es para el LLM: solo se
-    ///   enseña si falló, para saber por qué.
+    /// - Parameter outcome: the result in words for the user. The tools' text is for the LLM: it is shown only if it
+    ///   failed, to know why.
     public func end(_ folder: SessionFolder, _ id: Int, parts: [ContentPart], failed: Bool, look: AssistantToolbox.Look?, outcome: String? = nil) {
         let text = outcome ?? (failed ? parts.compactMap { if case .text(let t) = $0 { t } else { nil } }.first ?? "" : "")
         let image = parts.compactMap { part -> (Data, String)? in if case .image(let d, let type) = part { (d, type) } else { nil } }.first
@@ -137,7 +137,7 @@ public final class AIActivityRecorder: @unchecked Sendable {
             try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             name = "\(id).\(image.1.hasSuffix("png") ? "png" : "jpg")"
             try? image.0.write(to: directory.appending(path: name!), options: .atomic)
-            // Solo las últimas: son para mirar, no un archivo.
+            // Only the latest ones: they are for looking at, not an archive.
             let files = ((try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [])
                 .compactMap { u in Int(u.deletingPathExtension().lastPathComponent).map { (u, $0) } }.sorted { $0.1 > $1.1 }
             for f in files.dropFirst(24) { try? FileManager.default.removeItem(at: f.0) }

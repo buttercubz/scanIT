@@ -2,7 +2,7 @@ import Foundation
 import ScanCore
 import simd
 
-/// Ata una cota conocida a los rasgos que mide: guarda sus referencias en coordenadas del modelo.
+/// Ties a known dimension to the features it measures: stores their references in model coordinates.
 public enum DimensionMatcher {
     public static func apply(dimension: String, features ids: [String], context: Diagnostics.Context) throws {
         let f = context.report.features
@@ -10,7 +10,7 @@ public enum DimensionMatcher {
         var anchors: [Vector3] = []
         for id in ids {
             if let c = f.cylinders.first(where: { $0.id == id }) {
-                // Un punto sobre la superficie del cilindro (el comprobador busca el cilindro más cercano a él).
+                // A point on the cylinder surface (the checker looks for the cylinder closest to it).
                 let axis = c.axis.simd
                 let helper: SIMD3<Double> = abs(axis.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
                 let u = simd_normalize(simd_cross(axis, helper))

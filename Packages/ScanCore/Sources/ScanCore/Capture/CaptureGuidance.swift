@@ -1,38 +1,38 @@
 import Foundation
 import simd
 
-/// Rumbo y elevación de la cámara trasera a partir de la actitud de CoreMotion.
+/// Heading and elevation of the back camera from the CoreMotion attitude.
 ///
-/// No se usan los ángulos de Euler de `CMAttitude` (`yaw`): con el iPhone en vertical, que es justo como se
-/// sostiene para el anillo bajo, el cabeceo vale ±90° y la guiñada queda indeterminada (bloqueo de cardán).
-/// Aquí el rumbo sale de proyectar sobre el suelo el eje óptico y el borde superior del teléfono, que juntos
-/// siempre dan una dirección horizontal bien definida, mire la cámara al horizonte o en picado.
+/// The `CMAttitude` Euler angles (`yaw`) are not used: with the iPhone upright, which is exactly how it is held for the low
+/// ring, pitch is ±90° and yaw is undetermined (gimbal lock). Here the heading comes from projecting the optical axis and
+/// the top edge of the phone onto the floor, which together always give a well-defined horizontal direction, whether the
+/// camera looks at the horizon or steeply down.
 public enum DeviceHeading {
     public struct Result: Sendable, Equatable {
-        /// Rumbo en grados [0, 360) sobre el plano horizontal, respecto al eje X del marco de referencia.
+        /// Heading in degrees [0, 360) on the horizontal plane, relative to the X axis of the reference frame.
         public var headingDegrees: Double
-        /// Elevación del eje óptico sobre el horizonte (negativo = picado).
+        /// Elevation of the optical axis above the horizon (negative = looking down).
         public var elevationDegrees: Double
     }
 
     /// - Parameters:
-    ///   - rows: filas de `CMAttitude.rotationMatrix` ((m11, m12, m13), (m21, m22, m23), (m31, m32, m33)),
-    ///     con un marco de referencia de Z vertical (`xArbitraryZVertical`).
-    ///   - gravity: `CMDeviceMotion.gravity` en el marco del dispositivo. Sirve para la elevación y para saber
-    ///     en qué sentido transforma la matriz (referencia → dispositivo o al revés) sin depender de la convención.
-    ///   - frontCamera: se fotografía con la cámara frontal (TrueDepth), que mira por el lado de la pantalla: sin esto,
-    ///     con la pantalla hacia la pieza la inclinación saldría al revés (mirar en picado contaría como mirar hacia arriba).
+    ///   - rows: rows of `CMAttitude.rotationMatrix` ((m11, m12, m13), (m21, m22, m23), (m31, m32, m33)),
+    ///     with a vertical-Z reference frame (`xArbitraryZVertical`).
+    ///   - gravity: `CMDeviceMotion.gravity` in the device frame. Used for the elevation and to know
+    ///     in which direction the matrix transforms (reference → device or the reverse) without depending on the convention.
+    ///   - frontCamera: shooting with the front camera (TrueDepth), which looks out the screen side: without this,
+    ///     with the screen toward the part the tilt would come out reversed (looking down would count as looking up).
     public static func compute(rows: (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>), gravity: SIMD3<Double>,
                                frontCamera: Bool = false) -> Result? {
         let gLength = simd_length(gravity)
         guard gLength > 1e-6 else { return nil }
         let g = gravity / gLength
-        // Gravedad en el marco de referencia: (0, 0, −1). Si la matriz lleva referencia → dispositivo,
-        // g = −(tercera columna); si lleva dispositivo → referencia, g = −(tercera fila).
+        // Gravity in the reference frame: (0, 0, −1). If the matrix goes reference → device, g = −(third column); if it
+        // goes device → reference, g = −(third row).
         let column3 = SIMD3(rows.0.z, rows.1.z, rows.2.z)
         let row3 = rows.2
         let referenceToDevice = simd_dot(-column3, g) >= simd_dot(-row3, g)
-        // Ejes Y (borde superior) y Z (sale de la pantalla) del dispositivo, en el marco de referencia.
+        // Device Y (top edge) and Z (out of the screen) axes, in the reference frame.
         let top: SIMD3<Double>, screen: SIMD3<Double>
         if referenceToDevice {
             top = rows.1
@@ -41,10 +41,10 @@ public enum DeviceHeading {
             top = SIMD3(rows.0.y, rows.1.y, rows.2.y)
             screen = SIMD3(rows.0.z, rows.1.z, rows.2.z)
         }
-        let camera = frontCamera ? screen : -screen // la trasera mira por −Z; la frontal, por +Z
+        let camera = frontCamera ? screen : -screen // the back camera looks along −Z; the front one, along +Z
         let sinElevation = max(-1, min(1, camera.z))
         let cosElevation = (1 - sinElevation * sinElevation).squareRoot()
-        // En picado, el borde superior apunta hacia delante; mirando hacia arriba, hacia atrás.
+        // Looking down, the top edge points forward; looking up, backward.
         let forward = SIMD2(camera.x, camera.y) * cosElevation + SIMD2(top.x, top.y) * -sinElevation
         guard simd_length(forward) > 1e-6 else { return nil }
         var heading = atan2(forward.y, forward.x) * 180 / .pi
@@ -52,13 +52,13 @@ public enum DeviceHeading {
         return Result(headingDegrees: heading >= 360 ? 0 : heading, elevationDegrees: asin(sinElevation) * 180 / .pi)
     }
 
-    /// Diferencia de rumbo `heading − reference` normalizada a [0, 360).
+    /// Heading difference `heading − reference` normalized to [0, 360).
     public static func relative(_ heading: Double, to reference: Double) -> Double {
         let d = (heading - reference).truncatingRemainder(dividingBy: 360)
         return d < 0 ? d + 360 : d
     }
 
-    /// Sector de 0 a `count − 1` que contiene un rumbo relativo.
+    /// Sector from 0 to `count − 1` containing a relative heading.
     public static func sector(of relativeDegrees: Double, count: Int) -> Int {
         guard count > 0 else { return 0 }
         let step = 360.0 / Double(count)
@@ -66,57 +66,57 @@ public enum DeviceHeading {
     }
 }
 
-/// Disparo libre (modo manual con TrueDepth): sin anillos ni sectores, cada foto nueva tiene que mirar la pieza desde una
-/// dirección a más de `minimumSeparationDegrees` de todas las anteriores. Se pasa el teléfono alrededor de la pieza,
-/// parándose un momento en cada vista, y dispara solo; quedarse quieto donde ya hay foto no repite.
+/// Free shooting (manual mode with TrueDepth): no rings or sectors, each new photo has to look at the part from a direction
+/// more than `minimumSeparationDegrees` from all the previous ones. You pass the phone around the part, pausing a moment at
+/// each view, and it shoots on its own; holding still where there is already a photo does not repeat it.
 public enum FreeViews {
-    /// 20°: unas 60 vistas cubren la media esfera de arriba, como la cúpula guiada, y vecinas que se solapan de sobra.
+    /// 20°: about 60 views cover the upper hemisphere, like the guided dome, with neighbors that overlap amply.
     public static let minimumSeparationDegrees = 20.0
 
-    /// Dirección de vista (unitaria) para un rumbo relativo y una elevación, en grados.
+    /// View direction (unit) for a relative heading and an elevation, in degrees.
     public static func direction(yawDegrees: Double, elevationDegrees: Double) -> SIMD3<Double> {
         let y = yawDegrees * .pi / 180, e = elevationDegrees * .pi / 180
         return SIMD3(cos(e) * cos(y), cos(e) * sin(y), sin(e))
     }
 
-    /// Ángulo en grados hasta la vista más cercana; `nil` si aún no hay ninguna.
+    /// Angle in degrees to the closest view; `nil` if there is none yet.
     public static func nearestSeparationDegrees(from d: SIMD3<Double>, to views: [SIMD3<Double>]) -> Double? {
         guard let best = views.map({ simd_dot($0, d) }).max() else { return nil }
         return acos(max(-1, min(1, best))) * 180 / .pi
     }
 
-    /// La dirección `d` aún no tiene foto: está a más de `minimumSeparationDegrees` de todas.
+    /// Direction `d` has no photo yet: it is more than `minimumSeparationDegrees` from all of them.
     public static func isNew(_ d: SIMD3<Double>, among views: [SIMD3<Double>], minimumSeparationDegrees: Double = minimumSeparationDegrees) -> Bool {
         (nearestSeparationDegrees(from: d, to: views) ?? .infinity) >= minimumSeparationDegrees
     }
 }
 
-/// Disparo automático: dispara solo cuando el teléfono está quieto y la dirección actual aún no tiene foto.
-/// Así se recorre un anillo sin tocar la pantalla (cada toque mueve el teléfono y es una fuente de fotos movidas).
+/// Automatic shutter: shoots only when the phone is still and the current direction has no photo yet. That way you go
+/// around a ring without touching the screen (each tap moves the phone and is a source of blurry photos).
 public struct AutoShutter: Sendable {
     public struct Configuration: Sendable, Equatable {
-        /// Velocidad angular máxima (rad/s) para considerar el teléfono quieto.
+        /// Maximum angular speed (rad/s) to consider the phone still.
         public var maxRotationRate = 0.10
-        /// Aceleración del usuario máxima (g).
+        /// Maximum user acceleration (g).
         public var maxAcceleration = 0.05
-        /// Tiempo que debe llevar quieto antes de disparar.
+        /// Time it must have been still before shooting.
         public var steadySeconds = 0.35
-        /// Separación mínima entre disparos automáticos.
+        /// Minimum gap between automatic shots.
         public var minimumInterval = 1.0
 
         public init() {}
 
-        /// Giro máximo para que una foto con exposición `exposureSeconds` no se mueva más de `blurPixels` píxeles con la
-        /// focal `focalPixels` de la foto (a 48 MP, 8 px equivalen a 4 px a 12 MP). Entre 0,04 y 0,10 rad/s.
+        /// Maximum rotation so that a photo with `exposureSeconds` exposure does not blur more than `blurPixels` pixels
+        /// with the photo's focal length `focalPixels` (at 48 MP, 8 px equal 4 px at 12 MP). Between 0.04 and 0.10 rad/s.
         public mutating func limitMotionBlur(exposureSeconds: Double, focalPixels: Double, blurPixels: Double = 8) {
             guard exposureSeconds > 0, focalPixels > 0 else { return }
             maxRotationRate = min(0.10, max(0.04, blurPixels / (focalPixels * exposureSeconds)))
         }
 
-        /// Disparo libre (TrueDepth): el teléfono se sostiene al revés y sin ver la pantalla, y con el límite normal
-        /// (≈ 4°/s durante 0,35 s a 1/24 s) tardaba de 13 a 60 s por foto. Aquí manda solo la nitidez: el giro que deja
-        /// la foto con menos de `blurPixels` de trepidación, hasta 0,25 rad/s, con un pulso más breve y algo más de
-        /// aceleración. Sin exposición conocida (antes de la primera foto), 0,15 rad/s.
+        /// Free shooting (TrueDepth): the phone is held the other way round and without seeing the screen, and with the
+        /// normal limit (≈ 4°/s for 0.35 s at 1/24 s) it took 13 to 60 s per photo. Here only sharpness rules: the rotation
+        /// that leaves the photo with less than `blurPixels` of shake, up to 0.25 rad/s, with a shorter steady time and
+        /// somewhat more acceleration. With no known exposure (before the first photo), 0.15 rad/s.
         public static func free(exposureSeconds: Double = 0, focalPixels: Double = 0, blurPixels: Double = 8) -> Configuration {
             var c = Configuration()
             c.maxAcceleration = 0.10
@@ -132,10 +132,10 @@ public struct AutoShutter: Sendable {
         public var time: TimeInterval
         public var rotationRate: Double
         public var acceleration: Double
-        /// Sector actual del anillo; `nil` si aún no hay rumbo de referencia.
+        /// Current sector of the ring; `nil` if there is no reference heading yet.
         public var sector: Int?
         public var sectorCovered: Bool
-        /// Hay una captura en curso o la cámara no está lista.
+        /// A capture is in progress or the camera is not ready.
         public var busy: Bool
 
         public init(time: TimeInterval, rotationRate: Double, acceleration: Double, sector: Int?, sectorCovered: Bool, busy: Bool) {
@@ -151,20 +151,20 @@ public struct AutoShutter: Sendable {
     public var configuration: Configuration
     private var steadySince: TimeInterval?
     private var lastFire: TimeInterval?
-    /// Sector del último disparo: evita repetirlo mientras la foto aún no figura en el manifest.
+    /// Sector of the last shot: avoids repeating it while the photo does not yet appear in the manifest.
     private var lastFiredSector: Int?
 
     public init(configuration: Configuration = Configuration()) {
         self.configuration = configuration
     }
 
-    /// Fracción (0…1) del tiempo de espera ya cumplido; útil para dibujar un anillo de progreso.
+    /// Fraction (0…1) of the wait time already elapsed; useful to draw a progress ring.
     public func steadiness(at time: TimeInterval) -> Double {
         guard let steadySince else { return 0 }
         return max(0, min(1, (time - steadySince) / configuration.steadySeconds))
     }
 
-    /// Devuelve `true` cuando toca disparar.
+    /// Returns `true` when it is time to shoot.
     public mutating func update(_ input: Input) -> Bool {
         let steady = input.rotationRate <= configuration.maxRotationRate && input.acceleration <= configuration.maxAcceleration
         if !steady || input.busy {
@@ -182,20 +182,20 @@ public struct AutoShutter: Sendable {
         return true
     }
 
-    /// Olvida el último sector disparado (p. ej. si la foto se descartó por movida y hay que repetirla).
+    /// Forgets the last shot sector (e.g. if the photo was discarded as blurry and has to be retaken).
     public mutating func allowRetry() { lastFiredSector = nil }
 }
 
 
-/// Anillo según la inclinación del teléfono en el modo manual, con histéresis: el anillo marcado coincide con lo que
-/// de verdad se está fotografiando sin tener que cambiarlo a mano, y no parpadea en el límite entre dos.
-/// Solo mueve entre bajo, 45° y superior; «volteada» y «detalle» los elige el usuario.
+/// Ring according to the phone's tilt in manual mode, with hysteresis: the marked ring matches what is really being
+/// photographed without having to change it by hand, and it does not flicker at the boundary between two. It only moves
+/// between low, 45° and top; "flipped" and "detail" are chosen by the user.
 public struct RingFollower: Sendable {
-    /// Límites de inclinación (grados bajo el horizonte, la cámara mirando hacia abajo es negativa).
+    /// Tilt limits (degrees below the horizon, camera looking down is negative).
     public static let lowMidBoundary = -22.0
     public static let midHighBoundary = -57.0
     public var hysteresisDegrees = 5.0
-    /// Tiempo que hay que sostener la nueva inclinación antes de cambiar.
+    /// Time the new tilt must be held before switching.
     public var holdSeconds = 0.8
 
     private var candidate: CaptureRing?
@@ -203,15 +203,15 @@ public struct RingFollower: Sendable {
 
     public init() {}
 
-    /// Anillo nominal para una inclinación, sin histéresis.
+    /// Nominal ring for a tilt, without hysteresis.
     public static func ring(forElevation e: Double) -> CaptureRing {
         e > lowMidBoundary ? .low : e > midHighBoundary ? .mid : .high
     }
 
-    /// Devuelve el anillo al que cambiar, o `nil` si se queda en `current`.
+    /// Returns the ring to switch to, or `nil` if it stays on `current`.
     public mutating func update(elevation e: Double, time: TimeInterval, current: CaptureRing) -> CaptureRing? {
         guard [.low, .mid, .high].contains(current) else { candidate = nil; return nil }
-        // Para salir del anillo actual hay que pasar el límite con margen.
+        // To leave the current ring the limit must be crossed with some margin.
         let h = hysteresisDegrees
         let target: CaptureRing
         switch current {

@@ -3,24 +3,24 @@ import simd
 import Testing
 @testable import ScanCore
 
-@Suite("Reparación de malla y paredes finas")
+@Suite("Mesh repair and thin walls")
 struct MeshRepairTests {
-    // MARK: - Mallas de prueba
+    // MARK: - Test meshes
 
-    /// Caja de 12 triángulos con normales hacia fuera.
+    /// 12-triangle box with normals outward.
     static func box(_ size: SIMD3<Float>, at center: SIMD3<Float> = .zero) -> TriangleMesh {
         var m = TestSupport.cube(side: 1)
         m.positions = m.positions.map { $0 * size + center }
         return m
     }
 
-    /// Caja subdividida (cada cara con sus propios vértices: hay que soldar las aristas).
+    /// Subdivided box (each face with its own vertices: the edges have to be welded).
     static func gridBox(_ size: SIMD3<Double>, cell: Double = 2) -> TriangleMesh {
         var rng = SystemRandomNumberGenerator()
         return MeshDiagnosticsTests.gridBox(size: size, cell: cell, rng: &rng)
     }
 
-    /// Ruido determinista que depende solo de la posición: los vértices duplicados se mueven igual y siguen soldables.
+    /// Deterministic noise that depends only on position: duplicated vertices move the same way and stay weldable.
     static func perturbed(_ mesh: TriangleMesh, amplitude: Float) -> TriangleMesh {
         var m = mesh
         m.positions = m.positions.map { p in
@@ -31,7 +31,7 @@ struct MeshRepairTests {
         return m
     }
 
-    /// Quita los triángulos cuyo centroide cumple `predicate`.
+    /// Removes the triangles whose centroid satisfies `predicate`.
     static func removing(_ mesh: TriangleMesh, where predicate: (SIMD3<Float>) -> Bool) -> TriangleMesh {
         var m = mesh
         m.indices = []
@@ -55,13 +55,13 @@ struct MeshRepairTests {
         }
     }
 
-    /// Normal (sin normalizar: 2 × área) del triángulo.
+    /// Normal (unnormalized: 2 × area) of the triangle.
     static func areaNormal(_ mesh: TriangleMesh, _ t: Int) -> SIMD3<Double> {
         let (a, b, c) = mesh.triangle(t)
         return simd_cross(SIMD3<Double>(b - a), SIMD3<Double>(c - a))
     }
 
-    // MARK: - Huecos
+    // MARK: - Holes
 
     @Test func fillsMissingCubeFaceAndClosesIt() {
         let open = Self.removing(Self.box([5, 5, 5])) { $0.z > 2.4 }
@@ -78,7 +78,7 @@ struct MeshRepairTests {
         #expect(hole.edgeCount == 4 && hole.method == .earClipping)
         #expect(abs(hole.perimeter - 20) < 1e-4 && abs(hole.area - 25) < 1e-3)
         #expect(abs(hole.centroid.z - 2.5) < 1e-4)
-        // El parche son triángulos inventados, al final, y miran hacia fuera como la cara que faltaba.
+        // The patch is made of invented triangles, at the end, and they face outward like the missing face.
         #expect(r.report.patchTriangles == 10..<12 && hole.triangles == 10..<12)
         #expect(r.patchMask == Array(repeating: false, count: 10) + [true, true])
         for t in r.report.patchTriangles { #expect(simd_normalize(Self.areaNormal(r.mesh, t)).z > 0.999) }
@@ -88,7 +88,7 @@ struct MeshRepairTests {
         let open = Self.removing(Self.gridBox([20, 20, 20])) { $0.z > 9.9 }
         let r = MeshRepair.repair(open, options: MeshRepair.Options(maxHolePerimeter: 100))
 
-        #expect(r.report.weldedVertices > 0) // las caras de gridBox no comparten vértices
+        #expect(r.report.weldedVertices > 0) // the gridBox faces do not share vertices
         #expect(r.report.filledHoles.count == 1)
         let hole = r.report.filledHoles[0]
         #expect(hole.edgeCount == 40 && hole.method == .earClipping)
@@ -98,7 +98,7 @@ struct MeshRepairTests {
         #expect(abs((r.report.volumeAfter ?? 0) - 8000) < 1e-2)
         for t in hole.triangles {
             let n = Self.areaNormal(r.mesh, t)
-            #expect(simd_length(n) > 1e-6) // sin triángulos de área nula pese a los vértices colineales
+            #expect(simd_length(n) > 1e-6) // no zero-area triangles despite the collinear vertices
             #expect(simd_normalize(n).z > 0.999)
         }
     }
@@ -109,7 +109,7 @@ struct MeshRepairTests {
         #expect(full.report.isWatertight)
         let fullVolume = try #require(full.report.volumeAfter)
 
-        // Corte inclinado: el borde sigue las aristas en zigzag y no queda en un plano.
+        // Slanted cut: the boundary follows the edges in zigzag and does not lie in a plane.
         let axis = simd_normalize(SIMD3<Float>(0.35, 1, 0))
         let open = Self.removing(sphere) { simd_dot($0, axis) > 8 }
         let r = MeshRepair.repair(open, options: MeshRepair.Options(maxHolePerimeter: 100))
@@ -139,7 +139,7 @@ struct MeshRepairTests {
     }
 
     @Test func holesTouchingAtOneVertexAreFilledSeparately() {
-        // Dos celdas en diagonal de la cara superior: sus bordes se tocan en (0, 0, 10).
+        // Two diagonal cells on the top face: their boundaries touch at (0, 0, 10).
         let open = Self.removing(Self.gridBox([20, 20, 20])) { c in
             c.z > 9.9 && ((c.x < 0 && c.x > -2 && c.y < 0 && c.y > -2) || (c.x > 0 && c.x < 2 && c.y > 0 && c.y < 2))
         }
@@ -152,7 +152,7 @@ struct MeshRepairTests {
 
     @Test func largeHoleIsLeftOpenAndReported() {
         let open = Self.removing(Self.box([10, 10, 10])) { $0.z > 4.9 }
-        let r = MeshRepair.repair(open) // perímetro 40 > 30 por defecto
+        let r = MeshRepair.repair(open) // perimeter 40 > 30 by default
 
         #expect(r.report.filledHoles.isEmpty)
         #expect(r.report.patchTriangles.isEmpty)
@@ -163,10 +163,10 @@ struct MeshRepairTests {
         #expect(abs(hole.perimeter - 40) < 1e-4)
         #expect(abs(hole.centroid.z - 5) < 1e-4)
         #expect(simd_distance(hole.normal.simd, [0, 0, 1]) < 1e-6)
-        #expect(r.report.flippedTriangles == 0) // abierta, pero ya hacia fuera: el volumen tapado lo reconoce
+        #expect(r.report.flippedTriangles == 0) // open, but already facing outward: the capped volume recognizes it
     }
 
-    // MARK: - Piezas sueltas
+    // MARK: - Loose pieces
 
     @Test func removesSmallFloaterAndKeepsMain() {
         let mesh = MeshDiagnosticsTests.merge([Self.box([10, 10, 10]), Self.box([1, 1, 1], at: [30, 0, 0])])
@@ -197,7 +197,7 @@ struct MeshRepairTests {
         #expect(r.report.removedFloaters.isEmpty && r.mesh.triangleCount == 24)
     }
 
-    // MARK: - Orientación
+    // MARK: - Orientation
 
     @Test func flippedTrianglesAreReoriented() {
         let cube = Self.box([10, 10, 10])
@@ -207,7 +207,7 @@ struct MeshRepairTests {
         #expect(r.report.orientationConflicts == 0)
         #expect(r.report.isWatertight)
         #expect(abs(Self.signedVolume(r.mesh) - 1000) < 1e-3)
-        // Sin otros cambios: mismos vértices, mismo orden y el giro original.
+        // No other changes: same vertices, same order and the original winding.
         #expect(r.mesh.positions == cube.positions && r.mesh.indices == cube.indices)
     }
 
@@ -226,23 +226,23 @@ struct MeshRepairTests {
         for t in r.report.patchTriangles { #expect(Self.areaNormal(r.mesh, t).z > 0) }
     }
 
-    // MARK: - Limpieza
+    // MARK: - Cleanup
 
     @Test func cleansDuplicatesDegeneratesAndInvalidTriangles() {
         let cube = Self.box([10, 10, 10])
         var soup = TriangleMesh(positions: [], indices: [])
-        for t in 0..<cube.triangleCount { // cada triángulo con sus propios vértices, como un OBJ con costuras
+        for t in 0..<cube.triangleCount { // each triangle with its own vertices, like an OBJ with seams
             let (a, b, c) = cube.triangle(t)
             let base = UInt32(soup.positions.count)
             soup.positions += [a, b, c]
             soup.indices += [base, base + 1, base + 2]
         }
-        soup.indices += [1, 2, 0]      // duplicado girado
-        soup.indices += [15, 17, 16]   // duplicado con el giro contrario
-        soup.indices += [3, 3, 4]      // vértice repetido
-        soup.indices += [0, 1, 999]    // índice fuera de rango
+        soup.indices += [1, 2, 0]      // rotated duplicate
+        soup.indices += [15, 17, 16]   // duplicate with the opposite winding
+        soup.indices += [3, 3, 4]      // repeated vertex
+        soup.indices += [0, 1, 999]    // index out of range
         soup.positions.append([.nan, 0, 0])
-        soup.indices += [0, 1, UInt32(soup.positions.count - 1)] // vértice no finito
+        soup.indices += [0, 1, UInt32(soup.positions.count - 1)] // non-finite vertex
 
         let r = MeshRepair.repair(soup)
         #expect(r.report.inputTriangleCount == 17)
@@ -257,11 +257,11 @@ struct MeshRepairTests {
     }
 
     @Test func zeroAreaSliverIsAbsorbedWithoutOpeningAHole() {
-        // Cara superior con un punto M en mitad de la diagonal AC: (A,B,M) (M,B,C) a un lado, (A,C,D) al otro y la
-        // astilla (A,M,C) que cose la T. Cerrada, pero con un triángulo de área nula.
+        // Top face with a point M midway along diagonal AC: (A,B,M) (M,B,C) on one side, (A,C,D) on the other and the
+        // sliver (A,M,C) that stitches the T. Closed, but with a zero-area triangle.
         var m = Self.box([10, 10, 10])
         m.positions.append([0, 0, 5]) // M = 8
-        m.indices.removeSubrange(6..<9) // fuera (A,B,C) = (4,5,6)
+        m.indices.removeSubrange(6..<9) // outside (A,B,C) = (4,5,6)
         m.indices += [4, 5, 8, 8, 5, 6, 4, 8, 6]
         #expect(MeshAnalyzer.analyze(m).isWatertight)
 
@@ -276,7 +276,7 @@ struct MeshRepairTests {
     }
 
     @Test func crackIsZippedByWeldingBoundaryVertices() {
-        // La tapa de arriba con sus propios vértices, 1 µm por encima: una grieta, no un hueco que inventar.
+        // The top lid with its own vertices, 1 µm above: a crack, not a hole to invent.
         var m = Self.box([10, 10, 10])
         m.positions += m.positions[4...7].map { $0 + [0, 0, 0.001] }
         for i in 6..<12 { m.indices[i] += 4 }
@@ -290,8 +290,8 @@ struct MeshRepairTests {
     }
 
     @Test func interiorVerticesAreNotCollapsedByALargeTolerance() {
-        // Tolerancia mayor que las aristas (2 mm): en una malla cerrada no hay bordes que coser y solo se sueldan
-        // las aristas duplicadas entre caras.
+        // Tolerance larger than the edges (2 mm): in a closed mesh there are no boundaries to stitch and only the
+        // duplicated edges between faces are welded.
         let r = MeshRepair.repair(Self.gridBox([20, 20, 20]), options: MeshRepair.Options(weldTolerance: 3))
         #expect(r.mesh.positions.count == 602 && r.report.weldedVertices == 124)
         #expect(r.mesh.triangleCount == 1200)
@@ -317,10 +317,10 @@ struct MeshRepairTests {
         #expect(a.mesh.positions == b.mesh.positions && a.mesh.indices == b.mesh.indices)
     }
 
-    // MARK: - Triangulación
+    // MARK: - Triangulation
 
     @Test func earClippingTriangulatesConcavePolygon() {
-        // "L" en el plano z = 0, antihoraria vista desde +z.
+        // "L" in the z = 0 plane, counterclockwise seen from +z.
         let pts: [SIMD3<Double>] = [[0, 0, 0], [4, 0, 0], [4, 1, 0], [1, 1, 0], [1, 4, 0], [0, 4, 0]]
         let (tris, method) = MeshRepair.triangulateLoop(pts)
         #expect(method == .earClipping && tris.count == 4)
@@ -334,14 +334,14 @@ struct MeshRepairTests {
     }
 
     @Test func selfIntersectingProjectionFallsBackToFan() {
-        // El último lado vuelve cruzando el primero.
+        // The last side comes back crossing the first.
         let pts: [SIMD3<Double>] = [[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0], [5, -2, 0]]
         let (tris, method) = MeshRepair.triangulateLoop(pts)
         #expect(method == .centroidFan)
         #expect(tris.count == pts.count && tris.allSatisfy { $0.z == pts.count })
     }
 
-    // MARK: - Paredes finas
+    // MARK: - Thin walls
 
     @Test func thinPlateIsReported() throws {
         let plate = Self.box([40, 40, 0.6])
@@ -351,7 +351,7 @@ struct MeshRepairTests {
         #expect(region.id == "T1")
         #expect(abs(region.minThickness - 0.6) < 1e-3)
         #expect(abs(region.medianThickness - 0.6) < 1e-3)
-        #expect(abs(region.area - 3200) < 160) // las dos caras grandes
+        #expect(abs(region.area - 3200) < 160) // the two large faces
         #expect(simd_length(region.centroid.simd) < 1)
         #expect(region.sampleCount > 3500)
     }
@@ -383,13 +383,13 @@ struct MeshRepairTests {
     }
 
     @Test func noisySharpEdgesAreNotThinWalls() {
-        // Con normales ruidosas, una muestra pegada a una arista viva sale por la cara contigua: es una esquina.
+        // With noisy normals, a sample next to a sharp edge exits through the adjacent face: it is a corner.
         let box = Self.perturbed(Self.gridBox([20, 20, 20], cell: 0.5), amplitude: 0.03)
         #expect(MeshRepair.thinWalls(box, minThickness: 1.0).isEmpty)
     }
 
     @Test func knifeEdgeOfRepairedWedgeIsThin() throws {
-        // Cuña de 40 × 20 con 6 de alto (filo de 8,5°), con caras sin orientar: primero `repair`, luego el grosor.
+        // 40 × 20 wedge 6 high (8.5° knife edge), with unoriented faces: first `repair`, then the thickness.
         let wedge = TriangleMesh(
             positions: [[0, 0, 0], [40, 0, 0], [40, 0, 6], [0, 20, 0], [40, 20, 0], [40, 20, 6]],
             indices: [0, 1, 2, 3, 4, 5, 0, 3, 4, 0, 1, 4, 1, 4, 5, 1, 2, 5, 0, 2, 5, 0, 3, 5]
@@ -402,17 +402,17 @@ struct MeshRepairTests {
         let edge = try #require(regions.first)
         #expect(edge.minThickness < 0.3)
         #expect(edge.centroid.x < 7)
-        // Solo junto al filo (grosor < 1 hasta x ≈ 6,7); la esquina de 81,5° del otro extremo no cuenta.
+        // Only next to the edge (thickness < 1 up to x ≈ 6.7); the 81.5° corner at the other end does not count.
         #expect(regions.allSatisfy { $0.boundsMax.x < 7.5 })
     }
 
     @Test func openMeshMissesAreIgnored() {
-        // Solo la tapa de arriba: los rayos hacia dentro no chocan con nada.
+        // Only the top lid: the inward rays hit nothing.
         let lid = Self.removing(Self.box([40, 40, 0.6])) { $0.z < 0.29 }
         #expect(MeshRepair.thinWalls(lid, minThickness: 1.0).isEmpty)
     }
 
-    // MARK: - Comprobación para imprimir
+    // MARK: - Print check
 
     @Test func printCheckSummarisesIssues() {
         let cube = MeshRepair.printCheck(Self.box([20, 20, 20]))
@@ -421,7 +421,7 @@ struct MeshRepairTests {
         let plate = MeshRepair.printCheck(Self.box([40, 40, 0.6]))
         #expect(plate.check.isPrintReady)
         #expect(plate.check.issues.map(\.kind) == [.thinWalls])
-        #expect(plate.check.issues.first?.message.contains("0,60 mm") == true)
+        #expect(plate.check.issues.first?.message.contains("0.60 mm") == true)
 
         let open = MeshRepair.printCheck(Self.removing(Self.box([10, 10, 10])) { $0.z > 4.9 })
         #expect(!open.check.isPrintReady)

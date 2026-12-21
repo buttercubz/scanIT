@@ -4,22 +4,22 @@ import CoreImage.CIFilterBuiltins
 import CoreText
 import Foundation
 
-/// Hoja de calibración v1: 8 códigos QR a posiciones conocidas alrededor de un recuadro libre para la pieza,
-/// más dos pares de cruces a 140 mm para medir con el calibre cómo escaló la impresora.
+/// Calibration sheet v1: 8 QR codes at known positions around a free rectangle for the part, plus two pairs of crosses 140
+/// mm apart to measure with calipers how the printer scaled.
 ///
-/// Sistema de la hoja (mm): origen en el centro de la página, x a la derecha, y hacia arriba de la página,
-/// z saliendo del papel (hacia la pieza). Cabe en A4 y en Carta con márgenes ≥ 6 mm.
+/// Sheet frame (mm): origin at the center of the page, x to the right, y toward the top of the page, z out of the paper
+/// (toward the part). Fits on A4 and Letter with margins ≥ 6 mm.
 public enum CalibrationSheet {
     public static let layoutVersion = 1
     public static let payloadPrefix = "SCANIT1:"
-    /// Lado del símbolo QR (21 módulos, versión 1) en mm.
+    /// Side of the QR symbol (21 modules, version 1) in mm.
     public static let markerSide: Double = 22
-    /// Distancia nominal entre las cruces A–B (horizontal) y C–D (vertical).
+    /// Nominal distance between crosses A–B (horizontal) and C–D (vertical).
     public static let nominalCheckDistance: Double = 140
 
     public struct Marker: Sendable, Equatable {
         public var id: Int
-        /// Centro en mm, sistema de la hoja.
+        /// Center in mm, sheet frame.
         public var center: SIMD2<Double>
     }
 
@@ -30,13 +30,13 @@ public enum CalibrationSheet {
         Marker(id: 7, center: [-78, 0]),
     ]
 
-    /// Cruces de control de impresión: A–B horizontal y C–D vertical, ambas a 140 mm.
+    /// Print control crosses: A–B horizontal and C–D vertical, both 140 mm apart.
     public static let checkA: SIMD2<Double> = [-70, -128]
     public static let checkB: SIMD2<Double> = [70, -128]
     public static let checkC: SIMD2<Double> = [-96, -70]
     public static let checkD: SIMD2<Double> = [-96, 70]
 
-    /// Recuadro libre para la pieza (mm, centrado).
+    /// Free rectangle for the part (mm, centered).
     public static let freeArea = CGSize(width: 130, height: 184)
 
     public enum Paper: String, Codable, Sendable, CaseIterable {
@@ -49,7 +49,7 @@ public enum CalibrationSheet {
             }
         }
 
-        public var displayName: String { self == .a4 ? "A4" : "Carta (Letter)" }
+        public var displayName: String { self == .a4 ? "A4" : "Letter" }
     }
 
     public static func payload(for id: Int) -> String { "\(payloadPrefix)\(id)" }
@@ -60,31 +60,32 @@ public enum CalibrationSheet {
         return id
     }
 
-    /// Centros reales de los marcadores corrigiendo la escala de la impresora, a partir de lo medido con el calibre
-    /// entre las cruces (A–B en horizontal, C–D en vertical). Sin medición se asume impresión al 100 %.
+    /// Real marker centers correcting the printer's scale, from what was measured with calipers between the crosses (A–B
+    /// horizontally, C–D vertically). Without a measurement, 100% printing is assumed.
     public static func centers(measuredHorizontal: Double?, measuredVertical: Double?) -> [Int: SIMD2<Double>] {
         let sx = (measuredHorizontal ?? nominalCheckDistance) / nominalCheckDistance
         let sy = (measuredVertical ?? nominalCheckDistance) / nominalCheckDistance
         return Dictionary(uniqueKeysWithValues: markers.map { ($0.id, SIMD2($0.center.x * sx, $0.center.y * sy)) })
     }
 
-    // MARK: - Generación
+    // MARK: - Generation
 
-    /// PDF a tamaño real: debe imprimirse al 100 % ("Tamaño real", sin "Ajustar a la página").
+    /// Actual-size PDF: it must be printed at 100% ("Actual size", without "Fit to page").
     public static func writePDF(to url: URL, paper: Paper) throws {
         let mmToPt = 72.0 / 25.4
         var box = CGRect(x: 0, y: 0, width: paper.sizeMillimeters.width * mmToPt, height: paper.sizeMillimeters.height * mmToPt)
         guard let ctx = CGContext(url as CFURL, mediaBox: &box, [
-            kCGPDFContextTitle: "scanIT · hoja de calibración v\(layoutVersion)",
+            kCGPDFContextTitle: "scanIT · calibration sheet v\(layoutVersion)",
             kCGPDFContextCreator: "scanIT",
-        ] as CFDictionary) else { throw ScanCoreError.imageDecodingFailed("no se pudo crear el PDF") }
+        ] as CFDictionary) else { throw ScanCoreError.imageDecodingFailed("could not create the PDF") }
         ctx.beginPDFPage(nil)
         draw(in: ctx, paper: paper, unitsPerMM: mmToPt)
         ctx.endPDFPage()
         ctx.closePDF()
     }
 
-    /// Imagen de la hoja (para el generador sintético y los tests). `printScale` simula una impresora que no imprime al 100 %.
+    /// Image of the sheet (for the synthetic generator and the tests). `printScale` simulates a printer that does not print
+    /// at 100%.
     public static func renderImage(paper: Paper, pixelsPerMM: Double, printScale: SIMD2<Double> = [1, 1]) -> CGImage {
         let w = Int((paper.sizeMillimeters.width * pixelsPerMM * printScale.x).rounded())
         let h = Int((paper.sizeMillimeters.height * pixelsPerMM * printScale.y).rounded())
@@ -95,7 +96,7 @@ public enum CalibrationSheet {
         return ctx.makeImage()!
     }
 
-    /// Dibuja la hoja en un contexto con origen abajo a la izquierda (PDF o mapa de bits de Core Graphics).
+    /// Draws the sheet in a context with the origin at the bottom left (PDF or Core Graphics bitmap).
     static func draw(in ctx: CGContext, paper: Paper, unitsPerMM k: Double) {
         let size = paper.sizeMillimeters
         func pt(_ p: SIMD2<Double>) -> CGPoint { CGPoint(x: (size.width / 2 + p.x) * k, y: (size.height / 2 + p.y) * k) }
@@ -103,7 +104,7 @@ public enum CalibrationSheet {
         ctx.setFillColor(CGColor(gray: 1, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: size.width * k, height: size.height * k))
 
-        // Recuadro libre para la pieza.
+        // Free rectangle for the part.
         ctx.setStrokeColor(CGColor(gray: 0.75, alpha: 1))
         ctx.setLineWidth(0.3 * k)
         ctx.setLineDash(phase: 0, lengths: [3 * k, 2 * k])
@@ -112,26 +113,27 @@ public enum CalibrationSheet {
         ctx.stroke(fa)
         ctx.setLineDash(phase: 0, lengths: [])
 
-        // Marcadores QR como vector (módulos nítidos al imprimir).
-        ctx.setFillColor(CGColor(gray: 0, alpha: 1))
+        // QR markers as vectors (sharp modules when printed).
         for marker in markers {
             guard let modules = qrModules(payload(for: marker.id)) else { continue }
+            // For each one: the label of the previous marker leaves its own gray, and a gray module prints as dots.
+            ctx.setFillColor(CGColor(gray: 0, alpha: 1))
             let n = modules.count
             let m = markerSide / Double(n)
             let topLeft = marker.center + SIMD2(-markerSide / 2, markerSide / 2)
             for (r, row) in modules.enumerated() {
                 for (c, dark) in row.enumerated() where dark {
                     let p = pt(topLeft + SIMD2(Double(c) * m, -Double(r + 1) * m))
-                    // Un pelo de solape evita líneas blancas entre módulos al rasterizar.
+                    // A hair of overlap avoids white lines between modules when rasterizing.
                     ctx.fill(CGRect(x: p.x, y: p.y, width: m * k + 0.02 * k, height: m * k + 0.02 * k))
                 }
             }
-            // Número fuera del recuadro libre: encima en la fila superior, debajo en el resto.
+            // Number outside the free rectangle: above in the top row, below in the rest.
             let labelOffset = marker.center.y > 50 ? markerSide / 2 + 1.5 : -markerSide / 2 - 3.5
             label("\(marker.id)", at: pt(marker.center + SIMD2(0, labelOffset)), size: 2.4 * k, in: ctx, centered: true)
         }
 
-        // Cruces de control A–B (horizontal) y C–D (vertical).
+        // Control crosses A–B (horizontal) and C–D (vertical).
         ctx.setStrokeColor(CGColor(gray: 0, alpha: 1))
         ctx.setLineWidth(0.2 * k)
         for (name, p, offset) in [("A", checkA, SIMD2(-4.5, 1.0)), ("B", checkB, SIMD2(2.5, 1.0)),
@@ -143,9 +145,9 @@ public enum CalibrationSheet {
         }
 
         let lines = [
-            "scanIT · hoja de calibración v\(layoutVersion) · \(paper.displayName)",
-            "Imprime al 100 % (tamaño real). Mide con el calibre A–B y C–D (nominal 140 mm) y escribe las medidas en ReconStudio.",
-            "Coloca la pieza dentro del recuadro. La hoja debe quedar plana y quieta; retírala para la pasada con la pieza volteada.",
+            "scanIT · calibration sheet v\(layoutVersion) · \(paper.displayName)",
+            "Print at 100% (actual size). Measure A–B and C–D with calipers (nominal 140 mm) and enter the measurements in ReconStudio.",
+            "Place the part inside the rectangle. The sheet must stay flat and still; remove it for the pass with the part flipped.",
         ]
         for (i, text) in lines.enumerated() {
             label(text, at: pt([-size.width / 2 + 8, size.height / 2 - 8 - Double(i) * 4.2]), size: (i == 0 ? 3.2 : 2.5) * k,
@@ -165,7 +167,7 @@ public enum CalibrationSheet {
         CTLineDraw(line, ctx)
     }
 
-    /// Matriz de módulos del QR (true = negro), sin la zona de silencio que añade Core Image.
+    /// Module matrix of the QR (true = black), without the quiet zone that Core Image adds.
     static func qrModules(_ text: String) -> [[Bool]]? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(text.utf8)
@@ -178,7 +180,7 @@ public enum CalibrationSheet {
                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
         bctx.interpolationQuality = .none
         bctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
-        // `gray` queda con la fila 0 arriba. Se recorta al rectángulo de módulos oscuros.
+        // `gray` ends up with row 0 at the top. Cropped to the rectangle of dark modules.
         var minX = w, maxX = -1, minY = h, maxY = -1
         for y in 0..<h { for x in 0..<w where gray[y * w + x] < 128 {
             minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
@@ -188,7 +190,7 @@ public enum CalibrationSheet {
     }
 }
 
-/// Medidas de la hoja impresa tomadas con el calibre.
+/// Measurements of the printed sheet taken with calipers.
 public struct CalibrationSheetInfo: Codable, Sendable, Equatable {
     public var layoutVersion: Int
     public var measuredHorizontalMillimeters: Double?
@@ -203,24 +205,25 @@ public struct CalibrationSheetInfo: Codable, Sendable, Equatable {
 
     public var isMeasured: Bool { measuredHorizontalMillimeters != nil && measuredVerticalMillimeters != nil }
 
-    /// Desviación máxima creíble respecto a los 140 mm nominales. Una impresora doméstica se desvía 0,5–1,5 %;
-    /// más de un 10 % es casi seguro un error al teclear (cm en vez de mm) o una impresión «ajustada a la página».
+    /// Largest believable deviation from the nominal 140 mm. A home printer deviates 0.5–1.5%; more than 10% is almost
+    /// certainly a typing mistake (cm instead of mm) or a print "fitted to page".
     public static let maxPlausibleDeviation = 0.10
 
-    /// Mayor desviación relativa de lo medido respecto al nominal (0.01 = 1 %); `nil` si no hay medidas.
+    /// Largest relative deviation of the measurements from nominal (0.01 = 1%); `nil` if there are no measurements.
     public var maxDeviation: Double? {
         [measuredHorizontalMillimeters, measuredVerticalMillimeters].compactMap { $0 }
             .map { abs($0 / CalibrationSheet.nominalCheckDistance - 1) }.max()
     }
 
-    /// Rechaza medidas imposibles. Es la entrada más peligrosa de la app: la escala por hoja tiene prioridad y, en un
-    /// iPhone sin LiDAR, nada la contradice; una medida mal tecleada daría una pieza de otro tamaño sin ningún aviso.
+    /// Rejects impossible measurements. This is the most dangerous input in the app: the scale from the sheet takes
+    /// priority and, on an iPhone without LiDAR, nothing contradicts it; a mistyped measurement would give a part of a
+    /// different size with no warning at all.
     public func validate() throws {
         for (name, value) in [("A–B", measuredHorizontalMillimeters), ("C–D", measuredVerticalMillimeters)] {
             guard let value else { continue }
             guard value.isFinite, value > 0, abs(value / CalibrationSheet.nominalCheckDistance - 1) <= Self.maxPlausibleDeviation else {
                 throw ScanCoreError.invalidCalibration(
-                    "\(name) = \(value) mm no es creíble (la distancia nominal es 140 mm). Escríbela en milímetros; si de verdad mide eso, reimprime la hoja al 100 %, sin «ajustar a la página»")
+                    "\(name) = \(value) mm is not believable (the nominal distance is 140 mm). Enter it in millimeters; if it really measures that, reprint the sheet at 100%, without “fit to page”")
             }
         }
     }
@@ -229,9 +232,9 @@ public struct CalibrationSheetInfo: Codable, Sendable, Equatable {
         CalibrationSheet.centers(measuredHorizontal: measuredHorizontalMillimeters, measuredVertical: measuredVerticalMillimeters)
     }
 
-    /// Esquinas de cada QR en la hoja (mm, y hacia arriba), en el orden en que las da Vision: arriba izquierda, arriba
-    /// derecha, abajo derecha, abajo izquierda del propio código (Vision las nombra por sus patrones de esquina, no por cómo
-    /// aparecen en la foto), con la misma corrección de impresión que los centros.
+    /// Corners of each QR on the sheet (mm, y up), in the order Vision gives them: top left, top right, bottom right,
+    /// bottom left of the code itself (Vision names them by their finder patterns, not by how they appear in the photo),
+    /// with the same print correction as the centers.
     public var corners: [Int: [SIMD2<Double>]] {
         let sx = (measuredHorizontalMillimeters ?? CalibrationSheet.nominalCheckDistance) / CalibrationSheet.nominalCheckDistance
         let sy = (measuredVerticalMillimeters ?? CalibrationSheet.nominalCheckDistance) / CalibrationSheet.nominalCheckDistance

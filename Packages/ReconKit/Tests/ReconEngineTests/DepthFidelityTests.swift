@@ -4,9 +4,9 @@ import simd
 import Testing
 @testable import ReconEngine
 
-@Suite("Malla frente a la profundidad")
+@Suite("Mesh against depth")
 struct DepthFidelityTests {
-    /// Placa de 120 × 120 mm (z = 0 mirando a +z), con altura `height(x, y)`.
+    /// Plate of 120 × 120 mm (z = 0 facing +z), with height `height(x, y)`.
     static func plate(_ height: (Double, Double) -> Double) -> (points: [SIMD3<Double>], indices: [UInt32]) {
         let n = 60
         var p: [SIMD3<Double>] = [], idx: [UInt32] = []
@@ -21,7 +21,7 @@ struct DepthFidelityTests {
         return (p, idx)
     }
 
-    /// Vistas desde arriba con la profundidad de la superficie REAL (trazando rayos), con ruido y otra escala.
+    /// Views from above with the depth of the REAL surface (ray tracing), with noise and a different scale.
     static func views(of real: (points: [SIMD3<Double>], indices: [UInt32]), scale: Double, noise: Double) -> [DepthFidelity.DepthView] {
         let mesh = RayMesh(mesh: TriangleMesh(positions: real.points.map { SIMD3<Float>($0) }, indices: real.indices))
         var g = SystemRandomNumberGenerator()
@@ -42,18 +42,19 @@ struct DepthFidelityTests {
     }
 
     @Test func aBumpTheSensorDoesNotSeeIsReported() throws {
-        // La pieza real es plana; la malla tiene un bulto de 4 mm en (25, 25). El sensor, otra escala (−5 %) y ruido de ±2 mm.
+        // The real part is flat; the mesh has a 4 mm bump at (25, 25). The sensor has a different scale (−5%) and ±2 mm of
+        // noise.
         let real = Self.plate { _, _ in 0 }
         let mesh = Self.plate { x, y in 4 * exp(-(pow(x - 25, 2) + pow(y - 25, 2)) / 200) }
         let views = Self.views(of: real, scale: 0.95, noise: 2)
-        let stl = mesh.points.map { $0 + SIMD3(0, 0, 50) } // lejos de la hoja
+        let stl = mesh.points.map { $0 + SIMD3(0, 0, 50) } // far from the sheet
         let check = try #require(DepthFidelity.compare(points: mesh.points, indices: mesh.indices, stl: stl, views: views))
         let zone = try #require(check.zones.first)
         #expect(check.zones.count == 1 && zone.id == "R1" && zone.caution == nil)
-        #expect(zone.deviation > 2 && zone.deviation < 4.5, "sobresale: \(zone.deviation)")
+        #expect(zone.deviation > 2 && zone.deviation < 4.5, "sticks out: \(zone.deviation)")
         #expect(simd_distance(SIMD2(zone.center.x, zone.center.y), [25, 25]) < 5, "\(zone.center)")
         #expect(check.withinOne > 0.8 && check.medianDifference < 0.6)
-        // El mapa por vértice señala el bulto y no el resto.
+        // The per-vertex map points out the bump and not the rest.
         let peak = mesh.points.indices.min { simd_distance(mesh.points[$0], [25, 25, 4]) < simd_distance(mesh.points[$1], [25, 25, 4]) }!
         #expect(check.vertexDeviation[peak] > 2)
     }

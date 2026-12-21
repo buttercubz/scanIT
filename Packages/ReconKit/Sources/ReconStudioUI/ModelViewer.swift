@@ -4,8 +4,8 @@ import ReconEngine
 import ScanCore
 import SwiftUI
 
-/// Malla lista para el visor: la misma geometría del OBJ que se usa para calibrar y exportar STL,
-/// así los puntos elegidos en pantalla están en el mismo sistema de coordenadas que el STL.
+/// Mesh ready for the viewer: the same geometry as the OBJ used to calibrate and export the STL, so points picked on screen
+/// are in the same coordinate system as the STL.
 struct LoadedModel: @unchecked Sendable {
     var obj: OBJModel
     var rays: RayMesh
@@ -13,8 +13,8 @@ struct LoadedModel: @unchecked Sendable {
     var radius: Float
 }
 
-/// Texturas del visor: la malla entera y la pieza aislada usan la misma, y a 4096 px como mucho. Una de 8192 ocupa 340 MB sin
-/// comprimir, y se cargaba dos veces por escaneo.
+/// Viewer textures: the whole mesh and the isolated part use the same one, at 4096 px at most. An 8192 one takes 340 MB
+/// uncompressed, and it was loaded twice per scan.
 @MainActor
 enum TextureStore {
     nonisolated static let maxSide = 4096
@@ -33,7 +33,7 @@ enum TextureStore {
             return CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: maxSide,
                                                                    kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
         }.value
-        // Comprimida en la GPU (ASTC): la cuarta parte de memoria, sin diferencia a la vista.
+        // Compressed on the GPU (ASTC): a quarter of the memory, with no visible difference.
         let options = TextureResource.CreateOptions(semantic: .color, compression: .astc(blockSize: .block4x4, quality: .fast))
         let texture: TextureResource = if let image { try await TextureResource(image: image, options: options) } else { try await TextureResource(contentsOf: url, options: options) }
         known[key] = Weak(texture)
@@ -51,7 +51,7 @@ enum MeshEntityBuilder {
         }.value
     }
 
-    /// Geometría lista para RealityKit.
+    /// Geometry ready for RealityKit.
     struct RenderMesh: Sendable {
         var positions: [SIMD3<Float>]
         var uvs: [SIMD2<Float>]
@@ -60,14 +60,14 @@ enum MeshEntityBuilder {
         var hasUV: Bool
     }
 
-    /// Une vértice + UV en vértices de render (RealityKit necesita una UV por vértice) y crea un material por `usemtl`.
-    /// El trabajo pesado (millones de búsquedas en un diccionario con mallas grandes) va fuera del hilo principal.
+    /// Joins vertex + UV into render vertices (RealityKit needs one UV per vertex) and creates one material per `usemtl`.
+    /// The heavy work (millions of dictionary lookups with large meshes) runs off the main thread.
     @MainActor
     static func entity(for model: LoadedModel) async throws -> ModelEntity {
         try await entities(for: model).textured
     }
 
-    /// Entidad texturizada y la geometría de render (para las variantes sombreada y de cobertura, mismo orden de triángulos).
+    /// Textured entity and the render geometry (for the shaded and coverage variants, same triangle order).
     @MainActor
     static func entities(for model: LoadedModel) async throws -> (textured: ModelEntity, render: RenderMesh) {
         let obj = model.obj
@@ -103,7 +103,7 @@ enum MeshEntityBuilder {
         return (ModelEntity(mesh: mesh, materials: materials), render)
     }
 
-    /// Misma malla sin textura, sombreada en gris claro (para ver la forma real).
+    /// Same mesh without texture, shaded in light gray (to see the real shape).
     @MainActor
     static func shaded(_ render: RenderMesh) async throws -> ModelEntity {
         var d = MeshDescriptor(name: "shaded")
@@ -114,7 +114,7 @@ enum MeshEntityBuilder {
         return ModelEntity(mesh: try await MeshResource(from: [d]), materials: [material])
     }
 
-    /// Mapa de cobertura: rojo sin cámaras, naranja 1–2, verde 3 o más.
+    /// Coverage map: red no cameras, orange 1–2, green 3 or more.
     @MainActor
     static func coverage(_ render: RenderMesh, views: [UInt8]) async throws -> ModelEntity {
         var d = MeshDescriptor(name: "coverage")
@@ -134,7 +134,7 @@ enum MeshEntityBuilder {
         return ModelEntity(mesh: try await MeshResource(from: [d]), materials: materials)
     }
 
-    /// La pieza tal como sale en el STL (recortada), en el color de acento.
+    /// The part as it comes out in the STL (cropped), in the accent color.
     @MainActor
     static func isolated(_ mesh: TriangleMesh) async throws -> ModelEntity {
         let split = await Task.detached(priority: .userInitiated) { creased(mesh) }.value
@@ -142,12 +142,12 @@ enum MeshEntityBuilder {
         d.positions = MeshBuffers.Positions(split.positions)
         d.normals = MeshBuffers.Normals(split.normals)
         d.primitives = .triangles(split.indices)
-        // El mismo gris que «Forma»: todas las vistas de la pieza se ven igual (antes la aislada salía azulada).
+        // The same gray as "Shape": all views of the part look alike (before, the isolated one came out bluish).
         let material = SimpleMaterial(color: .init(white: 0.8, alpha: 1), roughness: 0.5, isMetallic: false)
         return ModelEntity(mesh: try await MeshResource(from: [d]), materials: [material])
     }
 
-    /// La pieza pintada según lo que cambió: naranja, añadido; azul, quitado; gris, igual.
+    /// The part painted by what changed: orange, added; blue, removed; gray, unchanged.
     @MainActor
     static func change(_ d: Evolution.Difference) async throws -> ModelEntity {
         let (split, faces) = await Task.detached(priority: .userInitiated) { () -> ((positions: [SIMD3<Float>], normals: [SIMD3<Float>], indices: [UInt32]), [UInt32]) in
@@ -165,8 +165,8 @@ enum MeshEntityBuilder {
         return ModelEntity(mesh: try await MeshResource(from: [m]), materials: colors.map { SimpleMaterial(color: $0, roughness: 0.6, isMetallic: false) })
     }
 
-    /// Normales suaves en las curvas y separadas en las aristas vivas (más de 35°): suavizándolas todas, una pieza de caras planas
-    /// con pocos triángulos salía con sombras raras, como de goma.
+    /// Smooth normals on curves and split on sharp edges (more than 35°): smoothing them all, a flat-faced part with few
+    /// triangles came out with odd shading, as if made of rubber.
     nonisolated static func creased(_ mesh: TriangleMesh, degrees: Float = 35) -> (positions: [SIMD3<Float>], normals: [SIMD3<Float>], indices: [UInt32]) {
         let limit = cos(degrees * .pi / 180), n = mesh.positions.count, count = mesh.indices.count / 3
         var faces = [SIMD3<Float>](repeating: .zero, count: count), units = faces
@@ -183,7 +183,7 @@ enum MeshEntityBuilder {
         for t in 0..<count { for k in 0..<3 { let v = Int(mesh.indices[3 * t + k]); around[Int(fill[v])] = Int32(t); fill[v] += 1 } }
         var positions: [SIMD3<Float>] = [], normals: [SIMD3<Float>] = [], indices = [UInt32](repeating: 0, count: 3 * count)
         positions.reserveCapacity(n); normals.reserveCapacity(n)
-        // Las copias de cada vértice, una por normal distinta.
+        // The copies of each vertex, one per distinct normal.
         var copies = [[UInt32]](repeating: [], count: n)
         for t in 0..<count { for k in 0..<3 {
             let v = Int(mesh.indices[3 * t + k])
@@ -202,7 +202,7 @@ enum MeshEntityBuilder {
         return (positions, normals, indices)
     }
 
-    /// Una malla sin textura como geometría de render (normales suavizadas por vértice).
+    /// An untextured mesh as render geometry (normals smoothed per vertex).
     nonisolated static func renderMesh(_ mesh: TriangleMesh) -> RenderMesh {
         var normals = [SIMD3<Float>](repeating: .zero, count: mesh.positions.count)
         for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
@@ -219,7 +219,7 @@ enum MeshEntityBuilder {
         var positions: [SIMD3<Float>] = []
         var uvs: [SIMD2<Float>] = []
         var indices: [UInt32] = []
-        /// Vértice de la malla del que sale cada vértice de render.
+        /// Mesh vertex that each render vertex comes from.
         var origin: [UInt32] = []
         indices.reserveCapacity(obj.mesh.indices.count)
         if hasUV {
@@ -244,8 +244,8 @@ enum MeshEntityBuilder {
             origin = (0..<UInt32(positions.count)).map { $0 }
         }
 
-        // Normales por vértice DE LA MALLA (no del render, que se parte en las costuras de la textura): con «Forma» las
-        // costuras salían como líneas de sombra que no son de la pieza.
+        // Per-vertex normals OF THE MESH (not of the render geometry, which is split at the texture seams): with "Shape"
+        // the seams came out as shadow lines that do not belong to the part.
         var meshNormals = [SIMD3<Float>](repeating: .zero, count: obj.mesh.positions.count)
         let m = obj.mesh
         for t in stride(from: 0, to: m.indices.count - 2, by: 3) {
@@ -261,18 +261,17 @@ enum MeshEntityBuilder {
     }
 }
 
-/// `ARView` sin AR con cámara orbital: arrastrar para girar, ⌥ + arrastrar (o botón derecho) para desplazar, rueda o
-/// pellizco para acercar, clic para elegir un punto. Con el teclado: flechas para girar (⌥ + flechas desplaza), + y −
-/// para acercar y alejar.
+/// `ARView` without AR with an orbit camera: drag to rotate, ⌥ + drag (or right button) to pan, wheel or pinch to zoom,
+/// click to pick a point. With the keyboard: arrows to rotate (⌥ + arrows pans), + and − to zoom in and out.
 final class OrbitARView: ARView {
-    /// Vistas rápidas (alrededor de la vertical del modelo).
+    /// Quick views (around the model's vertical).
     enum Preset: CaseIterable {
         case front, right, top, iso
         var title: String {
             switch self {
-            case .front: "Frente"
-            case .right: "Lado"
-            case .top: "Arriba"
+            case .front: "Front"
+            case .right: "Side"
+            case .top: "Top"
             case .iso: "Iso"
             }
         }
@@ -294,27 +293,28 @@ final class OrbitARView: ARView {
     private let light = DirectionalLight()
     private var target: SIMD3<Float> = .zero
     private var distance: Float = 1
-    /// Radio del modelo: el zoom se acota entre casi tocarlo y verlo pequeño (sin atravesarlo ni perderlo de vista).
+    /// Model radius: the zoom is limited between almost touching it and seeing it small (without going through it or losing
+    /// sight of it).
     private var modelRadius: Float = 1
     private var yaw: Float = .pi / 5
     private var pitch: Float = 0.35
     private var dragDistance: CGFloat = 0
-    /// Por debajo de este recorrido (puntos) un gesto cuenta como clic, no como giro.
+    /// Below this travel (points) a gesture counts as a click, not a rotation.
     private let clickTolerance: CGFloat = 4
     private var markerEntities: [ModelEntity] = []
-    /// Lo que muestran los marcadores: `updateNSView` llega muchas veces por segundo (p. ej. con el progreso) y no hay
-    /// que rehacer las esferas si no cambiaron.
+    /// What the markers show: `updateNSView` arrives many times per second (e.g. with progress) and the spheres need not be
+    /// rebuilt if they did not change.
     private var shownMarkers: [SIMD3<Float>] = []
     private var shownMarkerRadius: Float = 0
-    /// Centro encuadrado: «Encuadrar» vuelve aquí aunque se haya desplazado la vista.
+    /// Framed center: "Frame" returns here even if the view has been panned.
     private var framedCenter: SIMD3<Float> = .zero
-    /// Vertical alrededor de la que se gira (la de la cama, no siempre la Y del modelo).
+    /// Vertical that the view rotates around (the bed's, not always the model's Y).
     private var up: SIMD3<Float> = [0, 1, 0]
     private var orbit: OrbitFrame?
     private var modelEntity: Entity?
     private var overlayEntity: Entity?
 
-    /// Avisa de que la vista va a cambiar (cámara, modelo, capas, tamaño): el contenedor la vuelve a poner en la ventana.
+    /// Signals that the view is about to change (camera, model, layers, size): the container puts it back in the window.
     var onActivity: (() -> Void)?
 
     private func wake() { onActivity?() }
@@ -332,7 +332,7 @@ final class OrbitARView: ARView {
 
 
     @MainActor required dynamic init?(coder decoder: NSCoder) {
-        fatalError("init(coder:) no se usa")
+        fatalError("init(coder:) is not used")
     }
 
     func show(_ entity: Entity) {
@@ -342,7 +342,8 @@ final class OrbitARView: ARView {
         wake()
     }
 
-    /// Eje y encuadre del giro. Cambiar de capa o retocar la malla no mueve la cámara; otro modelo (u otra base) sí.
+    /// Rotation axis and framing. Changing layers or touching up the mesh does not move the camera; another model (or
+    /// another base) does.
     func setOrbit(_ new: OrbitFrame) {
         guard orbit.map({ !$0.isClose(to: new) }) ?? true else { return }
         orbit = new
@@ -370,7 +371,7 @@ final class OrbitARView: ARView {
         updateCamera()
     }
 
-    /// Vuelve a encuadrar la pieza.
+    /// Frames the part again.
     func reframe() {
         target = framedCenter
         yaw = .pi / 5
@@ -404,7 +405,7 @@ final class OrbitARView: ARView {
         wake()
     }
 
-    /// El fondo sigue al modo claro u oscuro (un color dinámico se resuelve al asignarlo).
+    /// The background follows light or dark mode (a dynamic color is resolved when assigned).
     private func applyBackground() {
         var color = NSColor.windowBackgroundColor
         effectiveAppearance.performAsCurrentDrawingAppearance {
@@ -419,7 +420,7 @@ final class OrbitARView: ARView {
         applyBackground()
     }
 
-    /// Desplaza el punto de mira en el plano de la pantalla (en puntos de pantalla).
+    /// Moves the look-at point in the screen plane (in screen points).
     private func pan(dx: CGFloat, dy: CGFloat) {
         let forward = simd_normalize(target - cameraEntity.position(relativeTo: nil))
         let right = simd_normalize(simd_cross(forward, self.up))
@@ -452,7 +453,7 @@ final class OrbitARView: ARView {
     override func rightMouseDragged(with event: NSEvent) { pan(dx: event.deltaX, dy: event.deltaY) }
     override func otherMouseDragged(with event: NSEvent) { pan(dx: event.deltaX, dy: event.deltaY) }
 
-    /// Teclas que usa el visor: flechas (girar; con ⌥, desplazar) y + / − (acercar).
+    /// Keys the viewer uses: arrows (rotate; with ⌥, pan) and + / − (zoom).
     static func handles(_ event: NSEvent) -> Bool {
         switch event.specialKey {
         case .leftArrow?, .rightArrow?, .upArrow?, .downArrow?: return true
@@ -495,17 +496,17 @@ final class OrbitARView: ARView {
     }
 }
 
-/// Contenedor del visor. RealityKit dibuja a la frecuencia de la pantalla (120 Hz), en el hilo principal, mientras la
-/// vista 3D está en la ventana, aunque nada se mueva: medido, ~40 % del hilo principal con la pestaña Modelo abierta, y
-/// la preferencia de fotogramas de `ARView` no lo cambia en macOS. Con la pieza quieta, el contenedor enseña una foto
-/// fija y saca la vista de la ventana (deja de dibujar del todo); cualquier interacción o cambio la vuelve a poner.
+/// Viewer container. RealityKit draws at the screen's refresh rate (120 Hz), on the main thread, while the 3D view is in
+/// the window, even if nothing moves: measured, ~40% of the main thread with the Model tab open, and `ARView`'s frame rate
+/// preference does not change it on macOS. With the part still, the container shows a still image and takes the view out of
+/// the window (it stops drawing entirely); any interaction or change puts it back.
 final class ViewerContainer: NSView {
     let arView = OrbitARView(frame: .zero)
     private let still = PassThroughImageView()
     private var attached = false
     private var idleWork: DispatchWorkItem?
     private var revealWork: DispatchWorkItem?
-    /// Cambia con cada actividad: una foto pedida antes de la última actividad ya no vale.
+    /// Changes with each activity: a snapshot requested before the last activity is no longer valid.
     private var activity = 0
     private static let idleDelay: TimeInterval = 1.2
 
@@ -523,7 +524,7 @@ final class ViewerContainer: NSView {
         arView.onActivity = { [weak self] in self?.activate() }
     }
 
-    @MainActor required init?(coder: NSCoder) { fatalError("init(coder:) no se usa") }
+    @MainActor required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -537,7 +538,7 @@ final class ViewerContainer: NSView {
         revealWork?.cancel()
     }
 
-    /// Vuelve a dibujar en vivo y programa el reposo.
+    /// Draws live again and schedules idling.
     func activate() {
         activity &+= 1
         if !attached {
@@ -545,7 +546,7 @@ final class ViewerContainer: NSView {
             addSubview(arView, positioned: .below, relativeTo: still)
             attached = true
             if window?.firstResponder === self { window?.makeFirstResponder(arView) }
-            // La foto se queda encima hasta que la vista ha dibujado algo (sin parpadeo).
+            // The still image stays on top until the view has drawn something (no flicker).
             revealWork?.cancel()
             let reveal = DispatchWorkItem { [weak self] in self?.still.isHidden = true }
             revealWork = reveal
@@ -572,9 +573,10 @@ final class ViewerContainer: NSView {
         }
     }
 
-    /// Con la vista fuera, los eventos llegan aquí: se vuelve a poner y se le pasan. Los que el visor no usa (un clic derecho, una
-    /// tecla cualquiera) RealityKit los devuelve a quien está encima, que es este contenedor: reenviárselos otra vez era un bucle sin
-    /// fin que agotaba la pila y cerraba la app. Si vuelve mientras se está reenviando, sigue hacia arriba por la cadena normal.
+    /// With the view out, events arrive here: it is put back and they are passed to it. Those the viewer does not use (a
+    /// right click, any key) RealityKit returns to whoever is above, which is this container: forwarding them again was an
+    /// endless loop that exhausted the stack and crashed the app. If one comes back while being forwarded, it continues up
+    /// the normal chain.
     private var forwarding = false
     private func forward(to viewer: () -> Void, orUp up: () -> Void) {
         guard !forwarding else { up(); return }
@@ -592,7 +594,7 @@ final class ViewerContainer: NSView {
     override func otherMouseDragged(with event: NSEvent) { forward(to: { arView.otherMouseDragged(with: event) }, orUp: { super.otherMouseDragged(with: event) }) }
     override func scrollWheel(with event: NSEvent) { forward(to: { arView.scrollWheel(with: event) }, orUp: { super.scrollWheel(with: event) }) }
     override func magnify(with event: NSEvent) { forward(to: { arView.magnify(with: event) }, orUp: { super.magnify(with: event) }) }
-    /// Las teclas que el visor no usa ni siquiera despiertan la vista.
+    /// Keys the viewer does not use do not even wake the view.
     override func keyDown(with event: NSEvent) {
         guard OrbitARView.handles(event), window?.firstResponder !== arView else {
             super.keyDown(with: event)
@@ -602,7 +604,7 @@ final class ViewerContainer: NSView {
     }
 }
 
-/// La foto fija no se queda con los clics: los recibe el contenedor.
+/// The still image does not swallow clicks: the container receives them.
 final class PassThroughImageView: NSImageView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
@@ -611,14 +613,14 @@ struct ModelViewer: NSViewRepresentable {
     var model: LoadedModel?
     var entity: ModelEntity?
     var markers: [SIMD3<Float>]
-    /// Capas superpuestas (cámaras, ARKit, volumen, cúpula); se sustituyen enteras.
+    /// Overlaid layers (cameras, ARKit, volume, dome); they are replaced as a whole.
     var overlay: Entity? = nil
-    /// Cambia para pedir que la cámara vuelva a encuadrar la pieza.
+    /// Changes to ask the camera to frame the part again.
     var reframeToken = 0
-    /// Eje y encuadre del giro; `nil` mientras no se conoce la base (entonces, el centro de la malla y su Y).
+    /// Rotation axis and framing; `nil` while the base is not known (then, the mesh center and its Y).
     var orbit: OrbitFrame? = nil
-    /// Malla contra la que se eligen los puntos si no es la entera: la que se ve (pieza aislada). Si no, un clic en el
-    /// hueco donde estaba la mesa marcaba un punto en la mesa invisible.
+    /// Mesh that points are picked against if not the whole one: the one shown (isolated part). Otherwise, a click in the
+    /// gap where the table was marked a point on the invisible table.
     var pickRays: RayMesh? = nil
     var preset: OrbitARView.Preset? = nil
     var presetToken = 0

@@ -1,7 +1,7 @@
 import Foundation
 import ScanCore
 
-/// Errores de la exportación para imprimir (3MF y ZIP).
+/// Errors of the export for printing (3MF and ZIP).
 public enum PrintExportError: Error, LocalizedError, Equatable {
     case emptyMesh
     case coordinateOutOfRange
@@ -10,45 +10,45 @@ public enum PrintExportError: Error, LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .emptyMesh: "La malla no tiene triángulos válidos que exportar."
-        case .coordinateOutOfRange: "La malla tiene coordenadas fuera de rango (más de 1 km): ¿falta pasarla a milímetros?"
-        case .archiveTooLarge: "El 3MF superaría los 4 GiB del formato ZIP sin ZIP64."
-        case let .invalidArchivePath(path): "Ruta no válida dentro del 3MF: \(path)"
+        case .emptyMesh: "The mesh has no valid triangles to export."
+        case .coordinateOutOfRange: "The mesh has out-of-range coordinates (more than 1 km): does it still need converting to millimeters?"
+        case .archiveTooLarge: "The 3MF would exceed the 4 GiB limit of the ZIP format without ZIP64."
+        case let .invalidArchivePath(path): "Invalid path inside the 3MF: \(path)"
         }
     }
 }
 
-/// 3MF (núcleo 2015/02): la alternativa moderna al STL. A diferencia del STL guarda la unidad (`millimeter`), el
-/// nombre de la pieza y una malla indexada, así que los slicers (Bambu Studio, OrcaSlicer, PrusaSlicer, Cura) la
-/// abren sin preguntar por la escala y ocupa bastante menos.
+/// 3MF (core 2015/02): the modern alternative to STL. Unlike STL it stores the unit (`millimeter`), the part name and an
+/// indexed mesh, so slicers (Bambu Studio, OrcaSlicer, PrusaSlicer, Cura) open it without asking about scale and it takes
+/// up considerably less space.
 ///
-/// La malla debe venir ya en el sistema de impresión (mm, Z arriba, apoyada en la cama), por ejemplo la de
-/// `PrintPart.load(folder:)` o la de `PrintAdjust.apply`.
+/// The mesh must already be in the print frame (mm, Z up, resting on the bed), for example that of
+/// `PrintPart.load(folder:)` or that of `PrintAdjust.apply`.
 public enum ThreeMFWriter {
     public struct Summary: Sendable, Equatable {
         public var url: URL
         public var vertexCount: Int
-        /// Triángulos escritos: los que repetían un vértice se omiten porque el formato los prohíbe.
+        /// Triangles written: those that repeated a vertex are omitted because the format forbids them.
         public var triangleCount: Int
         public var skippedDegenerateTriangles: Int
         public var byteCount: Int
     }
 
-    /// Ruta de la pieza dentro del paquete (la que apunta `_rels/.rels`).
+    /// Path of the part inside the package (the one `_rels/.rels` points to).
     static let modelPath = "3D/3dmodel.model"
 
-    /// Escribe el 3MF de forma atómica: un fallo a medias no deja un archivo roto ni destruye el anterior.
+    /// Writes the 3MF atomically: a failure midway does not leave a broken file or destroy the previous one.
     /// - Parameters:
-    ///   - name: nombre del objeto en el slicer (normalmente el nombre del escaneo); se escapa para XML.
-    ///   - bedCenter: si se da, el elemento de `build` traslada el origen de la malla (el centro de la pieza, en
-    ///     la malla de `PrintPart`) a ese punto de la cama, en mm: p. ej. (128, 128) en Bambu X1/P1/A1 o (125, 105)
-    ///     en Prusa MK4. Algunos slicers respetan la posición del 3MF y, sin esto, la pieza quedaría en la esquina
-    ///     del origen; los vértices no cambian.
+    ///   - name: object name in the slicer (normally the scan name); escaped for XML.
+    ///   - bedCenter: if given, the `build` element translates the mesh origin (the center of the part, in the `PrintPart`
+    ///     mesh) to that point on the bed, in mm: e.g. (128, 128) on Bambu X1/P1/A1 or (125, 105) on Prusa MK4. Some
+    ///     slicers respect the 3MF position and, without this, the part would end up in the origin corner; the vertices do
+    ///     not change.
     @discardableResult
     public static func write(mesh: TriangleMesh, name: String, to url: URL, bedCenter: SIMD2<Double>? = nil) throws -> Summary {
         let model = try modelXML(mesh: mesh, name: name, bedCenter: bedCenter)
         var zip = ZipArchive()
-        // `[Content_Types].xml` primero: algunos lectores OPC lo buscan al principio.
+        // `[Content_Types].xml` first: some OPC readers look for it at the start.
         try zip.add(path: "[Content_Types].xml", contents: Data(contentTypesXML.utf8))
         try zip.add(path: "_rels/.rels", contents: Data(relationshipsXML.utf8))
         try zip.add(path: modelPath, contents: model.xml)
@@ -73,21 +73,21 @@ public enum ThreeMFWriter {
         </Relationships>
         """
 
-    /// Coordenadas con 5 decimales (0,01 µm): por debajo de la precisión de `Float` a escala de pieza, así que no
-    /// se pierde nada y el XML no se llena de dígitos inútiles.
+    /// Coordinates with 5 decimals (0.01 µm): below `Float` precision at part scale, so nothing is lost and the XML does
+    /// not fill up with useless digits.
     private static let decimals: Int64 = 100_000
-    /// |coordenada| máxima en mm: más allá, casi seguro la malla sigue en otra unidad.
+    /// Maximum |coordinate| in mm: beyond this, the mesh is almost certainly still in another unit.
     private static let maxCoordinate: Float = 1_000_000
 
-    /// XML del modelo. Se escribe a bytes con un puntero y sin `String` intermedios: 300 000 triángulos en
-    /// décimas de segundo.
+    /// Model XML. Written to bytes with a pointer and without intermediate `String`s: 300,000 triangles in tenths of a
+    /// second.
     static func modelXML(mesh: TriangleMesh, name: String, bedCenter: SIMD2<Double>? = nil) throws -> (xml: Data, triangles: Int) {
         try mesh.validate()
         guard mesh.positions.allSatisfy({ abs($0.x) <= maxCoordinate && abs($0.y) <= maxCoordinate && abs($0.z) <= maxCoordinate })
         else { throw PrintExportError.coordinateOutOfRange }
         let title = xmlEscaped(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "scanIT" : name)
 
-        // El núcleo de 3MF exige v1, v2 y v3 distintos: los triángulos con un vértice repetido se omiten.
+        // The 3MF core requires v1, v2 and v3 to be distinct: triangles with a repeated vertex are omitted.
         let tris = mesh.triangleCount
         var valid = 0
         for t in 0..<tris {
@@ -95,7 +95,7 @@ public enum ThreeMFWriter {
             if a != b, b != c, a != c { valid += 1 }
         }
         guard valid > 0 else { throw PrintExportError.emptyMesh }
-        // Matriz 3 × 4 del núcleo de 3MF: rotación identidad y la traslación en la última fila.
+        // 3 × 4 matrix of the 3MF core: identity rotation and the translation in the last row.
         let transform = bedCenter.map {
             String(format: " transform=\"1 0 0 0 1 0 0 0 1 %.4f %.4f 0\"", $0.x.isFinite ? $0.x : 0, $0.y.isFinite ? $0.y : 0)
         } ?? ""
@@ -103,7 +103,7 @@ public enum ThreeMFWriter {
         var xml = Data()
         xml.append(contentsOf: """
             <?xml version="1.0" encoding="UTF-8"?>
-            <model unit="millimeter" xml:lang="es-ES" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+            <model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
             <metadata name="Title">\(title)</metadata>
             <metadata name="Application">scanIT</metadata>
             <resources>
@@ -113,7 +113,7 @@ public enum ThreeMFWriter {
 
             """.utf8)
 
-        // Cotas por elemento: `<vertex x="…" y="…" z="…"/>\n` ≤ 34 + 3 × 15; `<triangle …/>\n` ≤ 30 + 3 × 10.
+        // Bounds per element: `<vertex x="…" y="…" z="…"/>\n` ≤ 34 + 3 × 15; `<triangle …/>\n` ≤ 30 + 3 × 10.
         let vertexBytes = [UInt8](unsafeUninitializedCapacity: mesh.positions.count * 80) { buffer, count in
             var w = ByteWriter(base: buffer.baseAddress!)
             for p in mesh.positions {
@@ -162,8 +162,8 @@ public enum ThreeMFWriter {
         return (xml, valid)
     }
 
-    /// Escapa los cinco caracteres especiales y quita los controles que XML 1.0 no admite (un nombre con un salto
-    /// de línea se queda en un espacio: en un atributo se normalizaría igual).
+    /// Escapes the five special characters and removes the controls XML 1.0 does not allow (a name with a line break
+    /// becomes a space: in an attribute it would be normalized the same way).
     static func xmlEscaped(_ s: String) -> String {
         var out = ""
         out.reserveCapacity(s.utf8.count)
@@ -184,7 +184,7 @@ public enum ThreeMFWriter {
         return out
     }
 
-    /// Escritor de bytes sobre memoria ya reservada (las cotas de arriba garantizan que cabe).
+    /// Byte writer over already reserved memory (the bounds above guarantee it fits).
     private struct ByteWriter {
         let base: UnsafeMutablePointer<UInt8>
         var count = 0
@@ -212,7 +212,7 @@ public enum ThreeMFWriter {
             count += digits
         }
 
-        /// Decimal en punto fijo sin ceros sobrantes: `20`, `-3.5`, `0.00125`.
+        /// Fixed-point decimal without trailing zeros: `20`, `-3.5`, `0.00125`.
         mutating func writeFixed(_ f: Float) {
             var m = Int64((Double(f) * Double(ThreeMFWriter.decimals)).rounded())
             if m < 0 { base[count] = UInt8(ascii: "-"); count += 1; m = -m }

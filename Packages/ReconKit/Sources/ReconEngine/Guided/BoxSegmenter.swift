@@ -5,31 +5,32 @@ import os
 import ScanCore
 import Vision
 
-/// Silueta de lo que hay dentro de un recuadro, con el segmentador de Apple al que se le dice qué objeto es
-/// (`GenerateIterativeSegmentationRequest`, macOS 27; corre en el Neural Engine).
+/// Silhouette of what is inside a box, with Apple's segmenter being told which object it is
+/// (`GenerateIterativeSegmentationRequest`, macOS 27; runs on the Neural Engine).
 ///
-/// El segmentador de primer plano (`PartSegmenter`) separa «lo que destaca»: con una pieza negra delante de algo negro
-/// se llevaba también lo de detrás. En un soplador real, 19 de 99 siluetas salían mal (solape con la pieza < 0,85) y con
-/// este, 1; en un aerosol, ninguna con los dos; en un hub con cable, este coge el conector entero y el otro lo cortaba.
+/// The foreground segmenter (`PartSegmenter`) separates "what stands out": with a black part in front of something black,
+/// it also took in what was behind. On a real blower, 19 of 99 silhouettes came out wrong (overlap with the part < 0.85)
+/// and with this one, 1; on an aerosol can, none with either; on a hub with a cable, this one picks up the whole connector
+/// and the other cut it off.
 ///
-/// Solo vale con un recuadro AJUSTADO: con un 15 % de holgura fallaban 12 de 99 y con un 30 %, 80. Por eso se usa con la
-/// caja de la malla ya reconstruida y no con el cilindro aproximado que mide el iPhone. Tampoco se le dan puntos de fondo
-/// (los códigos de la hoja): con ellos fallaban 68.
+/// It only works with a TIGHT box: with 15% slack, 12 of 99 failed and with 30%, 80. That is why it is used with the box of
+/// the already reconstructed mesh and not with the approximate cylinder measured by the iPhone. It is not given background
+/// points either (the sheet codes): with them 68 failed.
 ///
-/// El modelo es del sistema (unos 50 MB): Vision lo descarga una vez para todo el Mac.
+/// The model belongs to the system (about 50 MB): Vision downloads it once for the whole Mac.
 enum BoxSegmenter {
-    /// Holgura del recuadro, en fracción de su tamaño por cada lado.
+    /// Slack of the box, as a fraction of its size on each side.
     static let margin = 0.03
 
-    /// El modelo está descargado, compilado y responde. La primera vez puede tardar unos segundos (o lo que tarde la
-    /// descarga, hasta `patience`); si no se puede, `false` y se sigue con `PartSegmenter`.
+    /// The model is downloaded, compiled and responding. The first time may take a few seconds (or however long the
+    /// download takes, up to `patience`); if it cannot be done, `false` and it carries on with `PartSegmenter`.
     static func isReady(patience: TimeInterval = 60) async -> Bool {
         guard #available(macOS 27.0, *) else { return false }
         return await Readiness.shared.check(patience: patience)
     }
 
-    /// Silueta en el encuadre de `image`. `box` normalizado, origen arriba a la izquierda. `nil` si lo que devuelve no
-    /// llena el recuadro: es otra cosa o solo un trozo de la pieza.
+    /// Silhouette in the framing of `image`. `box` normalized, origin at the top left. `nil` if what it returns does not
+    /// fill the box: it is something else or only a piece of the part.
     static func mask(_ image: CGImage, box: CGRect) async throws -> LiveObjectMask? {
         guard #available(macOS 27.0, *) else { return nil }
         let loose = box.insetBy(dx: -box.width * margin, dy: -box.height * margin).intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -39,7 +40,7 @@ enum BoxSegmenter {
         return mask
     }
 
-    /// Lo encontrado ocupa al menos el 70 % del ancho y del alto esperados.
+    /// What was found takes up at least 70% of the expected width and height.
     static func fills(_ found: CGRect, _ box: CGRect) -> Bool {
         let common = found.intersection(box)
         return !common.isNull && common.width >= 0.7 * box.width && common.height >= 0.7 * box.height
@@ -47,7 +48,7 @@ enum BoxSegmenter {
 
     @available(macOS 27.0, *)
     private static func segment(_ image: CGImage, box: CGRect) async throws -> LiveObjectMask? {
-        // Vision cuenta la Y desde abajo.
+        // Vision counts Y from the bottom.
         let request = GenerateIterativeSegmentationRequest(seedBox: NormalizedRect(x: box.minX, y: 1 - box.maxY, width: box.width, height: box.height))
         request.qualityLevel = .balanced
         guard let observation = try await request.perform(on: image, orientation: nil) else { return nil }
@@ -61,12 +62,12 @@ enum BoxSegmenter {
             ctx.draw(out, in: CGRect(x: 0, y: 0, width: w, height: h))
             return true
         }
-        guard drawn else { throw ScanCoreError.imageDecodingFailed("silueta") }
+        guard drawn else { throw ScanCoreError.imageDecodingFailed("silhouette") }
         for i in values.indices { values[i] = values[i] > 127 ? 255 : 0 }
         return LiveObjectMask(width: w, height: h, values: values)
     }
 
-    /// Prepara el modelo una vez por proceso.
+    /// Prepares the model once per process.
     @available(macOS 27.0, *)
     private actor Readiness {
         static let shared = Readiness()
@@ -74,7 +75,7 @@ enum BoxSegmenter {
         private var failedAt: Date?
 
         func check(patience: TimeInterval) async -> Bool {
-            // Sin red o con el modelo roto no se insiste en cada escaneo: se vuelve a probar a los diez minutos.
+            // Without a network or with a broken model, it does not insist on every scan: it tries again after ten minutes.
             if let failedAt, Date().timeIntervalSince(failedAt) < 600 { return false }
             let task = running ?? Task { await Self.prepare(patience: patience) }
             running = task
@@ -86,20 +87,20 @@ enum BoxSegmenter {
         private static func prepare(patience: TimeInterval) async -> Bool {
             let request = GenerateIterativeSegmentationRequest(seedPoint: NormalizedPoint(x: 0.5, y: 0.5))
             if await request.assetStatus != .ready {
-                // La descarga sigue por su cuenta aunque aquí se deje de esperar: servirá para el próximo escaneo.
+                // The download carries on by itself even if we stop waiting here: it will serve the next scan.
                 let failed = OSAllocatedUnfairLock(initialState: false)
                 Task { do { try await request.downloadAssets() } catch { failed.withLock { $0 = true } } }
                 let limit = Date().addingTimeInterval(patience)
                 while await request.assetStatus != .ready {
-                    guard Date() < limit, !failed.withLock({ $0 }) else { return false } // sin red
+                    guard Date() < limit, !failed.withLock({ $0 }) else { return false } // no network
                     try? await Task.sleep(for: .milliseconds(300))
                 }
             }
             return await FirstUse.alone { await warmUp() }
         }
 
-        /// La primera vez cada programa compila el modelo para el Neural Engine. Si dos lo hacen a la vez (la app y el
-        /// servidor MCP de la IA), fallan los dos y siguen fallando hasta cerrarse: por eso va por turnos.
+        /// The first time, each program compiles the model for the Neural Engine. If two do it at once (the app and the
+        /// AI's MCP server), both fail and keep failing until they are closed: that is why they take turns.
         private static func warmUp() async -> Bool {
             guard let ctx = CGContext(data: nil, width: 256, height: 256, bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
@@ -117,7 +118,7 @@ enum BoxSegmenter {
     }
 }
 
-/// Turno entre programas para el primer uso de un modelo (cerrojo de archivo; el sistema lo suelta si el programa muere).
+/// Turn-taking between programs for the first use of a model (file lock; the system releases it if the program dies).
 enum FirstUse {
     static var lockURL: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(path: "dev.scanit.segmenter.lock")

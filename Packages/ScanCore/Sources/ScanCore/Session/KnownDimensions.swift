@@ -1,24 +1,24 @@
 import Foundation
 import simd
 
-/// Cota conocida de la pieza (plano, calibre o especificación), guardada en `session.json`.
+/// Known dimension of the part (drawing, calipers or specification), saved in `session.json`.
 public struct KnownDimension: Codable, Sendable, Equatable, Identifiable {
     public enum Kind: String, Codable, Sendable, CaseIterable {
-        /// Distancia entre dos puntos elegidos en la malla.
+        /// Distance between two points picked on the mesh.
         case distance
-        /// Diámetro de un agujero o resalte (un punto sobre él).
+        /// Diameter of a hole or boss (one point on it).
         case diameter
-        /// Espesor entre dos caras paralelas (un punto en cada cara).
+        /// Thickness between two parallel faces (one point on each face).
         case thickness
-        /// Longitud total de la pieza en un eje del sistema de impresión.
+        /// Total length of the part along an axis of the print coordinate system.
         case overall
 
         public var displayName: String {
             switch self {
-            case .distance: "Distancia"
-            case .diameter: "Diámetro"
-            case .thickness: "Espesor"
-            case .overall: "Longitud total"
+            case .distance: "Distance"
+            case .diameter: "Diameter"
+            case .thickness: "Thickness"
+            case .overall: "Total length"
             }
         }
     }
@@ -28,10 +28,10 @@ public struct KnownDimension: Codable, Sendable, Equatable, Identifiable {
     public var kind: Kind
     public var nominalMillimeters: Double
     public var toleranceMillimeters: Double
-    /// Referencias en coordenadas del MODELO reconstruido (como la calibración): siguen valiendo si cambia la escala,
-    /// pero no tras volver a reconstruir (otra malla, otro sistema), y entonces se vacían.
+    /// References in coordinates of the reconstructed MODEL (like the calibration): they remain valid if the scale changes,
+    /// but not after reconstructing again (another mesh, another system), and then they are cleared.
     public var anchors: [Vector3]
-    /// Para `overall`: "x", "y" o "z" del sistema de impresión (Z arriba).
+    /// For `overall`: "x", "y" or "z" of the print coordinate system (Z up).
     public var axis: String?
 
     public init(id: String, name: String, kind: Kind, nominalMillimeters: Double, toleranceMillimeters: Double = 0.2,
@@ -58,7 +58,7 @@ public struct KnownDimensionResult: Codable, Sendable, Equatable {
     public enum Status: String, Codable, Sendable {
         case ok
         case outOfTolerance
-        /// Sin referencias o sin rasgo que encaje.
+        /// No references or no matching feature.
         case unresolved
     }
 
@@ -70,17 +70,17 @@ public struct KnownDimensionResult: Codable, Sendable, Equatable {
     public var measuredMillimeters: Double?
     public var deviationMillimeters: Double?
     public var status: Status
-    /// Rasgos usados para medir (p. ej. `["C2"]`, `["P1", "P4"]`).
+    /// Features used to measure (e.g. `["C2"]`, `["P1", "P4"]`).
     public var featureIDs: [String]
     public var note: String?
 }
 
-/// Comprobación determinista de las cotas conocidas contra la malla medida.
+/// Deterministic check of the known dimensions against the measured mesh.
 public enum KnownDimensionChecker {
     /// - Parameters:
-    ///   - toPart: coordenadas del modelo → sistema de la pieza en mm (el del STL).
-    ///   - mmPerModelUnit: escala vigente (1000 × factor).
-    ///   - partBounds: caja de la pieza principal en el sistema de la pieza (mm).
+    ///   - toPart: model coordinates → part system in mm (that of the STL).
+    ///   - mmPerModelUnit: current scale (1000 × factor).
+    ///   - partBounds: bounding box of the main part in the part system (mm).
     public static func evaluate(_ dimensions: [KnownDimension], features: MeshFeatures,
                                 toPart: (SIMD3<Double>) -> SIMD3<Double>, mmPerModelUnit: Double,
                                 partBounds: (min: SIMD3<Double>, max: SIMD3<Double>)) -> [KnownDimensionResult] {
@@ -89,7 +89,7 @@ public enum KnownDimensionChecker {
                                          toleranceMillimeters: d.toleranceMillimeters, measuredMillimeters: nil,
                                          deviationMillimeters: nil, status: .unresolved, featureIDs: [], note: nil)
             guard d.hasReferences else {
-                r.note = "Sin referencias en la malla actual: márcala en el visor o deja que el asistente proponga el rasgo."
+                r.note = "No references on the current mesh: mark it in the viewer or let the assistant suggest the feature."
                 return r
             }
             switch d.kind {
@@ -102,7 +102,7 @@ public enum KnownDimensionChecker {
                 let q = toPart(d.anchors[0].simd)
                 guard let (cyl, score) = features.cylinders.map({ ($0, cylinderDistance(q, $0)) }).min(by: { $0.1 < $1.1 }),
                       score <= max(3, cyl.radius) else {
-                    r.note = "No hay ningún agujero o resalte detectado junto al punto marcado."
+                    r.note = "No hole or boss was detected next to the marked point."
                     return r
                 }
                 r.measuredMillimeters = cyl.diameter
@@ -110,12 +110,12 @@ public enum KnownDimensionChecker {
             case .thickness:
                 let qa = toPart(d.anchors[0].simd), qb = toPart(d.anchors[1].simd)
                 guard let pa = nearestPlane(qa, features.planes), let pb = nearestPlane(qb, features.planes), pa.id != pb.id else {
-                    r.note = "No se encontraron dos caras planas distintas junto a los puntos marcados."
+                    r.note = "Two distinct flat faces were not found next to the marked points."
                     return r
                 }
                 r.featureIDs = [pa.id, pb.id]
                 guard let t = FeatureExtractor.distance(between: pa, and: pb) else {
-                    r.note = "Las caras \(pa.id) y \(pb.id) no son paralelas."
+                    r.note = "Faces \(pa.id) and \(pb.id) are not parallel."
                     return r
                 }
                 r.measuredMillimeters = t
@@ -128,7 +128,7 @@ public enum KnownDimensionChecker {
         }
     }
 
-    /// Distancia de un punto a la superficie de un cilindro (fuera de su longitud se penaliza lo que sobra).
+    /// Distance from a point to the surface of a cylinder (beyond its length, the excess is penalized).
     static func cylinderDistance(_ q: SIMD3<Double>, _ c: MeshFeatures.Cylinder) -> Double {
         let axis = c.axis.simd, v = q - c.center.simd
         let along = simd_dot(v, axis)
@@ -140,7 +140,8 @@ public enum KnownDimensionChecker {
         planes.min { a, b in planeScore(q, a) < planeScore(q, b) }.flatMap { planeScore(q, $0) <= 3 ? $0 : nil }
     }
 
-    /// Distancia al plano más una pequeña penalización por alejarse del centro de la cara (desempata planos coplanares).
+    /// Distance to the plane plus a small penalty for straying from the center of the face (breaks ties between coplanar
+    /// planes).
     static func planeScore(_ q: SIMD3<Double>, _ p: MeshFeatures.Plane) -> Double {
         abs(simd_dot(p.normal.simd, q) - p.offset) + 0.02 * simd_distance(q, p.centroid.simd)
     }

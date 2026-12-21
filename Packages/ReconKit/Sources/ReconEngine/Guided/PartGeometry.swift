@@ -2,17 +2,17 @@ import Foundation
 import ScanCore
 import simd
 
-/// Malla de la pieza tal como la usan el STL y el diagnóstico: el OBJ reconstruido, recortado con el volumen de la
-/// captura guiada (si existe y está activo) y con la vertical real de la mesa medida por ARKit.
+/// Part mesh as used by the STL and the diagnosis: the reconstructed OBJ, cropped with the guided capture volume (if it
+/// exists and is enabled) and with the table's real vertical measured by ARKit.
 public enum PartGeometry {
     public struct Loaded: @unchecked Sendable {
-        /// Geometría para exportar y analizar (corte exacto y base tapada).
+        /// Geometry to export and analyze (exact cut and capped base).
         public var mesh: TriangleMesh
-        /// OBJ texturizado (recortado por triángulos enteros), si se pidió.
+        /// Textured OBJ (cropped by whole triangles), if requested.
         public var textured: OBJModel?
         public var crop: CropVolume?
         public var cropReport: MeshCrop.Report?
-        /// Vertical de la mesa en el sistema del modelo (pasada principal de la captura guiada).
+        /// Vertical of the table in the model system (main pass of the guided capture).
         public var tableUp: SIMD3<Double>?
     }
 
@@ -29,10 +29,11 @@ public enum PartGeometry {
               crop.enabled else {
             return loaded
         }
-        // Restos de hoja pegados a la pieza que caen fuera de su silueta en las fotos (si se calcularon para esta malla).
+        // Bits of sheet stuck to the part that fall outside its silhouette in the photos (if they were computed for this
+        // mesh).
         let carved = SilhouetteCarve.load(folder).flatMap { $0.matches(obj.mesh) ? $0.removalMask(count: obj.mesh.positions.count) : nil }
         let (mesh, report) = MeshCrop.apply(crop, to: obj.mesh, carved: carved)
-        // Un recorte que se lleva casi todo es un volumen mal medido: mejor la malla entera que una pieza mutilada.
+        // A crop that takes away almost everything is a badly measured volume: better the whole mesh than a mutilated part.
         guard report.trianglesAfter >= max(100, report.trianglesBefore / 20) else { return loaded }
         loaded.mesh = mesh
         loaded.crop = crop
@@ -41,8 +42,8 @@ public enum PartGeometry {
         return loaded
     }
 
-    /// El volumen guardado en `exports/crop.json` si corresponde a la reconstrucción actual; si no, uno nuevo a partir
-    /// de la captura guiada y la alineación (conservando si el usuario lo desactivó).
+    /// The volume saved in `exports/crop.json` if it corresponds to the current reconstruction; otherwise, a new one from
+    /// the guided capture and the alignment (keeping whether the user disabled it).
     public static func currentCrop(folder: SessionFolder, manifest: SessionManifest?, alignment: ARKitAlignmentFile?,
                                    rawMesh: TriangleMesh? = nil) -> CropVolume? {
         let saved = CropVolume.load(folder)
@@ -52,13 +53,13 @@ public enum PartGeometry {
             made = CropVolume.make(guided: guided, alignments: alignment, sheet: manifest?.markerScale, paper: paper)
         } else if manifest?.guided == nil, let manifest, let sheet = manifest.markerScale,
                   let mesh = rawMesh ?? ReconOutputs.objURL(for: folder).flatMap({ try? OBJReader.read(url: $0).mesh }) {
-            // Modo manual con la hoja: el plano de la hoja hace de mesa.
+            // Manual mode with the sheet: the sheet's plane acts as the table.
             made = CropVolume.make(sheet: sheet, mesh: mesh, paper: paper,
                                    multiPass: manifest.activeShots.contains { $0.ring == .flipped })
         }
         guard var fresh = made else { return nil }
-        // Se rehace si cambió algo de lo que depende (alineación, hoja medida después…), no solo por fecha; el
-        // interruptor del usuario se conserva.
+        // It is redone if something it depends on changed (alignment, sheet measured later…), not only by date; the user's
+        // switch is preserved.
         var crop = fresh
         if let saved, saved.hasSameGeometry(as: fresh) {
             crop = saved
@@ -67,14 +68,15 @@ public enum PartGeometry {
             try? fresh.save(folder)
             crop = fresh
         }
-        // Con la malla a mano: agrandado hasta donde llega la pieza en las fotos (si el iPhone la estimó corta o la supuso).
+        // With the mesh at hand: enlarged to as far as the part reaches in the photos (if the iPhone estimated it short or
+        // assumed it).
         if let rawMesh, let carve = SilhouetteCarve.load(folder), carve.matches(rawMesh) {
             crop = crop.extended(extent: carve.extent, basePlane: carve.basePlane)
         }
         return crop
     }
 
-    /// Activa o desactiva el recorte de una sesión (se recuerda en `exports/crop.json`).
+    /// Enables or disables a session's crop (remembered in `exports/crop.json`).
     public static func setCropEnabled(_ enabled: Bool, folder: SessionFolder) throws {
         let manifest = try? folder.readManifest()
         guard var crop = currentCrop(folder: folder, manifest: manifest, alignment: ARKitAlignmentFile.load(folder)) else { return }

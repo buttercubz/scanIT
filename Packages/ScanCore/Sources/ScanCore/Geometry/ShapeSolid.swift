@@ -3,21 +3,21 @@ import CoreText
 import Foundation
 import simd
 
-/// Distancia con signo a una superficie (mm; negativa dentro).
+/// Signed distance to a surface (mm; negative inside).
 public protocol DistanceField: Sendable {
     func value(_ p: SIMD3<Double>) -> Double
-    /// Esfera que contiene la pieza.
+    /// Sphere that contains the part.
     var center: SIMD3<Double> { get }
     var radius: Double { get }
-    /// Una copia que no comparte nada con esta: varios hilos leyendo la misma se estorban (cuentan referencias en la misma
-    /// línea de memoria) y van más lentos que uno solo.
+    /// A copy that shares nothing with this one: several threads reading the same one get in each other's way (they count
+    /// references on the same memory line) and go slower than a single one.
     func independent() -> Self
 }
 
 extension DistanceField {
     public func independent() -> Self { self }
 
-    /// Reparte `count` trabajos entre los núcleos, cada hilo con su propia copia de la superficie.
+    /// Spreads `count` jobs across the cores, each thread with its own copy of the surface.
     public func parallel(_ count: Int, batch: Int = 1, _ body: @Sendable (Self, Int) -> Void) {
         let workers = min(count, ProcessInfo.processInfo.activeProcessorCount)
         guard workers > 1 else { for i in 0..<count { body(self, i) }; return }
@@ -43,7 +43,7 @@ extension DistanceField {
     }
 }
 
-/// Dónde está un sistema propio dentro del STL: STL = scale · R · p + origin.
+/// Where an own frame sits inside the STL: STL = scale · R · p + origin.
 public struct ShapePlacement: Sendable {
     public var rotation: simd_double3x3
     public var origin: SIMD3<Double>
@@ -59,7 +59,7 @@ public struct ShapePlacement: Sendable {
         }
     }
 
-    /// Un sistema girado dentro de este (para mirar de frente un chaflán o una cara inclinada).
+    /// A frame rotated inside this one (to look head-on at a chamfer or an inclined face).
     public func inside(_ frame: ShapeModel.Frame, values: [String: Double] = [:]) throws -> ShapePlacement {
         var p = self
         let inner = try ShapePlacement(frame, values: values)
@@ -72,13 +72,13 @@ public struct ShapePlacement: Sendable {
     public func local(_ p: SIMD3<Double>) -> SIMD3<Double> { rotation.transpose * (p - origin) / scale }
 }
 
-/// Un `ShapeModel` con sus números ya resueltos, listo para evaluar.
+/// A `ShapeModel` with its numbers already resolved, ready to evaluate.
 public struct ShapeSolid: DistanceField {
     typealias Field = @Sendable (SIMD3<Double>) -> Double
 
     struct Piece: Sendable {
         var operation: ShapeModel.Operation
-        /// Recibe también la distancia a lo que ya hay (para grabar sobre la superficie).
+        /// It also receives the distance to what is already there (to engrave on the surface).
         var field: @Sendable (SIMD3<Double>, Double) -> Double
         var center: SIMD3<Double>
         var radius: Double
@@ -97,7 +97,7 @@ public struct ShapeSolid: DistanceField {
 
     public init(_ model: ShapeModel, parameters: [String: Double]? = nil) throws {
         let values = parameters ?? model.values
-        guard !model.parts.isEmpty else { throw ShapeError("el modelo no tiene partes") }
+        guard !model.parts.isEmpty else { throw ShapeError("the model has no parts") }
         self.model = model
         self.values = values
         let place = try ShapePlacement(model.frame, values: values, base: model.base)
@@ -105,9 +105,9 @@ public struct ShapeSolid: DistanceField {
         toLocal = place.rotation.transpose * (1 / place.scale)
         origin = place.origin
         pieces = try Self.compile(model.parts, values, path: "parts")
-        guard pieces.first?.operation == .add else { throw ShapeError("la primera parte tiene que ser add: no hay nada que cortar") }
+        guard pieces.first?.operation == .add else { throw ShapeError("the first part has to be add: there is nothing to cut") }
         let (c, r) = Self.bound(pieces)
-        guard r.isFinite, r > 0, r < 5000 else { throw ShapeError("el modelo no tiene un tamaño válido") }
+        guard r.isFinite, r > 0, r < 5000 else { throw ShapeError("the model does not have a valid size") }
         center = place.world(c)
         radius = r * place.scale
     }
@@ -116,11 +116,11 @@ public struct ShapeSolid: DistanceField {
 
     public func value(_ p: SIMD3<Double>) -> Double { Self.evaluate(pieces, toLocal * (p - origin)) * scale }
 
-    /// Del STL al sistema propio del modelo y al revés.
+    /// From the STL to the model's own frame and back.
     public func local(_ p: SIMD3<Double>) -> SIMD3<Double> { toLocal * (p - origin) }
     public func world(_ p: SIMD3<Double>) -> SIMD3<Double> { toLocal.transpose * p * scale * scale + origin }
 
-    /// Parte (de las que suman) cuya superficie pasa más cerca de un punto del STL: para decir de qué se habla.
+    /// Part (among those that add) whose surface passes closest to a point of the STL: to say what is being talked about.
     public func partName(near p: SIMD3<Double>) -> String? {
         let q = toLocal * (p - origin)
         let near = pieces.indices.filter { pieces[$0].operation == .add && pieces[$0].radius.isFinite }
@@ -128,12 +128,12 @@ public struct ShapeSolid: DistanceField {
         return near.map { model.parts[$0].id ?? "\(model.parts[$0].shape.rawValue) \($0 + 1)" }
     }
 
-    // MARK: - Evaluar
+    // MARK: - Evaluate
 
     @inline(__always) static func evaluate(_ pieces: [Piece], _ q: SIMD3<Double>) -> Double {
         var d = Double.greatestFiniteMagnitude
         for piece in pieces {
-            // Lejos de esta parte no puede cambiar nada: se salta sin calcularla.
+            // Far from this part nothing can change: it is skipped without computing it.
             let away = piece.radius.isFinite ? simd_distance(q, piece.center) - piece.radius : -1
             switch piece.operation {
             case .add:
@@ -149,7 +149,7 @@ public struct ShapeSolid: DistanceField {
         return d
     }
 
-    /// Unión con empalme de radio `r` (cóncavo) o chaflán.
+    /// Union with a joint of radius `r` (concave) or chamfer.
     @inline(__always) static func join(_ a: Double, _ b: Double, _ r: Double, _ chamfer: Bool) -> Double {
         let m = min(a, b)
         guard r > 0 else { return m }
@@ -171,10 +171,10 @@ public struct ShapeSolid: DistanceField {
         return (c, r)
     }
 
-    // MARK: - Compilar
+    // MARK: - Compile
 
     static func vector(_ v: [ShapeNumber]?, _ n: Int, _ values: [String: Double], _ what: String) throws -> [Double] {
-        guard let v, v.count == n else { throw ShapeError("\(what): hacen falta \(n) números") }
+        guard let v, v.count == n else { throw ShapeError("\(what): \(n) numbers are needed") }
         return try v.map { try $0.resolve(values) }
     }
     static func vector3(_ v: [ShapeNumber]?, _ values: [String: Double], _ what: String) throws -> SIMD3<Double> {
@@ -202,7 +202,7 @@ public struct ShapeSolid: DistanceField {
                 return try compile(node, values, path: "\(path)[\(i)]")
             } catch let e as ShapeError {
                 guard !e.message.hasPrefix("parts[") else { throw e }
-                throw ShapeError("\(path)[\(i)]\(node.id.map { " «\($0)»" } ?? "") (\(node.shape.rawValue)): \(e.message)")
+                throw ShapeError("\(path)[\(i)]\(node.id.map { " “\($0)”" } ?? "") (\(node.shape.rawValue)): \(e.message)")
             }
         }
     }
@@ -210,7 +210,7 @@ public struct ShapeSolid: DistanceField {
     static func compile(_ node: ShapeModel.Node, _ values: [String: Double], path: String) throws -> Piece {
         func number(_ n: ShapeNumber?, _ fallback: Double) throws -> Double { try n?.resolve(values) ?? fallback }
         let round = try number(node.round, 0)
-        guard round >= 0 else { throw ShapeError("round no puede ser negativo") }
+        guard round >= 0 else { throw ShapeError("round cannot be negative") }
         var field: Field
         var center = SIMD3<Double>.zero, radius = Double.infinity
         var surface: (@Sendable (SIMD3<Double>, Double) -> Double)?
@@ -219,7 +219,7 @@ public struct ShapeSolid: DistanceField {
         case .box:
             center = try vector3(node.center, values, "center")
             let size = try vector3(node.size, values, "size")
-            guard size.min() > 0 else { throw ShapeError("size tiene que ser positivo") }
+            guard size.min() > 0 else { throw ShapeError("size has to be positive") }
             let r = min(round, size.min() / 2 - 1e-6), half = size / 2 - r, c = center
             field = { p in
                 let q = abs(p - c) - half
@@ -230,33 +230,33 @@ public struct ShapeSolid: DistanceField {
         case .sphere:
             center = try vector3(node.center, values, "center")
             let r = try number(node.r, 0), c = center
-            guard r > 0 else { throw ShapeError("r tiene que ser positivo") }
+            guard r > 0 else { throw ShapeError("r has to be positive") }
             field = { simd_distance($0, c) - r }
             radius = r
 
         case .cylinder:
             let a = try vector3(node.from, values, "from"), b = try vector3(node.to, values, "to")
             let ra = try number(node.r, 0), rb = try number(node.r2, ra)
-            guard simd_distance(a, b) > 1e-6 else { throw ShapeError("from y to coinciden") }
-            guard ra >= 0, rb >= 0, max(ra, rb) > 0 else { throw ShapeError("r tiene que ser positivo") }
+            guard simd_distance(a, b) > 1e-6 else { throw ShapeError("from and to coincide") }
+            guard ra >= 0, rb >= 0, max(ra, rb) > 0 else { throw ShapeError("r has to be positive") }
             let axis = simd_normalize(b - a), r = min(round, simd_distance(a, b) / 2 - 1e-6, max(1e-6, min(ra, rb) > 0 ? min(ra, rb) : 0))
             field = cone(a + axis * r, b - axis * r, max(ra - r, 0), max(rb - r, 0), r)
             center = (a + b) / 2
             radius = (pow(simd_distance(a, b) / 2, 2) + pow(max(ra, rb), 2)).squareRoot()
 
         case .prism:
-            guard let plane = node.plane else { throw ShapeError("falta plane (xy, xz o yz)") }
-            guard let profile = node.profile else { throw ShapeError("falta profile") }
+            guard let plane = node.plane else { throw ShapeError("missing plane (xy, xz or yz)") }
+            guard let profile = node.profile else { throw ShapeError("missing profile") }
             let range = try vector(node.range, 2, values, "range")
             let n0 = min(range[0], range[1]), n1 = max(range[0], range[1])
-            guard n1 - n0 > 1e-6 else { throw ShapeError("range está vacío") }
+            guard n1 - n0 > 1e-6 else { throw ShapeError("range is empty") }
             let flat = try ShapeProfile(profile, values)
-            // El extremo «final» del taper es el segundo valor de range.
+            // The "final" end of the taper is the second value of range.
             let end = range[1], start = range[0]
             let scale = try node.taper?.scale.map { try vector($0, 2, values, "taper.scale") } ?? [1, 1]
             let shift = try node.taper?.shift.map { try vector($0, 2, values, "taper.shift") } ?? [0, 0]
             let pivot = try node.taper?.center.map { try vector($0, 2, values, "taper.center") } ?? [0, 0]
-            guard scale.min()! > 0.01 else { throw ShapeError("taper.scale tiene que ser mayor que 0,01") }
+            guard scale.min()! > 0.01 else { throw ShapeError("taper.scale has to be greater than 0.01") }
             let tapered = node.taper != nil
             let r = min(round, (n1 - n0) / 2 - 1e-6), mid = (n0 + n1) / 2, half = (n1 - n0) / 2
             field = { p in
@@ -283,10 +283,10 @@ public struct ShapeSolid: DistanceField {
         case .revolve:
             let c = try node.center.map { try vector3($0, values, "center") } ?? .zero
             let axis = node.axis ?? "z"
-            guard let k = ["x", "y", "z"].firstIndex(of: axis) else { throw ShapeError("axis: x, y o z") }
+            guard let k = ["x", "y", "z"].firstIndex(of: axis) else { throw ShapeError("axis: x, y or z") }
             let outline = try points(node.outline ?? [], values, "outline")
-            guard outline.count >= 3 else { throw ShapeError("outline necesita al menos 3 puntos [radio, altura]") }
-            guard outline.allSatisfy({ $0.x >= -1e-9 }) else { throw ShapeError("outline: el radio no puede ser negativo") }
+            guard outline.count >= 3 else { throw ShapeError("outline needs at least 3 [radius, height] points") }
+            guard outline.allSatisfy({ $0.x >= -1e-9 }) else { throw ShapeError("outline: the radius cannot be negative") }
             let flat = Polygon(outline, round: round, skipAxis: true)
             field = { p in
                 let q = p - c
@@ -300,15 +300,15 @@ public struct ShapeSolid: DistanceField {
             radius = (pow((h1 - h0) / 2, 2) + pow(outline.map(\.x).max()!, 2)).squareRoot()
 
         case .hull:
-            guard let loops = node.loops, loops.count >= 2 else { throw ShapeError("loops necesita al menos 2 secciones") }
+            guard let loops = node.loops, loops.count >= 2 else { throw ShapeError("loops needs at least 2 sections") }
             var cloud: [SIMD3<Double>] = []
             for loop in loops {
                 let at = try loop.at.resolve(values)
                 cloud += try ShapeProfile.boundary(loop.profile, values).map { loop.plane.join($0, at) }
             }
-            guard round == 0 else { throw ShapeError("hull no admite round: redondea con blend o usa prism") }
+            guard round == 0 else { throw ShapeError("hull does not take round: round with blend or use prism") }
             let planes = try ConvexHull.planes(cloud)
-            // Exacta por dentro; por fuera, junto a las aristas, se queda algo corta (la superficie es la misma).
+            // Exact inside; outside, next to the edges, it falls somewhat short (the surface is the same).
             field = { p in
                 var d = -Double.greatestFiniteMagnitude
                 for h in planes { d = max(d, simd_dot(h.normal, p) - h.offset) }
@@ -318,18 +318,18 @@ public struct ShapeSolid: DistanceField {
             radius = cloud.map { simd_distance($0, center) }.max()!
 
         case .engrave, .emboss:
-            guard let plane = node.plane else { throw ShapeError("falta plane (xy, xz o yz)") }
-            guard let profile = node.profile else { throw ShapeError("falta profile") }
+            guard let plane = node.plane else { throw ShapeError("missing plane (xy, xz or yz)") }
+            guard let profile = node.profile else { throw ShapeError("missing profile") }
             let flat = try ShapeProfile(profile, values)
             let depth = try number(node.depth, 0)
-            guard depth > 0 else { throw ShapeError("depth tiene que ser positivo") }
+            guard depth > 0 else { throw ShapeError("depth has to be positive") }
             let range = try node.range.map { try vector($0, 2, values, "range") }
             let n0 = range.map { min($0[0], $0[1]) } ?? -.infinity, n1 = range.map { max($0[0], $0[1]) } ?? .infinity
             let raised = node.shape == .emboss
             surface = { p, body in
                 let (uv, n) = plane.split(p)
                 let side = max(n0 - n, n - n1)
-                // Lejos del grabado basta con una cota: calcular la línea entera en cada punto era lo más lento.
+                // Far from the engraving a bound is enough: computing the whole line at every point was the slowest part.
                 let near = simd_distance(uv, flat.center) - flat.radius
                 let shell = raised ? body - depth : -(body + depth)
                 if near > 2 || side > 2 { return max(near, side, shell) }
@@ -338,18 +338,18 @@ public struct ShapeSolid: DistanceField {
             field = { _ in 0 }
 
         case .group:
-            guard let inner = node.parts, !inner.isEmpty else { throw ShapeError("un group necesita parts") }
+            guard let inner = node.parts, !inner.isEmpty else { throw ShapeError("a group needs parts") }
             let pieces = try compile(inner, values, path: "parts")
-            guard pieces[0].operation == .add else { throw ShapeError("la primera parte de un group tiene que ser add") }
+            guard pieces[0].operation == .add else { throw ShapeError("the first part of a group has to be add") }
             field = { evaluate(pieces, $0) }
             (center, radius) = bound(pieces)
         }
 
-        // Copias y espejos en el sistema de la forma; el giro propio, por fuera.
+        // Copies and mirrors in the shape's frame; its own rotation, outside.
         if let surface {
             var layered = surface
             if let rep = node.repeat {
-                // Copias del dibujo en su plano; la superficie sobre la que se graba es siempre la misma.
+                // Copies of the drawing in its plane; the surface it is engraved on is always the same.
                 let flat = try ShapeProfile(node.profile!, values), (nearest, _) = try copies(rep, values, around: node.plane!.join(flat.center, 0))
                 layered = { p, body in
                     var d = Double.greatestFiniteMagnitude
@@ -361,7 +361,7 @@ public struct ShapeSolid: DistanceField {
                 let flip = try mirror(m, values), once = layered
                 layered = { p, body in min(once(p, body), once(flip(p), body)) }
             }
-            guard node.frame == nil else { throw ShapeError("engrave y emboss van en el sistema del modelo: no admiten frame") }
+            guard node.frame == nil else { throw ShapeError("engrave and emboss go in the model frame: they do not take frame") }
             return Piece(operation: node.shape == .emboss ? .add : .cut, field: layered, center: .zero, radius: .infinity, blend: 0, chamfer: false)
         }
         if let rep = node.repeat {
@@ -389,26 +389,26 @@ public struct ShapeSolid: DistanceField {
             center = rotation * center + origin
         }
         let blend = try number(node.blend, 0)
-        guard blend >= 0 else { throw ShapeError("blend no puede ser negativo") }
+        guard blend >= 0 else { throw ShapeError("blend cannot be negative") }
         let final = field
         return Piece(operation: node.op ?? .add, field: { p, _ in final(p) }, center: center, radius: radius * 1.0001 + 1e-6,
                      blend: blend, chamfer: node.chamfer ?? false)
     }
 
     static func mirror(_ m: ShapeModel.Mirror, _ values: [String: Double]) throws -> @Sendable (SIMD3<Double>) -> SIMD3<Double> {
-        guard let k = ["x", "y", "z"].firstIndex(of: m.axis) else { throw ShapeError("mirror: x, y o z") }
+        guard let k = ["x", "y", "z"].firstIndex(of: m.axis) else { throw ShapeError("mirror: x, y or z") }
         let at = try m.at?.resolve(values) ?? 0
         return { p in var q = p; q[k] = 2 * at - q[k]; return q }
     }
 
     typealias Nearest = @Sendable (SIMD3<Double>, (SIMD3<Double>) -> Void) -> Void
 
-    /// Para un punto, sus posiciones respecto a las copias más cercanas (basta con mirar esas).
+    /// For a point, its positions relative to the closest copies (looking at those is enough).
     static func copies(_ r: ShapeModel.Repeat, _ values: [String: Double], around c: SIMD3<Double>) throws
         -> (Nearest, (offset: SIMD3<Double>, radius: Double)) {
-        guard let n0 = r.count.first, r.count.allSatisfy({ $0 >= 1 && $0 <= 2000 }) else { throw ShapeError("repeat.count tiene que ser ≥ 1") }
+        guard let n0 = r.count.first, r.count.allSatisfy({ $0 >= 1 && $0 <= 2000 }) else { throw ShapeError("repeat.count has to be ≥ 1") }
         if let polar = r.polar {
-            guard let k = ["x", "y", "z"].firstIndex(of: polar) else { throw ShapeError("repeat.polar: x, y o z") }
+            guard let k = ["x", "y", "z"].firstIndex(of: polar) else { throw ShapeError("repeat.polar: x, y or z") }
             let pivot = try r.center.map { try vector3($0, values, "repeat.center") } ?? .zero
             var axis = SIMD3<Double>.zero
             axis[k] = 1
@@ -422,15 +422,15 @@ public struct ShapeSolid: DistanceField {
             }, (pivot + axis * simd_dot(c - pivot, axis) - c, simd_length((c - pivot) - axis * simd_dot(c - pivot, axis))))
         }
         guard let steps = r.step, (1...2).contains(steps.count), r.count.count == steps.count else {
-            throw ShapeError("repeat: step con uno o dos vectores [x, y, z] y count con el mismo número de valores")
+            throw ShapeError("repeat: step with one or two [x, y, z] vectors and count with the same number of values")
         }
         let s0 = try vector3(steps[0], values, "repeat.step[0]"), s1 = try steps.count == 2 ? vector3(steps[1], values, "repeat.step[1]") : .zero
         let n1 = steps.count == 2 ? r.count[1] : 1
         let limit = try r.maxRadius?.resolve(values) ?? .infinity
         let g00 = simd_dot(s0, s0), g01 = simd_dot(s0, s1), g11 = simd_dot(s1, s1), det = g00 * g11 - g01 * g01
-        guard g00 > 1e-12, n1 == 1 || det > 1e-9 else { throw ShapeError("repeat.step no vale (vector nulo o paralelos)") }
+        guard g00 > 1e-12, n1 == 1 || det > 1e-9 else { throw ShapeError("repeat.step is not valid (zero vector or parallel ones)") }
         let two = n1 > 1, h0 = Double(n0 - 1) / 2, h1 = Double(n1 - 1) / 2
-        // Copias que existen (con max_radius, solo las de dentro).
+        // Copies that exist (with max_radius, only those inside).
         var reach = 0.0
         for i in 0..<n0 { for j in 0..<n1 {
             let l = simd_length(s0 * (Double(i) - h0) + s1 * (Double(j) - h1))
@@ -449,7 +449,7 @@ public struct ShapeSolid: DistanceField {
         }, (.zero, reach))
     }
 
-    /// Cono truncado con tapas entre `a` y `b`, crecido `r` (exacto).
+    /// Truncated cone with caps between `a` and `b`, grown by `r` (exact).
     static func cone(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ ra: Double, _ rb: Double, _ r: Double) -> Field {
         let ab = b - a, baba = simd_dot(ab, ab), rba = rb - ra, k = rba * rba + baba
         return { p in
@@ -465,9 +465,9 @@ public struct ShapeSolid: DistanceField {
     }
 }
 
-// MARK: - Contornos en 2D
+// MARK: - 2D outlines
 
-/// Polígono simple con distancia con signo exacta.
+/// Simple polygon with exact signed distance.
 struct Polygon: Sendable {
     var a: [SIMD2<Double>]
     var e: [SIMD2<Double>]
@@ -475,7 +475,7 @@ struct Polygon: Sendable {
     var counts: [Bool]
     var round: Double
 
-    /// - Parameter skipAxis: en una pieza de revolución, los tramos sobre el eje no son superficie.
+    /// - Parameter skipAxis: in a part of revolution, the segments on the axis are not surface.
     init(_ input: [SIMD2<Double>], round: Double = 0, skipAxis: Bool = false) {
         let p = round > 0 ? Self.inset(input, round, keepAxis: skipAxis) : input
         self.round = round
@@ -503,13 +503,13 @@ struct Polygon: Sendable {
         p.indices.reduce(0) { s, i in let b = p[(i + 1) % p.count]; return s + p[i].x * b.y - b.x * p[i].y } / 2
     }
 
-    /// Contorno metido `r` hacia dentro (a inglete); luego se crece `r` y las esquinas quedan redondas.
+    /// Outline inset by `r` (mitered); then it is grown by `r` and the corners end up round.
     static func inset(_ input: [SIMD2<Double>], _ r: Double, keepAxis: Bool = false) -> [SIMD2<Double>] {
         let p = area(input) > 0 ? input : input.reversed(), n = p.count
         return (0..<n).map { i in
             let u = p[i] - p[(i + n - 1) % n], v = p[(i + 1) % n] - p[i]
             guard simd_length(u) > 1e-12, simd_length(v) > 1e-12 else { return p[i] }
-            // Los tramos sobre el eje no se meten.
+            // The segments on the axis are not inset.
             func normal(_ d: SIMD2<Double>, _ from: SIMD2<Double>, _ to: SIMD2<Double>) -> (SIMD2<Double>, Double) {
                 let t = simd_normalize(d)
                 return (SIMD2(-t.y, t.x), keepAxis && from.x < 1e-6 && to.x < 1e-6 ? 0 : r)
@@ -524,7 +524,7 @@ struct Polygon: Sendable {
     }
 }
 
-/// Un `Profile` resuelto: distancia en 2D y círculo que lo contiene.
+/// A resolved `Profile`: 2D distance and the circle that contains it.
 struct ShapeProfile: Sendable {
     var distance: @Sendable (SIMD2<Double>) -> Double
     var center: SIMD2<Double>
@@ -533,7 +533,7 @@ struct ShapeProfile: Sendable {
     init(_ p: ShapeModel.Profile, _ values: [String: Double]) throws {
         func number(_ n: ShapeNumber?, _ fallback: Double) throws -> Double { try n?.resolve(values) ?? fallback }
         let kinds = [p.polygon != nil, p.rect != nil, p.circle != nil, p.slot != nil, p.path != nil || p.paths != nil, p.text != nil].filter { $0 }.count
-        guard kinds == 1 else { throw ShapeError("profile: exactamente uno de polygon, rect, circle, slot, path/paths o text") }
+        guard kinds == 1 else { throw ShapeError("profile: exactly one of polygon, rect, circle, slot, path/paths or text") }
         if p.polygon != nil || p.rect != nil {
             let corner = try number(p.round, 0)
             let points = try Self.boundary(p, values)
@@ -542,47 +542,47 @@ struct ShapeProfile: Sendable {
             (center, radius) = Self.circle(points)
         } else if let circle = p.circle {
             let v = try ShapeSolid.vector(circle, 3, values, "circle [cu, cv, r]")
-            guard v[2] > 0 else { throw ShapeError("circle: el radio tiene que ser positivo") }
+            guard v[2] > 0 else { throw ShapeError("circle: the radius has to be positive") }
             let c = SIMD2(v[0], v[1]), r = v[2]
             distance = { simd_distance($0, c) - r }
             (center, radius) = (c, r)
         } else if let slot = p.slot {
-            let v = try ShapeSolid.vector(slot, 5, values, "slot [u0, v0, u1, v1, ancho]")
-            guard v[4] > 0 else { throw ShapeError("slot: el ancho tiene que ser positivo") }
+            let v = try ShapeSolid.vector(slot, 5, values, "slot [u0, v0, u1, v1, width]")
+            guard v[4] > 0 else { throw ShapeError("slot: the width has to be positive") }
             let line = Lines([[SIMD2(v[0], v[1]), SIMD2(v[2], v[3])]]), half = v[4] / 2
             distance = { line.distance($0) - half }
             (center, radius) = (line.center, line.radius + half)
         } else if let text = p.text {
-            let at = try ShapeSolid.vector(p.at, 2, values, "at (esquina del texto)"), height = try number(p.height, 0)
-            guard height > 0 else { throw ShapeError("text necesita height (alto de las mayúsculas, mm)") }
+            let at = try ShapeSolid.vector(p.at, 2, values, "at (corner of the text)"), height = try number(p.height, 0)
+            guard height > 0 else { throw ShapeError("text needs height (height of the capitals, mm)") }
             let shape = try Glyphs(text, font: p.font, height: height, at: SIMD2(at[0], at[1]), angle: try number(p.angle, 0), flip: p.flip ?? false)
             distance = { shape.distance($0) }
             (center, radius) = (shape.center, shape.radius)
         } else {
             var lines = try (p.paths ?? []).enumerated().map { i, l in try ShapeSolid.points(l, values, "paths[\(i)]") }
             if let path = p.path { lines.append(try ShapeSolid.points(path, values, "path")) }
-            guard lines.allSatisfy({ $0.count >= 2 }) else { throw ShapeError("cada línea necesita al menos 2 puntos") }
+            guard lines.allSatisfy({ $0.count >= 2 }) else { throw ShapeError("each line needs at least 2 points") }
             if p.closed == true { lines = lines.map { $0 + [$0[0]] } }
             let half = try number(p.width, 0) / 2
-            guard half > 0 else { throw ShapeError("path necesita width (ancho de la línea, mm)") }
+            guard half > 0 else { throw ShapeError("path needs width (line width, mm)") }
             let shape = Lines(lines)
             distance = { shape.distance($0) - half }
             (center, radius) = (shape.center, shape.radius + half)
         }
-        guard radius.isFinite, radius > 0 else { throw ShapeError("profile sin tamaño") }
+        guard radius.isFinite, radius > 0 else { throw ShapeError("profile without size") }
     }
 
-    /// Puntos del borde (para `hull` y polígonos).
+    /// Border points (for `hull` and polygons).
     static func boundary(_ p: ShapeModel.Profile, _ values: [String: Double]) throws -> [SIMD2<Double>] {
         if let polygon = p.polygon {
-            guard polygon.count >= 3 else { throw ShapeError("polygon necesita al menos 3 puntos") }
+            guard polygon.count >= 3 else { throw ShapeError("polygon needs at least 3 points") }
             let points = try ShapeSolid.points(polygon, values, "polygon")
-            guard abs(Polygon.area(points)) > 1e-6 else { throw ShapeError("polygon no encierra área") }
+            guard abs(Polygon.area(points)) > 1e-6 else { throw ShapeError("polygon encloses no area") }
             return points
         }
         if let rect = p.rect {
-            let v = try ShapeSolid.vector(rect, 4, values, "rect [cu, cv, ancho, alto]")
-            guard v[2] > 0, v[3] > 0 else { throw ShapeError("rect: ancho y alto tienen que ser positivos") }
+            let v = try ShapeSolid.vector(rect, 4, values, "rect [cu, cv, width, height]")
+            guard v[2] > 0, v[3] > 0 else { throw ShapeError("rect: width and height have to be positive") }
             let a = (try p.angle?.resolve(values) ?? 0) * .pi / 180
             return [SIMD2(-1.0, -1.0), SIMD2(1, -1), SIMD2(1, 1), SIMD2(-1, 1)].map { s in
                 let q = s * SIMD2(v[2], v[3]) / 2
@@ -591,14 +591,14 @@ struct ShapeProfile: Sendable {
         }
         if let circle = p.circle {
             let v = try ShapeSolid.vector(circle, 3, values, "circle [cu, cv, r]")
-            guard v[2] > 0 else { throw ShapeError("circle: el radio tiene que ser positivo") }
+            guard v[2] > 0 else { throw ShapeError("circle: the radius has to be positive") }
             let n = 64
             return (0..<n).map { i in
                 let t = 2 * Double.pi * Double(i) / Double(n)
                 return SIMD2(v[0] + v[2] * cos(t), v[1] + v[2] * sin(t))
             }
         }
-        throw ShapeError("en hull el contorno tiene que ser polygon, rect o circle")
+        throw ShapeError("in hull the outline has to be polygon, rect or circle")
     }
 
     static func circle(_ p: [SIMD2<Double>]) -> (SIMD2<Double>, Double) {
@@ -626,13 +626,13 @@ struct ShapeProfile: Sendable {
         }
     }
 
-    /// Texto como contornos (regla par-impar: los huecos de las letras quedan huecos).
+    /// Text as outlines (even-odd rule: the holes in the letters stay holes).
     struct Glyphs: Sendable {
         var loops: [(points: Polygon, lo: SIMD2<Double>, hi: SIMD2<Double>)] = []
         var center = SIMD2<Double>.zero, radius = 0.0
 
         init(_ text: String, font name: String?, height: Double, at: SIMD2<Double>, angle: Double, flip: Bool) throws {
-            guard !text.isEmpty, text.count <= 80 else { throw ShapeError("text: entre 1 y 80 caracteres") }
+            guard !text.isEmpty, text.count <= 80 else { throw ShapeError("text: between 1 and 80 characters") }
             let font = CTFontCreateWithName((name ?? "Helvetica-Bold") as CFString, 100, nil)
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): font,
@@ -660,7 +660,7 @@ struct ShapeProfile: Sendable {
                     }
                 }
             }
-            guard !all.isEmpty else { throw ShapeError("text «\(text)» no tiene letras que dibujar") }
+            guard !all.isEmpty else { throw ShapeError("text “\(text)” has no letters to draw") }
             (center, radius) = ShapeProfile.circle(all)
         }
 
@@ -711,26 +711,26 @@ struct ShapeProfile: Sendable {
     }
 }
 
-// MARK: - Envolvente convexa
+// MARK: - Convex hull
 
 enum ConvexHull {
     struct Face: Sendable { var normal: SIMD3<Double>; var offset: Double }
 
-    /// Planos de la envolvente convexa de unos puntos (incremental; de sobra para unos cientos).
+    /// Planes of the convex hull of some points (incremental; more than enough for a few hundred).
     static func planes(_ input: [SIMD3<Double>]) throws -> [Face] {
         var points: [SIMD3<Double>] = []
         let lo = input.reduce(SIMD3(repeating: Double.infinity), simd_min), hi = input.reduce(SIMD3(repeating: -Double.infinity), simd_max)
         let eps = max(1e-9, simd_length(hi - lo) * 1e-9)
         for p in input where !points.contains(where: { simd_distance($0, p) < eps * 10 }) { points.append(p) }
-        guard points.count >= 4, points.count <= 1500 else { throw ShapeError("hull: hacen falta entre 4 y 1500 puntos distintos") }
-        // Tetraedro inicial.
+        guard points.count >= 4, points.count <= 1500 else { throw ShapeError("hull: between 4 and 1500 distinct points are needed") }
+        // Initial tetrahedron.
         let a = points[0]
         let b = points.max { simd_distance($0, a) < simd_distance($1, a) }!
         let c = points.max { simd_length(simd_cross($0 - a, b - a)) < simd_length(simd_cross($1 - a, b - a)) }!
         let n0 = simd_cross(b - a, c - a)
-        guard simd_length(n0) > eps else { throw ShapeError("hull: los puntos están en una línea") }
+        guard simd_length(n0) > eps else { throw ShapeError("hull: the points are on one line") }
         let d = points.max { abs(simd_dot($0 - a, n0)) < abs(simd_dot($1 - a, n0)) }!
-        guard abs(simd_dot(d - a, simd_normalize(n0))) > eps * 100 else { throw ShapeError("hull: las secciones están en el mismo plano") }
+        guard abs(simd_dot(d - a, simd_normalize(n0))) > eps * 100 else { throw ShapeError("hull: the sections are in the same plane") }
         let inside = (a + b + c + d) / 4
         struct Triangle { var v: SIMD3<Int>; var n: SIMD3<Double>; var o: Double }
         func make(_ i: Int, _ j: Int, _ k: Int) -> Triangle? {
@@ -752,7 +752,7 @@ enum ConvexHull {
             faces.removeAll { simd_dot($0.n, p) - $0.o > eps * 10 }
             faces += edges.compactMap { make($0.x, $0.y, i) }
         }
-        // Una cara plana por plano (los triángulos coplanarios repetidos solo costarían tiempo).
+        // One flat face per plane (repeated coplanar triangles would only cost time).
         var out: [Face] = []
         for f in faces where !out.contains(where: { simd_dot($0.normal, f.n) > 1 - 1e-10 && abs($0.offset - f.o) < 1e-6 }) {
             out.append(Face(normal: f.n, offset: f.o))

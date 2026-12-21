@@ -1,18 +1,18 @@
 import Darwin
 import Foundation
 
-/// Lo que gastó el iPhone durante el escaneo, apuntado cada pocos segundos: memoria, CPU, temperatura y batería. Va en `session.json`
-/// (unas decenas de números) para poder mirar después por qué un escaneo se calentó, fue lento o se cortó.
+/// What the iPhone used during the scan, noted every few seconds: memory, CPU, temperature and battery. It goes in
+/// `session.json` (a few dozen numbers) so one can later see why a scan ran hot, was slow or got cut off.
 public struct CaptureUsage: Codable, Sendable, Equatable {
     public struct Sample: Codable, Sendable, Equatable {
-        /// Segundos desde el principio del escaneo.
+        /// Seconds since the start of the scan.
         public var time: Double
         public var megabytes: Int
-        /// Parte de un núcleo (1 = uno entero) desde la muestra anterior.
+        /// Share of one core (1 = a whole one) since the previous sample.
         public var cpu: Double
-        /// `ProcessInfo.ThermalState`: 0 normal, 1 templado, 2 caliente, 3 crítico.
+        /// `ProcessInfo.ThermalState`: 0 nominal, 1 fair, 2 serious, 3 critical.
         public var thermal: Int
-        /// 0…1; `nil` si no se sabe (simulador).
+        /// 0…1; `nil` if unknown (simulator).
         public var battery: Double?
         public var shots: Int
 
@@ -26,7 +26,7 @@ public struct CaptureUsage: Codable, Sendable, Equatable {
 
     static let limit = 240
 
-    /// Con demasiadas se queda una de cada dos: cubre el escaneo entero, no solo el final.
+    /// With too many, one of every two is kept: it covers the whole scan, not just the end.
     public mutating func add(_ s: Sample) {
         samples.append(s)
         guard samples.count > Self.limit else { return }
@@ -36,12 +36,12 @@ public struct CaptureUsage: Codable, Sendable, Equatable {
     public var peakMegabytes: Int { samples.map(\.megabytes).max() ?? 0 }
 }
 
-/// Mide este proceso.
+/// Measures this process.
 public struct UsageMeter: Sendable {
     private var lastCPU: Double, lastTime: Double
     public init() { (lastCPU, lastTime) = (Self.cpuSeconds(), ProcessInfo.processInfo.systemUptime) }
 
-    /// Memoria (MB, la que cuenta iOS para cerrar una app) y CPU desde la última vez.
+    /// Memory (MB, the figure iOS counts when deciding to close an app) and CPU since last time.
     public mutating func read() -> (megabytes: Int, cpu: Double) {
         let cpu = Self.cpuSeconds(), now = ProcessInfo.processInfo.systemUptime
         defer { (lastCPU, lastTime) = (cpu, now) }

@@ -1,7 +1,7 @@
 #!/bin/zsh
-# Ejecuta los tests de los paquetes Swift.
-# Con solo Command Line Tools (sin Xcode), SwiftPM a veces no encuentra el plugin de macros de
-# Swift Testing; se le pasa la ruta explícita si existe.
+# Runs the tests of the Swift packages.
+# With only the Command Line Tools (no Xcode), SwiftPM sometimes cannot find the Swift Testing macro
+# plugin; its path is passed explicitly if it exists.
 set -euo pipefail
 ROOT=${0:A:h:h}
 PLUGIN=/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing

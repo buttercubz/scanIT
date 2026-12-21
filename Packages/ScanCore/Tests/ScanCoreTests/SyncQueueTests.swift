@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ScanCore
 
-@Suite("Cola de subida al Mac")
+@Suite("Upload queue to the Mac")
 struct SyncQueueTests {
     let a = SessionFolder(root: URL(fileURLWithPath: "/tmp/scanit-queue/A"))
     let b = SessionFolder(root: URL(fileURLWithPath: "/tmp/scanit-queue/B"))
@@ -11,24 +11,24 @@ struct SyncQueueTests {
         var q = SyncQueue()
         q.request(a)
         #expect(q.next() == a)
-        // Llega otra foto mientras se sube: solo queda anotada.
+        // Another photo arrives while uploading: it is only noted.
         q.request(a)
         q.finished(a, complete: true, isOpen: true)
-        #expect(q.next() == a, "se vuelve a subir con la foto nueva")
+        #expect(q.next() == a, "uploads again with the new photo")
         q.finished(a, complete: true, isOpen: true)
         #expect(q.next() == nil)
-        #expect(q.contains(a), "la sesión abierta sigue en la cola")
+        #expect(q.contains(a), "the open session stays in the queue")
     }
 
     @Test func aFinishedScanKeepsUploadingAfterStartingAnother() {
         var q = SyncQueue()
         q.request(a)
         #expect(q.next() == a)
-        // «Terminar» y «Nuevo escaneo»: A aún no está entera en el Mac; empieza B.
+        // "Finish" and "New scan": A is not yet complete on the Mac; B starts.
         q.closed(a, complete: false)
         q.request(b)
         q.finished(a, complete: false, isOpen: false)
-        #expect(q.next() == a, "A sigue primero hasta que el Mac la tenga entera")
+        #expect(q.next() == a, "A stays first until the Mac has all of it")
         q.finished(a, complete: true, isOpen: false)
         #expect(!q.contains(a))
         #expect(q.next() == b)
@@ -40,7 +40,7 @@ struct SyncQueueTests {
         q.request(b)
         #expect(q.next() == a)
         q.failed(a)
-        #expect(q.next() == b, "la que falla pasa al final")
+        #expect(q.next() == b, "the one that fails goes to the end")
         q.finished(b, complete: true, isOpen: false)
         #expect(q.next() == a)
     }
@@ -50,7 +50,7 @@ struct SyncQueueTests {
         q.request(a)
         #expect(q.next() == a)
         q.remove(a)
-        q.failed(a) // la subida cortada al descartar no la vuelve a meter
+        q.failed(a) // the upload cut off when discarding does not put it back
         q.finished(a, complete: false, isOpen: false)
         #expect(q.isEmpty && !q.hasWork)
     }
@@ -63,7 +63,7 @@ struct SyncQueueTests {
         try kept.writeManifest(SessionManifest(name: "k", captureMode: .heif48))
         let q = SyncQueue.restore(names: ["kept", "deleted"], in: root)
         #expect(q.folders.count == 1 && q.contains(kept))
-        #expect(q.hasWork, "tras arrancar se comprueba con el Mac")
+        #expect(q.hasWork, "after startup it is checked with the Mac")
         #expect(q.persistedNames == ["kept"])
     }
 }

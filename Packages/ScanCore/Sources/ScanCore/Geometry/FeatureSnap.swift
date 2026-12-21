@@ -1,29 +1,29 @@
 import Foundation
 import simd
 
-/// Ajusta los rasgos mecánicos detectados a su forma ideal: aplana las caras planas y redondea los cilindros (a su radio
-/// ajustado o a un diámetro medido con calibre). Quita el ruido de la fotogrametría justo donde la pieza tiene que encajar.
+/// Snaps the detected mechanical features to their ideal shape: flattens the flat faces and rounds the cylinders (to their
+/// fitted radius or to a diameter measured with calipers). Removes photogrammetry noise exactly where the part has to fit.
 ///
-/// Solo se mueven los vértices interiores de cada rasgo, aquellos cuyos triángulos están todos etiquetados con él: los del
-/// borde entre rasgos, o entre un rasgo y superficie sin etiquetar, se quedan donde están para no crear pliegues. La única
-/// excepción (`moveCylinderRims`) es el canto de un cilindro sobre una cara plana perpendicular a su eje, como la boca
-/// de un agujero pasante: se mueve con el cilindro pero dentro de esa cara, así que la cara sigue plana y no queda un
-/// reborde con el diámetro viejo. Ningún vértice se mueve más de `maxDisplacement`, y si un movimiento invierte algún
-/// triángulo se deshace. La topología no cambia. Determinista.
+/// Only the interior vertices of each feature are moved, those whose triangles are all labeled with it: those on the border
+/// between features, or between a feature and unlabeled surface, stay where they are so as not to create creases. The only
+/// exception (`moveCylinderRims`) is the rim of a cylinder on a flat face perpendicular to its axis, such as the mouth of a
+/// through hole: it moves with the cylinder but within that face, so the face stays flat and no lip with the old diameter
+/// is left. No vertex moves more than `maxDisplacement`, and if a move flips any triangle it is undone. The topology does
+/// not change. Deterministic.
 ///
-/// `labels` es el de `FeatureExtractor.extractLabeled` sobre esta malla (o sobre otra con los mismos triángulos en el
-/// mismo orden, como la salida de `SurfaceOffset`; entonces pasar los rasgos con `MeshFeatures.offset(by:)`).
+/// `labels` is the one from `FeatureExtractor.extractLabeled` on this mesh (or on another with the same triangles in the
+/// same order, such as the output of `SurfaceOffset`; in that case pass the features through `MeshFeatures.offset(by:)`).
 public enum FeatureSnap {
     public struct Options: Sendable {
         public var flattenPlanes = true
         public var roundCylinders = true
-        /// Desplazamiento máximo de un vértice (mm). Los que necesitarían más se quedan y se cuentan.
+        /// Maximum displacement of a vertex (mm). Those that would need more stay put and are counted.
         public var maxDisplacement = 0.5
-        /// Una cara con menos triángulos no se aplana: su ajuste es poco fiable.
+        /// A face with fewer triangles is not flattened: its fit is unreliable.
         public var minPlaneTriangles = 20
-        /// Mover el canto de un cilindro sobre una cara plana perpendicular a su eje (dentro de esa cara).
+        /// Move the rim of a cylinder on a flat face perpendicular to its axis (within that face).
         public var moveCylinderRims = true
-        /// Ángulo máximo entre el eje del cilindro y la normal de la cara para tratar su borde común como canto.
+        /// Maximum angle between the cylinder axis and the face normal to treat their shared border as a rim.
         public var rimAxisToleranceDegrees = 5.0
 
         public init() {}
@@ -37,49 +37,49 @@ public enum FeatureSnap {
         public var movedVertices: Int
         public var meanDisplacement: Double
         public var maxDisplacement: Double
-        /// Solo cilindros: distancia media al eje ajustado de los vértices del rasgo (interiores y canto), antes y después.
+        /// Cylinders only: mean distance to the fitted axis of the feature's vertices (interior and rim), before and after.
         public var radiusBefore: Double?
         public var radiusAfter: Double?
-        /// Vértices del rasgo que no se movieron: necesitaban más que `displacementLimit` o invertían un triángulo.
+        /// Feature vertices that did not move: they needed more than `displacementLimit` or flipped a triangle.
         public var skippedVertices: Int
-        /// RMS de la distancia de los vértices del rasgo a su superficie ideal (plano ajustado; cilindro de `targetRadius`).
+        /// RMS distance of the feature's vertices to its ideal surface (fitted plane; cylinder of `targetRadius`).
         public var rmsBefore: Double
         public var rmsAfter: Double
-        /// Solo cilindros: radio al que se llevan (el ajustado o la mitad del diámetro pedido).
+        /// Cylinders only: radius they are taken to (the fitted one or half the requested diameter).
         public var targetRadius: Double?
-        /// Desplazamiento máximo permitido en este rasgo (mayor que el general si se pidió un diámetro lejano).
+        /// Maximum displacement allowed on this feature (larger than the general one if a distant diameter was requested).
         public var displacementLimit: Double
         public var note: String?
     }
 
     public struct Report: Codable, Sendable, Equatable {
-        /// Un cambio por rasgo con vértices que ajustar: planos (`P1`…) y luego cilindros (`C1`…).
+        /// One change per feature with vertices to adjust: planes (`P1`…) first, then cylinders (`C1`…).
         public var changes: [FeatureChange]
         public var movedVertices: Int
         public var skippedVertices: Int
         public var maxDisplacement: Double
-        /// Movimientos deshechos porque invertían algún triángulo (incluidos en `skippedVertices`).
+        /// Moves undone because they flipped some triangle (included in `skippedVertices`).
         public var revertedVertices: Int
-        /// Avisos para el usuario (etiquetas que no cuadran, diámetros de cilindros que no existen…).
+        /// Warnings for the user (labels that do not match, diameters of cylinders that do not exist…).
         public var notes: [String]
     }
 
-    /// - Parameter diameterTargets: diámetro (mm) por ID de cilindro, p. ej. `["C1": 8]` para un agujero medido con
-    ///   calibre. Si queda a más de `maxDisplacement` del radio ajustado, ese cilindro admite |objetivo − ajustado| + 0,1.
+    /// - Parameter diameterTargets: diameter (mm) by cylinder ID, e.g. `["C1": 8]` for a hole measured with calipers. If it
+    ///   is more than `maxDisplacement` from the fitted radius, that cylinder allows |target − fitted| + 0.1.
     public static func apply(_ mesh: TriangleMesh, features: MeshFeatures, labels: [Int32],
                              diameterTargets: [String: Double] = [:], options: Options = Options())
         -> (mesh: TriangleMesh, report: Report) {
         var report = Report(changes: [], movedVertices: 0, skippedVertices: 0, maxDisplacement: 0, revertedVertices: 0, notes: [])
         guard labels.count == mesh.triangleCount else {
-            report.notes.append("Las etiquetas (\(labels.count)) no corresponden a esta malla (\(mesh.triangleCount) triángulos): "
-                + "no se ajusta nada.")
+            report.notes.append("The labels (\(labels.count)) do not match this mesh (\(mesh.triangleCount) triangles): "
+                + "nothing is adjusted.")
             return (mesh, report)
         }
         let planeCount = features.planes.count
         let featureCount = planeCount + features.cylinders.count
         let baseLimit = options.maxDisplacement.isFinite ? max(options.maxDisplacement, 0) : 0.5
 
-        // Superficie ideal y límite de cada rasgo.
+        // Ideal surface and limit of each feature.
         var enabled = [Bool](repeating: false, count: featureCount)
         var limit = [Double](repeating: baseLimit, count: featureCount)
         var radius = [Double](repeating: 0, count: featureCount)
@@ -94,7 +94,7 @@ public enum FeatureSnap {
             radius[i] = cylinder.radius
             guard let diameter = diameterTargets[cylinder.id] else { continue }
             guard diameter.isFinite, diameter > 0 else {
-                report.notes.append("\(cylinder.id): el diámetro pedido no es válido; se usa el ajustado.")
+                report.notes.append("\(cylinder.id): the requested diameter is not valid; the fitted one is used.")
                 continue
             }
             radius[i] = diameter / 2
@@ -102,18 +102,18 @@ public enum FeatureSnap {
             if need > baseLimit {
                 limit[i] = need
                 let mm = { (v: Double) in ScalePrecision.mm(v, decimals: 2) }
-                notes[i] = "Ø pedido \(mm(diameter)) a \(mm(abs(diameter / 2 - cylinder.radius))) del radio ajustado "
-                    + "(Ø \(mm(cylinder.diameter))): se permite mover hasta \(mm(need)) en este cilindro."
+                notes[i] = "Requested Ø \(mm(diameter)) is \(mm(abs(diameter / 2 - cylinder.radius))) from the fitted radius "
+                    + "(Ø \(mm(cylinder.diameter))): moves of up to \(mm(need)) are allowed on this cylinder."
             }
         }
         let known = Set(features.cylinders.map(\.id))
         for id in diameterTargets.keys.sorted() where !known.contains(id) {
-            report.notes.append("No hay ningún cilindro \(id): se ignora su diámetro.")
+            report.notes.append("There is no cylinder \(id): its diameter is ignored.")
         }
 
         let stars = VertexStars(mesh)
         let cosRim = cos(min(max(options.rimAxisToleranceDegrees, 0), 90) * .pi / 180)
-        // Rasgo de cada vértice soldado (−1 = se queda), si es canto, y su desplazamiento propuesto.
+        // Feature of each welded vertex (−1 = stays), whether it is a rim, and its proposed displacement.
         var owner = [Int32](repeating: -1, count: stars.count)
         var rim = [Bool](repeating: false, count: stars.count)
         var displacement = [SIMD3<Double>](repeating: .zero, count: stars.count)
@@ -122,7 +122,7 @@ public enum FeatureSnap {
         for v in 0..<stars.count {
             let corners = stars.cornerRange(v)
             guard !corners.isEmpty else { continue }
-            // Hasta dos etiquetas distintas; una tercera (o un triángulo sin rasgo) deja el vértice quieto.
+            // Up to two different labels; a third one (or a triangle without a feature) leaves the vertex still.
             var first: Int32 = -2, second: Int32 = -2, mixed = false
             for c in corners {
                 let l = labels[Int(stars.corners[c]) / 3]
@@ -154,7 +154,7 @@ public enum FeatureSnap {
                     displacement[v] = (radius[f] - r) / r * radial
                 }
             } else {
-                // Canto: un cilindro y una cara plana perpendicular a su eje, nada más.
+                // Rim: a cylinder and a flat face perpendicular to its axis, nothing else.
                 guard options.moveCylinderRims, second >= 0 else { continue }
                 let (c, q) = Int(first) >= planeCount ? (Int(first), Int(second)) : (Int(second), Int(first))
                 guard c >= planeCount, q < planeCount, enabled[c] else { continue }
@@ -164,7 +164,7 @@ public enum FeatureSnap {
                 let (radial, r) = radialPart(p, cylinder)
                 guard r > 1e-9 else { continue }
                 let outward = radial / r
-                // Radial, pero dentro de la cara: el vértice no se separa de ella aunque no sea del todo perpendicular.
+                // Radial, but within the face: the vertex does not leave it even if it is not perfectly perpendicular.
                 var u = outward - simd_dot(outward, n) * n
                 let ul = simd_length(u)
                 guard ul > 1e-9 else { continue }
@@ -182,7 +182,8 @@ public enum FeatureSnap {
             }
         }
 
-        // Nada debe invertir un triángulo: si pasa, se deshacen primero los cantos y, si no basta, el resto de sus vértices.
+        // Nothing may flip a triangle: if that happens, the rims are undone first and, if that is not enough, the rest of
+        // its vertices.
         var reverted = [Bool](repeating: false, count: stars.count)
         for _ in 0..<6 {
             var changed = false
@@ -207,7 +208,7 @@ public enum FeatureSnap {
             if !changed { break }
         }
 
-        // Informe por rasgo (cada vértice original cuenta, como en `mesh.positions`) y malla final.
+        // Report per feature (each original vertex counts, as in `mesh.positions`) and final mesh.
         var multiplicity = [Int32](repeating: 0, count: stars.count)
         for w in stars.weld { multiplicity[Int(w)] += 1 }
         struct Stats {
@@ -266,7 +267,7 @@ public enum FeatureSnap {
         }
         for v in 0..<stars.count where reverted[v] && owner[v] >= 0 { report.revertedVertices += Int(multiplicity[v]) }
         if report.revertedVertices > 0 {
-            report.notes.append("\(report.revertedVertices) vértices no se movieron porque invertían algún triángulo.")
+            report.notes.append("\(report.revertedVertices) vertices did not move because they flipped some triangle.")
         }
 
         var out = mesh.positions
@@ -277,7 +278,7 @@ public enum FeatureSnap {
         return (TriangleMesh(positions: out, indices: mesh.indices), report)
     }
 
-    /// Componente de `p` perpendicular al eje del cilindro (desde el eje) y su longitud.
+    /// Component of `p` perpendicular to the cylinder axis (from the axis) and its length.
     @inline(__always)
     static func radialPart(_ p: SIMD3<Double>, _ cylinder: MeshFeatures.Cylinder) -> (vector: SIMD3<Double>, length: Double) {
         let axis = simd_normalize(cylinder.axis.simd)

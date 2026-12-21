@@ -3,17 +3,17 @@ import CoreVideo
 import Foundation
 import ImageIO
 
-/// Cómo vienen los valores de un mapa de profundidad.
+/// How the values of a depth map come.
 ///
-/// La cámara frontal (TrueDepth) de un iPhone 15 Plus guardó **disparidad** (1/m) con el formato de profundidad: el bote
-/// a 17 cm valía 5,9 en vez de 0,17 y la pared a 70 cm, 1,4. Así la escala no encontraba la pieza («solo 22 rayos
-/// coinciden»). En vez de fiarse de la etiqueta, se mira la propia imagen: la pieza está más cerca que lo que la rodea, así
-/// que en metros vale menos que su alrededor y en disparidad, más.
+/// The front camera (TrueDepth) of an iPhone 15 Plus saved **disparity** (1/m) with the depth format: the can at 17 cm was
+/// worth 5.9 instead of 0.17 and the wall at 70 cm, 1.4. So the scale did not find the part ("only 22 rays match"). Instead
+/// of trusting the label, the image itself is looked at: the part is closer than what surrounds it, so in meters it is
+/// worth less than its surroundings and in disparity, more.
 public enum DepthEncoding: String, Codable, Sendable, Equatable {
     case meters
     case inverseMeters
 
-    /// Los valores en metros (los no válidos quedan en 0).
+    /// The values in meters (invalid ones are left at 0).
     public func meters(_ values: [Float]) -> [Float] {
         switch self {
         case .meters: values
@@ -21,22 +21,22 @@ public enum DepthEncoding: String, Codable, Sendable, Equatable {
         }
     }
 
-    /// Desfase (1/m) de la disparidad TrueDepth: valor = 1/distancia + 0,205. Ajustado contra el plano de la hoja en tres
-    /// escaneos reales (0,224, 0,190 y 0,203, iPhone 15 Plus); no depende de a qué tamaño se imprimiera la hoja. Sin
-    /// restarlo la distancia salía corta, y más cuanto más lejos (−4 % a 20 cm, −8 % a 40 cm).
+    /// Offset (1/m) of TrueDepth disparity: value = 1/distance + 0.205. Fitted against the sheet plane in three real scans
+    /// (0.224, 0.190 and 0.203, iPhone 15 Plus); it does not depend on the size the sheet was printed at. Without
+    /// subtracting it the distance came out short, and more so the farther away (−4% at 20 cm, −8% at 40 cm).
     public static let trueDepthOffset: Float = 0.205
 }
 
 public enum DepthEncodingCheck {
     public struct Vote: Sendable, Equatable {
-        /// Mediana de los valores dentro de la pieza y alrededor.
+        /// Median of the values inside the part and around it.
         public var inside: Float
         public var outside: Float
         public var says: DepthEncoding
     }
 
-    /// Voto de una toma. `inside(x, y)` dice si el píxel (en la rejilla de la profundidad) es de la pieza. Sin bastantes
-    /// píxeles a cada lado, o si dentro y fuera casi no se distinguen (±5 %), no vota.
+    /// Vote of one shot. `inside(x, y)` says whether the pixel (in the depth grid) belongs to the part. Without enough
+    /// pixels on each side, or if inside and outside can barely be told apart (±5%), it does not vote.
     public static func vote(values: [Float], width: Int, height: Int, inside: (Int, Int) -> Bool) -> Vote? {
         var a: [Float] = [], b: [Float] = []
         for y in 0..<height {
@@ -53,8 +53,8 @@ public enum DepthEncodingCheck {
         return Vote(inside: m1, outside: m2, says: m1 < m2 ? .meters : .inverseMeters)
     }
 
-    /// Sin fondo con el que comparar (nada detrás a su alcance), por el valor: una pieza escaneada con la frontal está a
-    /// menos de 80 cm, así que en metros vale < 0,8 y en disparidad > 1,4. `nil` con pocos datos.
+    /// With no background to compare with (nothing behind within its reach), by value: a part scanned with the front camera
+    /// is less than 80 cm away, so in meters it is worth < 0.8 and in disparity > 1.4. `nil` with little data.
     public static func magnitudeVote(values: [Float], width: Int, height: Int, inside: (Int, Int) -> Bool) -> Vote? {
         var a: [Float] = []
         for y in 0..<height { for x in 0..<width where inside(x, y) {
@@ -66,18 +66,18 @@ public enum DepthEncodingCheck {
         return Vote(inside: m, outside: .nan, says: m > 1.1 ? .inverseMeters : .meters)
     }
 
-    /// Mayoría de votos; `nil` sin votos o con empate.
+    /// Majority of votes; `nil` with no votes or a tie.
     public static func decide(_ votes: [Vote]) -> DepthEncoding? {
         let inverse = votes.filter { $0.says == .inverseMeters }.count
         let meters = votes.count - inverse
         return inverse == meters ? nil : inverse > meters ? .inverseMeters : .meters
     }
 
-    /// Decisión para las tomas TrueDepth de una sesión, con la máscara de la pieza de cada una (o, sin máscara, el
-    /// centro de la foto, donde se apunta a la pieza). Sin tomas TrueDepth o sin votos, metros.
+    /// Decision for a session's TrueDepth shots, with each one's part mask (or, without a mask, the center of the photo,
+    /// where one aims at the part). With no TrueDepth shots or no votes, meters.
     ///
-    /// Lee todos los mapas (unos 3 s de CPU con 60 tomas) y la piden el visor, la escala y el diagnóstico: se recuerda mientras no
-    /// cambien las tomas ni sus máscaras.
+    /// It reads all the maps (about 3 s of CPU with 60 shots) and the viewer, the scale and the diagnosis ask for it: it is
+    /// remembered as long as the shots and their masks do not change.
     public static func trueDepthEncoding(folder: SessionFolder, manifest: SessionManifest) -> (encoding: DepthEncoding, votes: [Vote]) {
         let shots = manifest.shots.filter { $0.depthSource == .truedepth && !$0.excluded && $0.depthFile != nil }
         guard !shots.isEmpty else { return (.meters, []) }
@@ -115,16 +115,16 @@ public enum DepthEncodingCheck {
         return (decide(votes) ?? .meters, votes)
     }
 
-    /// Codificación de la profundidad de cada toma: las TrueDepth según `trueDepth`; las demás, metros.
+    /// Depth encoding of each shot: TrueDepth ones according to `trueDepth`; the others, meters.
     public static func encoding(of shot: ShotRecord, trueDepth: DepthEncoding) -> DepthEncoding {
         shot.depthSource == .truedepth ? trueDepth : .meters
     }
 
-    /// Máscara reducida a la rejilla de la profundidad (misma orientación vertical que la profundidad).
+    /// Mask reduced to the depth grid (same portrait orientation as the depth).
     static func readMaskGrid(from url: URL, width: Int, height: Int) -> [Bool]? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
-              // Una máscara apaisada con profundidad vertical (o al revés) no se corresponde: mejor no votar.
+              // A landscape mask with portrait depth (or the other way around) does not correspond: better not to vote.
               (image.width >= image.height) == (width >= height) else { return nil }
         var bytes = [UInt8](repeating: 0, count: width * height)
         let ok = bytes.withUnsafeMutableBytes { raw -> Bool in
@@ -135,7 +135,7 @@ public enum DepthEncodingCheck {
             ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
             return true
         }
-        // En la memoria del contexto la primera fila es la de arriba de la imagen, como en la profundidad.
+        // In the context's memory the first row is the top one of the image, as in the depth.
         return ok ? bytes.map { $0 >= 128 } : nil
     }
 
@@ -146,7 +146,7 @@ public enum DepthEncodingCheck {
 }
 
 extension AuxiliaryImageIO {
-    /// Profundidad de un TIFF en metros según su codificación.
+    /// Depth of a TIFF in meters according to its encoding.
     public static func readDepthMeters(from url: URL, encoding: DepthEncoding) throws -> (values: [Float], width: Int, height: Int) {
         let (values, w, h) = try readDepthValues(from: url)
         return (encoding.meters(values), w, h)

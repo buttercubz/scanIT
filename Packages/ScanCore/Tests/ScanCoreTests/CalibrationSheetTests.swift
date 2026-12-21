@@ -4,9 +4,9 @@ import simd
 import Testing
 @testable import ScanCore
 
-@Suite("Hoja de calibración con marcadores")
+@Suite("Calibration sheet with markers")
 struct CalibrationSheetTests {
-    // MARK: - Hoja y detección
+    // MARK: - Sheet and detection
 
     @Test func qrIsVersion1AndPayloadRoundTrips() throws {
         let modules = try #require(CalibrationSheet.qrModules(CalibrationSheet.payload(for: 3)))
@@ -25,23 +25,23 @@ struct CalibrationSheetTests {
         let size = paper.sizeMillimeters
         for s in sightings {
             let c = CalibrationSheet.markers[s.id].center
-            // Imagen con origen arriba a la izquierda; la hoja tiene y hacia arriba.
+            // Image with the origin at the top left; the sheet has y pointing up.
             let expected = SIMD2((size.width / 2 + c.x) * ppm, (size.height / 2 - c.y) * ppm)
-            // Las esquinas de Vision vienen casi en píxeles enteros: ≤ 2 px en un QR de ~130 px.
-            // En la reconstrucción se promedia sobre decenas de vistas.
-            #expect(simd_distance(s.centerPoint, expected) < 2.5, "marcador \(s.id)")
+            // Vision's corners come at almost whole pixels: ≤ 2 px on a ~130 px QR. The reconstruction averages over dozens
+            // of views.
+            #expect(simd_distance(s.centerPoint, expected) < 2.5, "marker \(s.id)")
         }
     }
 
     @Test func pdfHasRealSizeAndScansBack() async throws {
-        let url = try TestSupport.temporaryDirectory().appending(path: "hoja.pdf")
+        let url = try TestSupport.temporaryDirectory().appending(path: "sheet.pdf")
         try CalibrationSheet.writePDF(to: url, paper: .a4)
         let doc = try #require(CGPDFDocument(url as CFURL))
         let page = try #require(doc.page(at: 1))
         let box = page.getBoxRect(.mediaBox)
-        #expect(abs(box.width - 595.28) < 0.1 && abs(box.height - 841.89) < 0.1) // A4 en puntos
+        #expect(abs(box.width - 595.28) < 0.1 && abs(box.height - 841.89) < 0.1) // A4 in points
 
-        // Rasterizar a 8 px/mm y medir la distancia entre los marcadores 0 y 2 (156 mm).
+        // Rasterize at 8 px/mm and measure the distance between markers 0 and 2 (156 mm).
         let ppm = 8.0
         let w = Int(210 * ppm), h = Int(297 * ppm)
         let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -58,7 +58,7 @@ struct CalibrationSheetTests {
     }
 
     @Test func diagonalIntersectionIsExactUnderPerspective() throws {
-        // Cuadrado de 22 mm visto en picado fuerte: el cruce de diagonales coincide con la proyección del centro.
+        // 22 mm square seen at a steep downward angle: the crossing of the diagonals matches the projection of the center.
         func project(_ p: SIMD3<Double>) -> SIMD2<Double> {
             let r = simd_double3x3(simd_quatd(angle: 1.0, axis: simd_normalize(SIMD3(1, 0.3, 0))))
             let c = r * p + SIMD3(0.01, -0.02, 0.3)
@@ -69,17 +69,17 @@ struct CalibrationSheetTests {
         let center = try #require(MarkerDetector.diagonalIntersection(corners))
         #expect(simd_distance(center, project(.zero)) < 1e-9)
         let average = corners.reduce(.zero, +) / 4
-        #expect(simd_distance(average, project(.zero)) > 0.5) // el promedio de esquinas sí se desvía
+        #expect(simd_distance(average, project(.zero)) > 0.5) // the average of the corners does drift
     }
 
-    // MARK: - Estimador
+    // MARK: - Estimator
 
-    /// Escena sintética: la hoja vista desde cámaras sobre ella, en un sistema de modelo con escala, giro y traslación arbitrarios.
+    /// Synthetic scene: the sheet seen from cameras above it, in a model system with arbitrary scale, turn and translation.
     static func scene(trueFactor: Double, focal fn: Double = 0.78, noisePx: Double = 0.4, outliers: Int = 0,
                       printScale: SIMD2<Double> = [1, 1], views: Int = 36, displaced: [Int: SIMD3<Double>] = [:],
                       cornerNoisePx: Double? = nil) -> [MarkerObservation] {
         var rng = SystemRandomNumberGenerator()
-        // modelo → hoja: hoja = R·(s·modelo) + t
+        // model → sheet: sheet = R·(s·model) + t
         let r = simd_quatd(angle: 0.7, axis: simd_normalize(SIMD3(0.2, 1, 0.4)))
         let s = 1000 * trueFactor
         let t = SIMD3<Double>(12, -30, 5)
@@ -91,11 +91,11 @@ struct CalibrationSheetTests {
         for i in 0..<views {
             let az = Double(i) / Double(views) * 2 * .pi
             let el = [35.0, 50, 65][i % 3] * .pi / 180
-            let eye = SIMD3(cos(el) * cos(az), cos(el) * sin(az), sin(el)) * 380 // mm, sobre la hoja
+            let eye = SIMD3(cos(el) * cos(az), cos(el) * sin(az), sin(el)) * 380 // mm, above the sheet
             let forward = simd_normalize(SIMD3<Double>(0, 0, 20) - eye)
             let right = simd_normalize(simd_cross(forward, SIMD3(0, 0, 1)))
             let up = simd_cross(right, forward)
-            let camInSheet = simd_double3x3(columns: (right, up, -forward)) // convención openGL
+            let camInSheet = simd_double3x3(columns: (right, up, -forward)) // openGL convention
             let camInModel = simd_double3x3(r.inverse) * camInSheet
             var centers: [Int: SIMD2<Double>] = [:], corners: [Int: [SIMD2<Double>]] = [:]
             func project(_ p: SIMD3<Double>) -> SIMD2<Double>? {
@@ -108,7 +108,7 @@ struct CalibrationSheetTests {
             for (id, p) in markers {
                 guard var px = project(p) else { continue }
                 if let cn = cornerNoisePx {
-                    // Como Vision: esquinas con ruido y el centro, el cruce de sus diagonales.
+                    // Like Vision: corners with noise and the center, the crossing of their diagonals.
                     let offsets: [SIMD3<Double>] = [[-h * printScale.x, h * printScale.y, 0], [h * printScale.x, h * printScale.y, 0],
                                                     [h * printScale.x, -h * printScale.y, 0], [-h * printScale.x, -h * printScale.y, 0]]
                     let q = offsets.compactMap { project(p + $0) }.map {
@@ -137,45 +137,45 @@ struct CalibrationSheetTests {
             measuredHorizontalMillimeters: 140, measuredVerticalMillimeters: 140))
         let e = result.estimate
         #expect(abs(e.factor / 0.2063 - 1) < 0.001)
-        #expect(abs(e.focalNormalized / 0.78 - 1) < 0.005) // el ajuste conjunto con la hoja fija la focal
+        #expect(abs(e.focalNormalized / 0.78 - 1) < 0.005) // the joint fit with the sheet pins down the focal length
         #expect(e.convention == .openGL)
         #expect(e.markersUsed == 8)
         #expect(e.residualRMSMillimeters < 0.3)
         #expect(e.focalSource == "estimated")
-        // La hoja queda en z = 0 y las cámaras encima.
+        // The sheet is at z = 0 with the cameras above.
         let fit = MarkerScaleEstimator.Similarity(rotation: e.rotation, scale: e.factor * 1000,
                                                   translation: SIMD3(e.sheetTranslationMillimeters[0], e.sheetTranslationMillimeters[1], e.sheetTranslationMillimeters[2]))
         for (_, p) in result.markerPositions { #expect(abs(fit.apply(p).z) < 0.5) }
         #expect(fit.apply(SIMD3<Double>(obs[0].pose.translation)).z > 100)
     }
 
-    /// Puntos de chequeo: la escala calculada sin dos marcadores opuestos y medida con ellos.
+    /// Check points: the scale computed without two opposite markers and measured with them.
     @Test func checkPointsMeasureTheRealScaleError() throws {
         let sheet = CalibrationSheetInfo(measuredHorizontalMillimeters: 140, measuredVerticalMillimeters: 140)
         let good = try MarkerScaleEstimator.estimate(observations: Self.scene(trueFactor: 0.2063), sheet: sheet).estimate
         let checks = try #require(good.checks)
         #expect(checks.pairs == 4)
-        #expect(checks.scaleRMS < 0.0015, "escala comprobada \(checks.scaleRMS)")
+        #expect(checks.scaleRMS < 0.0015, "checked scale \(checks.scaleRMS)")
         #expect(checks.positionRMSMillimeters < 0.6)
-        // Precisión que enseña la app: la supuesta (±0,2 % con la hoja medida) mientras la comprobada no sea peor.
-        var m = SessionManifest(name: "hoja", captureMode: .heif48)
+        // Accuracy the app shows: the assumed one (±0.2% with the sheet measured) as long as the checked one is not worse.
+        var m = SessionManifest(name: "sheet", captureMode: .heif48)
         m.markerScale = good
         #expect(abs((ScalePrecision.estimate(m)?.relative ?? 1) - 0.002) < 0.0005)
 
-        // Hoja levantada 4 mm en una esquina (no estaba plana): los marcadores apartados lo delatan.
+        // Sheet lifted 4 mm at one corner (it was not flat): the set-aside markers give it away.
         let bent = try MarkerScaleEstimator.estimate(observations: Self.scene(trueFactor: 0.2063, displaced: [4: [0, 0, 4]]), sheet: sheet).estimate
         let bentChecks = try #require(bent.checks)
         #expect(bentChecks.positionMaxMillimeters > 2 * checks.positionMaxMillimeters)
-        #expect(bentChecks.positionMaxMillimeters > 1.0, "posición \(bentChecks.positionMaxMillimeters)")
+        #expect(bentChecks.positionMaxMillimeters > 1.0, "position \(bentChecks.positionMaxMillimeters)")
 
-        // Impresa al 98,5 % × 99,2 % y sin medir: la comprobación ve que la escala no cuadra en todas las direcciones.
+        // Printed at 98.5% × 99.2% and not measured: the check sees that the scale does not agree in all directions.
         let skew = try MarkerScaleEstimator.estimate(observations: Self.scene(trueFactor: 1.37, printScale: [0.985, 0.992]),
                                                      sheet: CalibrationSheetInfo()).estimate
         #expect((skew.checks?.scaleMax ?? 0) > 0.002)
     }
 
     @Test func cornersPinTheFocalAndTheScaleBetter() throws {
-        // Con la focal desconocida (iPhone sin LiDAR), esquinas ruidosas como las de Vision.
+        // With the focal length unknown (iPhone without LiDAR), noisy corners like Vision's.
         let sheet = CalibrationSheetInfo(measuredHorizontalMillimeters: 140, measuredVerticalMillimeters: 140)
         var errors: [(Double, Double, Double, Double)] = []
         for _ in 0..<8 {
@@ -188,8 +188,8 @@ struct CalibrationSheetTests {
         }
         func rms(_ v: [Double]) -> Double { (v.map { $0 * $0 }.reduce(0, +) / Double(v.count)).squareRoot() }
         let scaleOff = rms(errors.map(\.0)), scaleOn = rms(errors.map(\.1)), focalOff = rms(errors.map(\.2)), focalOn = rms(errors.map(\.3))
-        print(String(format: "ESQUINAS escala %.4f%% → %.4f%% · focal %.4f%% → %.4f%%", scaleOff * 100, scaleOn * 100, focalOff * 100, focalOn * 100))
-        #expect(scaleOn <= scaleOff * 1.05, "con esquinas la escala no empeora")
+        print(String(format: "CORNERS scale %.4f%% → %.4f%% · focal length %.4f%% → %.4f%%", scaleOff * 100, scaleOn * 100, focalOff * 100, focalOn * 100))
+        #expect(scaleOn <= scaleOff * 1.05, "with corners the scale does not get worse")
         #expect(focalOn <= focalOff * 1.05)
     }
 
@@ -202,7 +202,7 @@ struct CalibrationSheetTests {
         #expect(abs(measured.anisotropy ?? 1) < 0.002)
 
         let unmeasured = try MarkerScaleEstimator.estimate(observations: obs, sheet: CalibrationSheetInfo()).estimate
-        #expect(abs(unmeasured.factor / 1.37 - 1) > 0.007) // sin medir la hoja la escala hereda el error de la impresora
+        #expect(abs(unmeasured.factor / 1.37 - 1) > 0.007) // without measuring the sheet the scale inherits the printer's error
         #expect(abs((unmeasured.anisotropy ?? 0) - (printScale.x / printScale.y - 1)) < 0.002)
     }
 
@@ -236,7 +236,7 @@ struct CalibrationSheetTests {
             let x = q.act(3 * p) + SIMD3(5, 6, 0)
             return SIMD2(x.x, x.y)
         }
-        // Puntos no coplanares en z=0 no pueden coincidir exactamente; se usa un conjunto plano:
+        // Non-coplanar points at z=0 cannot match exactly; a planar set is used:
         let planar = pts.mapValues { SIMD3($0.x, $0.y, 0) }
         let rot = simd_quatd(angle: 0.9, axis: [0, 0, 1])
         let sheet = planar.mapValues { p -> SIMD2<Double> in let x = rot.act(250 * p) + SIMD3(10, -4, 0); return SIMD2(x.x, x.y) }
@@ -260,7 +260,7 @@ struct CalibrationSheetTests {
             convention: .openGL, sheet: CalibrationSheetInfo(), sheetRotation: [0, 0, 0, 1], sheetTranslationMillimeters: [0, 0, 0],
             estimatedAt: Date())
         #expect(m.effectiveScale.source == .markers && m.effectiveScale.factor == 1.0)
-        #expect(abs(m.scaleDiscrepancy! - 0.01 / 1.01) < 1e-12) // hoja vs calibre
+        #expect(abs(m.scaleDiscrepancy! - 0.01 / 1.01) < 1e-12) // sheet vs calipers
         #expect(abs(m.scaleDifference(.lidar, .markers)! - 0.02) < 1e-12)
         m.preferredScaleSource = .caliper
         #expect(m.effectiveScale.factor == 1.01)

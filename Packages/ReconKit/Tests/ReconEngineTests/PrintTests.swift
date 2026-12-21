@@ -4,10 +4,10 @@ import Testing
 @testable import ReconEngine
 @testable import ScanCore
 
-// MARK: - Mallas de prueba
+// MARK: - Test meshes
 
-/// Cubo de lado `size` centrado en XY y apoyado en Z = 0, con las normales hacia fuera.
-/// - Parameter soup: cada triángulo con sus propios vértices (como las costuras de UV de un OBJ).
+/// Cube of side `size` centered in XY and resting on Z = 0, with outward normals.
+/// - Parameter soup: each triangle with its own vertices (like the UV seams of an OBJ).
 private func cube(_ size: Float = 20, soup: Bool = false, lift: Float = 0) -> TriangleMesh {
     let positions = (0..<8).map { i in
         SIMD3<Float>(Float(i & 1) - 0.5, Float((i >> 1) & 1) - 0.5, Float((i >> 2) & 1)) * size + SIMD3(0, 0, lift)
@@ -22,9 +22,9 @@ private func cube(_ size: Float = 20, soup: Bool = false, lift: Float = 0) -> Tr
     return TriangleMesh(positions: indices.map { positions[Int($0)] }, indices: (0..<UInt32(indices.count)).map { $0 })
 }
 
-/// Prisma cuadrado con un agujero cuadrado pasante (lado exterior `outer`, interior `inner`), bien orientado.
+/// Square prism with a square through hole (outer side `outer`, inner `inner`), correctly oriented.
 private func squareTube(outer: Float = 20, inner: Float = 10, height: Float = 10) -> (mesh: TriangleMesh, innerVertices: [Int]) {
-    let square: [SIMD2<Float>] = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]] // CCW visto desde arriba
+    let square: [SIMD2<Float>] = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]] // CCW seen from above
     var p: [SIMD3<Float>] = []
     func add(_ q: SIMD2<Float>, _ s: Float, _ z: Float) -> UInt32 { p.append(SIMD3(q.x * s, q.y * s, z)); return UInt32(p.count - 1) }
     let ob = square.map { add($0, outer, 0) }, ot = square.map { add($0, outer, height) }
@@ -32,10 +32,10 @@ private func squareTube(outer: Float = 20, inner: Float = 10, height: Float = 10
     var idx: [UInt32] = []
     for k in 0..<4 {
         let n = (k + 1) % 4
-        idx += [ot[k], ot[n], it[n], ot[k], it[n], it[k]] // techo (+Z)
-        idx += [ob[k], ib[n], ob[n], ob[k], ib[k], ib[n]] // suelo (−Z)
-        idx += [ob[k], ob[n], ot[n], ob[k], ot[n], ot[k]] // pared exterior (hacia fuera)
-        idx += [ib[k], it[n], ib[n], ib[k], it[k], it[n]] // pared del agujero (hacia el hueco)
+        idx += [ot[k], ot[n], it[n], ot[k], it[n], it[k]] // ceiling (+Z)
+        idx += [ob[k], ib[n], ob[n], ob[k], ib[k], ib[n]] // floor (−Z)
+        idx += [ob[k], ob[n], ot[n], ob[k], ot[n], ot[k]] // outer wall (facing out)
+        idx += [ib[k], it[n], ib[n], ib[k], it[k], it[n]] // hole wall (facing into the hole)
     }
     return (TriangleMesh(positions: p, indices: idx), (ib + it).map(Int.init))
 }
@@ -56,7 +56,7 @@ private func tempDir(_ name: String = #function) throws -> URL {
     return url
 }
 
-// MARK: - Lector ZIP mínimo e independiente (solo para comprobar)
+// MARK: - Minimal, independent ZIP reader (only for checking)
 
 private struct ZipEntry {
     var method: UInt16
@@ -64,7 +64,7 @@ private struct ZipEntry {
     var contents: Data
 }
 
-/// CRC-32 bit a bit: independiente de la versión con tablas del escritor.
+/// Bit-by-bit CRC-32: independent of the writer's table-based version.
 private func referenceCRC32(_ data: Data) -> UInt32 {
     var crc: UInt32 = 0xFFFF_FFFF
     for byte in data {
@@ -82,7 +82,7 @@ private func readZip(_ data: Data) throws -> [String: ZipEntry] {
     guard let eocd = stride(from: bytes.count - 22, through: 0, by: -1).first(where: { u32($0) == 0x0605_4B50 }) else { throw Malformed() }
     let count = u16(eocd + 10)
     var o = Int(u32(eocd + 16))
-    #expect(o + Int(u32(eocd + 12)) == eocd, "el directorio central termina justo en el registro final")
+    #expect(o + Int(u32(eocd + 12)) == eocd, "the central directory ends right at the end record")
     var out: [String: ZipEntry] = [:]
     for _ in 0..<count {
         guard u32(o) == 0x0201_4B50 else { throw Malformed() }
@@ -102,7 +102,7 @@ private func readZip(_ data: Data) throws -> [String: ZipEntry] {
     return out
 }
 
-/// `unzip -t` del sistema, si existe: una segunda opinión sobre el ZIP (cabeceras, DEFLATE y CRC).
+/// The system `unzip -t`, if present: a second opinion on the ZIP (headers, DEFLATE and CRC).
 private func systemUnzipTest(_ url: URL) throws -> Bool? {
     let tool = URL(filePath: "/usr/bin/unzip")
     guard FileManager.default.isExecutableFile(atPath: tool.path) else { return nil }
@@ -116,7 +116,7 @@ private func systemUnzipTest(_ url: URL) throws -> Bool? {
     return process.terminationStatus == 0
 }
 
-/// Recoge lo que interesa del XML del modelo.
+/// Collects what matters from the model XML.
 private final class ModelXMLProbe: NSObject, XMLParserDelegate {
     var unit: String?
     var objectName: String?
@@ -168,8 +168,8 @@ struct ThreeMFTests {
     @Test func cubeRoundTripsThroughTheZip() throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appending(path: "cubo.3mf")
-        let name = "Tapa & <soporte> \"v2\""
+        let url = dir.appending(path: "cube.3mf")
+        let name = "Lid & <bracket> \"v2\""
         let mesh = cube(20)
         let summary = try ThreeMFWriter.write(mesh: mesh, name: name, to: url)
         #expect(summary.triangleCount == 12 && summary.vertexCount == 8 && summary.skippedDegenerateTriangles == 0)
@@ -179,8 +179,8 @@ struct ThreeMFTests {
         let entries = try readZip(data)
         #expect(Set(entries.keys) == ["[Content_Types].xml", "_rels/.rels", "3D/3dmodel.model"])
         for (path, entry) in entries {
-            #expect(entry.crc == referenceCRC32(entry.contents), "CRC de \(path)")
-            #expect(XMLParser(data: entry.contents).parse(), "XML bien formado: \(path)")
+            #expect(entry.crc == referenceCRC32(entry.contents), "CRC of \(path)")
+            #expect(XMLParser(data: entry.contents).parse(), "well-formed XML: \(path)")
         }
         #expect(String(decoding: entries["_rels/.rels"]!.contents, as: UTF8.self).contains("Target=\"/3D/3dmodel.model\""))
 
@@ -193,7 +193,7 @@ struct ThreeMFTests {
         for (v, p) in zip(model.vertices, mesh.positions) { #expect(simd_distance(v, SIMD3<Double>(p)) < 1e-5) }
         #expect(model.triangles.flatMap { $0 } == mesh.indices.map(Int.init))
 
-        if let ok = try systemUnzipTest(url) { #expect(ok, "unzip -t acepta el 3MF") }
+        if let ok = try systemUnzipTest(url) { #expect(ok, "unzip -t accepts the 3MF") }
     }
 
     @Test func degenerateTrianglesAreDroppedAndBadMeshesRejected() throws {
@@ -204,7 +204,7 @@ struct ThreeMFTests {
         let summary = try ThreeMFWriter.write(mesh: mesh, name: "", to: dir.appending(path: "a.3mf"))
         #expect(summary.triangleCount == 12 && summary.skippedDegenerateTriangles == 1)
         let model = try #require(parseModel(try readZip(Data(contentsOf: summary.url))["3D/3dmodel.model"]!.contents))
-        #expect(model.objectName == "scanIT", "sin nombre se usa uno por defecto")
+        #expect(model.objectName == "scanIT", "without a name a default one is used")
 
         #expect(throws: PrintExportError.emptyMesh) {
             try ThreeMFWriter.write(mesh: TriangleMesh(positions: [.zero, .one], indices: [0, 0, 1]), name: "x",
@@ -232,7 +232,7 @@ struct ThreeMFTests {
         #expect(XMLParser(data: Data(placed.utf8)).parse())
     }
 
-    /// ~300 000 triángulos: rápido (lineal) y válido. El límite es holgado porque los tests compilan sin optimizar.
+    /// ~300,000 triangles: fast (linear) and valid. The limit is generous because the tests are built without optimization.
     @Test func largeMeshWritesQuickly() throws {
         let dir = try tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -254,17 +254,17 @@ struct ThreeMFTests {
             }
         }
         let mesh = TriangleMesh(positions: positions, indices: indices)
-        let url = dir.appending(path: "grande.3mf")
+        let url = dir.appending(path: "large.3mf")
         let clock = ContinuousClock()
         let start = clock.now
-        let summary = try ThreeMFWriter.write(mesh: mesh, name: "grande", to: url)
+        let summary = try ThreeMFWriter.write(mesh: mesh, name: "large", to: url)
         let elapsed = clock.now - start
-        print("3MF de \(summary.triangleCount) triángulos: \(summary.byteCount / 1024) KiB en \(elapsed)")
+        print("3MF of \(summary.triangleCount) triangles: \(summary.byteCount / 1024) KiB in \(elapsed)")
         #expect(summary.triangleCount == n * n * 2)
         #expect(elapsed < .seconds(20))
         let entries = try readZip(Data(contentsOf: url))
         let model = entries["3D/3dmodel.model"]!
-        #expect(model.method == 8, "el XML de la malla se comprime")
+        #expect(model.method == 8, "the mesh XML is compressed")
         #expect(model.crc == CRC32.checksum(model.contents))
         if let ok = try systemUnzipTest(url) { #expect(ok) }
     }
@@ -276,9 +276,9 @@ struct ThreeMFTests {
     }
 }
 
-// MARK: - Ajustes de impresión
+// MARK: - Print settings
 
-@Suite("Ajustes de impresión")
+@Suite("Print settings")
 struct PrintAdjustTests {
     @Test func shrinkageScalesAboutTheCentreAndStaysOnTheBed() {
         let mesh = cube(20, lift: 5)
@@ -301,7 +301,7 @@ struct PrintAdjustTests {
             #expect(abs(s.x - 20.4) < 1e-4 && abs(s.y - 20.4) < 1e-4, "soup: \(soup)")
             #expect(abs(s.z - 20) < 1e-5 && out.bounds.min.z == 0)
             if soup {
-                // Las copias de un mismo vértice se mueven juntas: no se abre ninguna grieta.
+                // Copies of the same vertex move together: no crack opens.
                 let welded = MeshAnalyzer.analyze(out)
                 #expect(welded.isWatertight && welded.weldedVertexCount == 8)
             }
@@ -326,13 +326,13 @@ struct PrintAdjustTests {
     }
 
     @Test func nearlyFlatSurfacesBarelyMove() {
-        // Lámina abierta casi horizontal (2°): su borde no es una pared y no debe ir hacia ningún lado.
+        // Nearly horizontal open sheet (2°): its border is not a wall and must not go to any side.
         let tilt: Float = tan(2 * .pi / 180)
         let sheet = TriangleMesh(positions: [SIMD3(0, 0, 0), SIMD3(10, 0, 10 * tilt), SIMD3(10, 10, 10 * tilt), SIMD3(0, 10, 0)],
                                  indices: [0, 1, 2, 0, 2, 3])
         let out = PrintAdjust.apply(sheet, options: .init(xyOffset: 0.2))
         for (q, p) in zip(out.positions, sheet.positions) { #expect(simd_distance(SIMD2(q.x, q.y), SIMD2(p.x, p.y)) < 1e-6) }
-        // Un chaflán de 45° sí es pared: se desplaza entero.
+        // A 45° chamfer is a wall: it is moved whole.
         let chamfer = TriangleMesh(positions: [SIMD3(0, 0, 0), SIMD3(0, 10, 0), SIMD3(-10, 10, 10), SIMD3(-10, 0, 10)],
                                    indices: [0, 1, 2, 0, 2, 3])
         let moved = PrintAdjust.apply(chamfer, options: .init(xyOffset: 0.2))
@@ -347,7 +347,7 @@ struct PrintAdjustTests {
     }
 
     @Test func roundPartsGrowByTheOffset() {
-        // Cilindro de 64 lados, r = 10: el radio crece 0,3 (± lo que da el polígono).
+        // 64-sided cylinder, r = 10: the radius grows by 0.3 (± what the polygon gives).
         let sides = 64, r: Float = 10, h: Float = 8
         var p: [SIMD3<Float>] = [SIMD3(0, 0, 0), SIMD3(0, 0, h)]
         for k in 0..<sides {
@@ -366,13 +366,13 @@ struct PrintAdjustTests {
             let v = out.positions[2 + 2 * k]
             #expect(abs(simd_length(SIMD2(v.x, v.y)) - 10.3) < 0.01)
         }
-        #expect(out.positions[0] == p[0] && out.positions[1] == p[1], "el centro de las tapas no se mueve")
+        #expect(out.positions[0] == p[0] && out.positions[1] == p[1], "the center of the caps does not move")
     }
 }
 
-// MARK: - Estimación
+// MARK: - Estimate
 
-@Suite("Estimación de impresión")
+@Suite("Print estimate")
 struct PrintEstimateTests {
     let mesh = cube(20)
     var volume: Double? { MeshAnalyzer.analyze(mesh).volume }
@@ -388,7 +388,7 @@ struct PrintEstimateTests {
         #expect(abs(r.topBottomVolumeMM3 - 400 * 8 * 0.2) < 1e-6)
         #expect(r.filamentMeters.map { $0 > 0.5 && $0 < 3 } == true)
         #expect(!r.assumptions.isEmpty)
-        print("Cubo de 20 mm en PLA: \(r.grams) g, \(r.filamentMeters ?? 0) m, \(r.seconds / 60) min")
+        print("20 mm cube in PLA: \(r.grams) g, \(r.filamentMeters ?? 0) m, \(r.seconds / 60) min")
     }
 
     @Test func densityAndSettingsMoveTheEstimate() throws {
@@ -405,20 +405,20 @@ struct PrintEstimateTests {
         #expect(abs(full.grams - 9.92) < 1e-6)
 
         let tpu = try #require(PrintEstimate.estimate(mesh: mesh, volumeMM3: volume, material: .tpu))
-        #expect(tpu.seconds > pla.seconds, "el TPU se imprime más despacio")
+        #expect(tpu.seconds > pla.seconds, "TPU prints more slowly")
 
         let resin = try #require(PrintEstimate.estimate(mesh: mesh, volumeMM3: volume, material: .resin))
         #expect(abs(resin.grams - 8.8) < 1e-6 && resin.filamentMeters == nil && resin.layerCount == 400)
     }
 
     @Test func thinPartsAreSolidAndOpenMeshesHaveNoEstimate() throws {
-        // Placa de 20 × 20 × 0,6: paredes + techo + suelo llenan todo el volumen, nunca más.
+        // Plate of 20 × 20 × 0.6: walls + top + bottom fill the whole volume, never more.
         let plate = TriangleMesh(positions: cube(20).positions.map { SIMD3($0.x, $0.y, $0.z * 0.03) }, indices: cube(20).indices)
         let r = try #require(PrintEstimate.estimate(mesh: plate, volumeMM3: 240, material: .pla))
         #expect(abs(r.printedVolumeMM3 - 240) < 1e-6 && r.infillVolumeMM3 == 0)
 
         var open = cube(20)
-        open.indices.removeLast(6) // sin la cara +X
+        open.indices.removeLast(6) // without the +X face
         let analysis = MeshAnalyzer.analyze(open)
         #expect(analysis.volume == nil)
         #expect(PrintEstimate.estimate(mesh: open, analysis: analysis, material: .pla) == nil)
@@ -439,23 +439,23 @@ struct SlicerAppsTests {
         #expect(SlicerApps.all.count >= 4)
         #expect(Set(SlicerApps.all.map(\.id)).count == SlicerApps.all.count)
         #expect(SlicerApps.all.allSatisfy { !$0.bundleIdentifiers.isEmpty && !$0.appNames.isEmpty })
-        // Sin afirmar qué hay instalado: solo que buscar no falla y lo encontrado existe.
+        // Without asserting what is installed: only that searching does not fail and what is found exists.
         for found in SlicerApps.installed() { #expect(FileManager.default.fileExists(atPath: found.url.path)) }
         let fake = SlicerApp(id: "x", name: "X", bundleIdentifiers: ["invalid.scanit.no-such-app"], appNames: ["NoSuchSlicer-scanIT.app"])
         #expect(SlicerApps.location(of: fake) == nil)
     }
 }
 
-// MARK: - Sesión → 3MF
+// MARK: - Session → 3MF
 
-@Suite("Pieza para imprimir")
+@Suite("Part to print")
 struct PrintPartTests {
     @Test func threeMFMatchesTheSTLOfTheSession() throws {
         let root = try tempDir()
         defer { try? FileManager.default.removeItem(at: root) }
         let folder = SessionFolder(root: root)
         try folder.ensureDirectories()
-        var m = SessionManifest(name: "Soporte & <tapa>", captureMode: .heif48)
+        var m = SessionManifest(name: "Bracket & <lid>", captureMode: .heif48)
         m.calibration = ScaleCalibration(pointA: .init(x: 0, y: 0, z: 0), pointB: .init(x: 0.1, y: 0, z: 0),
                                          measuredMillimeters: 100, factor: 1)
         try folder.writeManifest(m)
@@ -467,16 +467,16 @@ struct PrintPartTests {
 
         let stl = try STLExport.export(folder: folder)
         let part = try PrintPart.load(folder: folder)
-        #expect(part.name == "Soporte & <tapa>")
+        #expect(part.name == "Bracket & <lid>")
         #expect(part.mesh.bounds.min == stl.summary.boundsMin && part.mesh.bounds.max == stl.summary.boundsMax)
 
         let summary = try PrintPart.export3MF(folder: folder, adjust: .init(xyOffset: 0.1))
         #expect(summary.url == PrintPart.threeMFURL(for: folder) && summary.url.lastPathComponent == "part_scaled_mm.3mf")
         let model = try #require(parseModel(try readZip(Data(contentsOf: summary.url))["3D/3dmodel.model"]!.contents))
-        #expect(model.objectName == "Soporte & <tapa>")
+        #expect(model.objectName == "Bracket & <lid>")
         let xs = model.vertices.map(\.x), zs = model.vertices.map(\.z)
         let stlWidth = Double(stl.summary.size.x)
-        #expect(abs((xs.max()! - xs.min()!) - (stlWidth + 0.2)) < 1e-3, "el offset XY se aplica al 3MF")
+        #expect(abs((xs.max()! - xs.min()!) - (stlWidth + 0.2)) < 1e-3, "the XY offset is applied to the 3MF")
         #expect(abs(zs.min()!) < 1e-6 && abs((zs.max()! - zs.min()!) - Double(stl.summary.size.z)) < 1e-3)
     }
 }

@@ -4,24 +4,25 @@ import Observation
 import ReconEngine
 import ScanCore
 
-/// Diagnóstico de cada escaneo y lo que hace en él la IA conectada por MCP.
+/// Diagnosis of each scan and what the AI connected over MCP does in it.
 ///
-/// La IA trabaja en otro proceso (`MCPServer`) y deja en la carpeta del escaneo qué hace, los cambios, el borrador del modelo y
-/// lo que hay que revisar; aquí se lee en cuanto cambia, sin recargar nada. La app no habla con ningún proveedor ni guarda claves.
+/// The AI works in another process (`MCPServer`) and leaves in the scan folder what it is doing, the changes, the model
+/// draft and what needs checking; here it is read as soon as it changes, without reloading anything. The app does not talk
+/// to any provider or store keys.
 @MainActor
 @Observable
 public final class AIModel {
-    // MARK: Diagnóstico
+    // MARK: Diagnosis
 
     struct FolderState {
         var report: DiagnosticsReport?
         var step: String?
         var error: String?
-        /// Los datos de la sesión cambiaron después del diagnóstico que se ve.
+        /// The session data changed after the diagnosis on screen.
         var stale = false
     }
     private var states: [URL: FolderState] = [:]
-    /// Sesión en pantalla.
+    /// Session on screen.
     public private(set) var folder: SessionFolder?
     private var current: FolderState { folder.flatMap { states[$0.root] } ?? FolderState() }
 
@@ -30,36 +31,36 @@ public final class AIModel {
     public var diagnosticsIsStale: Bool { current.stale }
     public var error: String? { current.error }
 
-    // MARK: IA
+    // MARK: AI
 
-    /// Lo que va haciendo (nil si ninguna IA ha tocado este escaneo).
+    /// What it is doing (nil if no AI has touched this scan).
     public private(set) var activity: AIActivity?
-    /// Hay una IA trabajando en este escaneo ahora mismo.
+    /// An AI is working on this scan right now.
     public private(set) var isLive = false
-    /// Imagen que está mirando.
+    /// Image it is looking at.
     public private(set) var lookImage: NSImage?
     @ObservationIgnored private var lookImageName: String?
-    /// Cambios de la pieza, del más antiguo al más nuevo.
+    /// Changes to the part, from oldest to newest.
     public private(set) var edits: [AssistantEdit] = []
-    /// Momentos de la pieza que se pueden ver: el escaneo, los borradores del modelo y los cambios.
+    /// Moments of the part that can be viewed: the scan, the model drafts and the changes.
     public private(set) var steps: [EvolutionStep] = []
-    /// Lo que dejó dicho para revisar.
+    /// What it left noted for review.
     public private(set) var notes: AIReport?
-    /// Versión exacta que se imprime, con sus medidas.
+    /// Exact version being printed, with its dimensions.
     public private(set) var exact: ExactModel?
-    /// Fecha del borrador del modelo (cambia mientras la IA lo dibuja o lo ajusta).
+    /// Date of the model draft (it changes while the AI draws or fits it).
     public private(set) var draftStamp: Date?
     public private(set) var measuresBusy = false
 
-    /// Fechas de los archivos ya leídos.
+    /// Dates of the files already read.
     @ObservationIgnored private var stamps: [Date?] = []
 
-    /// La pieza cambió (al deshacer o corregir una medida desde la app): hay que rehacer el STL y el visor.
+    /// The part changed (by undoing or correcting a measurement from the app): the STL and the viewer must be redone.
     @ObservationIgnored public var onModelEdited: ((SessionFolder) -> Void)?
 
     public init() {}
 
-    /// Muestra una sesión.
+    /// Shows a session.
     public func load(folder: SessionFolder) {
         guard self.folder != folder else { return }
         self.folder = folder
@@ -72,11 +73,12 @@ public final class AIModel {
     }
 
     private static func date(_ url: URL) -> Date? {
-        // Sin caché: `URL` recuerda los valores que ya leyó.
+        // Without cache: `URL` remembers the values it already read.
         (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 
-    /// Mira si la IA hizo algo desde la última vez. Cuesta unas consultas de fecha: se llama varias veces por segundo.
+    /// Checks whether the AI has done anything since last time. It costs a few date queries: it is called several times per
+    /// second.
     public func poll() {
         guard let folder else { return }
         let draft = ExactModel.directory(folder).appending(path: "\(ExactModel.draftID).mesh")
@@ -106,24 +108,24 @@ public final class AIModel {
         lookImage = NSImage(contentsOf: AIActivity.imagesDirectory(folder).appending(path: name))
     }
 
-    /// Vuelve a leer los cambios (los hizo la propia app).
+    /// Reads the changes again (the app itself made them).
     public func reload() { stamps = []; poll() }
 
-    /// Lo que hay que mirar antes de imprimir: lo que dijo la IA y lo que el modelo da por supuesto.
+    /// What to look at before printing: what the AI said and what the model takes for granted.
     public var toReview: [AIFinding] {
         let assumed = (exact?.model?.assumedParts ?? []).filter { a in notes?.findings.contains { $0.title.localizedCaseInsensitiveContains(a) } != true }
-        return (notes?.findings ?? []) + assumed.map { AIFinding(severity: "info", title: "Supuesto, no se ve en las fotos: \($0)", recommendation: "Compruébalo en la pieza real", at: nil) }
+        return (notes?.findings ?? []) + assumed.map { AIFinding(severity: "info", title: "Assumed, not visible in the photos: \($0)", recommendation: "Check it on the real part", at: nil) }
     }
 
-    // MARK: Cambios
+    // MARK: Changes
 
-    /// Cuántos cambios se deshacen al volver a como quedó la pieza tras `id` ("E0": antes de todos).
+    /// How many changes are undone when going back to how the part was after `id` ("E0": before all of them).
     public func editsAfter(_ id: String) -> [AssistantEdit] {
         let start = id == "E0" ? 0 : (edits.firstIndex { $0.id == id }.map { $0 + 1 } ?? edits.count)
         return edits[start...].filter { !$0.undone }
     }
 
-    /// Vuelve a como estaba la pieza justo después de `id`.
+    /// Returns to how the part was right after `id`.
     public func goBack(to id: String) {
         guard let folder, let first = editsAfter(id).first else { return }
         do {
@@ -133,7 +135,7 @@ public final class AIModel {
         } catch { states[folder.root, default: FolderState()].error = error.localizedDescription }
     }
 
-    /// Corrige medidas de la pieza a mano (sale una versión nueva y se puede deshacer).
+    /// Corrects part measurements by hand (produces a new version and can be undone).
     public func setMeasures(_ changes: [String: Double]) async -> String? {
         guard let folder, !measuresBusy else { return nil }
         measuresBusy = true
@@ -145,9 +147,9 @@ public final class AIModel {
         return nil
     }
 
-    // MARK: Diagnóstico
+    // MARK: Diagnosis
 
-    /// Los datos de la sesión cambiaron (otra escala, recorte, cota o malla): el diagnóstico que se ve se marca como de antes.
+    /// The session data changed (another scale, crop, dimension or mesh): the diagnosis on screen is marked as outdated.
     public func invalidate(folder: SessionFolder) {
         if states[folder.root]?.report != nil { states[folder.root]?.stale = true }
         if folder == self.folder { reload() }
@@ -157,7 +159,7 @@ public final class AIModel {
     public func runDiagnostics(folder: SessionFolder) async -> Bool {
         let key = folder.root
         guard states[key]?.step == nil else { return false }
-        states[key, default: FolderState()].step = "Preparando…"
+        states[key, default: FolderState()].step = "Preparing…"
         states[key]?.error = nil
         let progress: @Sendable (String) -> Void = { [weak self] step in
             Task { @MainActor in if self?.states[key]?.step != nil { self?.states[key]?.step = step } }

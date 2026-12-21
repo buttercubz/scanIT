@@ -4,15 +4,15 @@ import Foundation
 import ImageIO
 import Vision
 
-/// Máscara de primer plano con Vision (`GenerateForegroundInstanceMaskRequest`, Neural Engine). `partMask` aísla la
-/// pieza aunque esté sobre la hoja de calibración (ver `PartSegmenter`).
-/// Se guarda aparte (`masks/NNNN_mask.tif`) y nunca se aplica sobre la foto original:
-/// un recorte agresivo en bordes finos puede romper la alineación, así que el Mac decide si usarla.
+/// Foreground mask with Vision (`GenerateForegroundInstanceMaskRequest`, Neural Engine). `partMask` isolates the part even
+/// if it is on the calibration sheet (see `PartSegmenter`). It is saved separately (`masks/NNNN_mask.tif`) and is never
+/// applied to the original photo: an aggressive crop on thin edges can break alignment, so the Mac decides whether to use
+/// it.
 public enum ForegroundMasker {
-    /// Lado largo al que se decodifica la foto para generar la máscara (el Mac la reescala al tamaño de la muestra).
+    /// Long side at which the photo is decoded to generate the mask (the Mac rescales it to the sample's size).
     public static let maskLongSide = 2048
 
-    /// Una foto del disco, girada a vertical, a `maskLongSide`.
+    /// A photo from disk, rotated to portrait, at `maskLongSide`.
     public static func decode(_ url: URL) throws -> CGImage {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -24,9 +24,9 @@ public enum ForegroundMasker {
         return image
     }
 
-    /// Máscara de la pieza (no de la hoja): Vision sobre un recorte alrededor de `hint.region` (donde la estimó la
-    /// captura guiada). Con `findSheet`, los códigos de la hoja que se lean en la foto marcan el fondo y, si no se sabe
-    /// dónde está la pieza, el centro del recuadro. `image`, de `decode`.
+    /// Mask of the part (not of the sheet): Vision on a crop around `hint.region` (where guided capture estimated it). With
+    /// `findSheet`, the sheet codes read in the photo mark the background and, if it is not known where the part is, the
+    /// center of the box. `image`, from `decode`.
     public static func partMask(for image: CGImage, hint: PartSegmenter.Hint, findSheet: Bool) async throws -> LiveObjectMask? {
         var hint = hint
         if findSheet, let sightings = try? await MarkerDetector.detect(in: image), !sightings.isEmpty {
@@ -40,7 +40,7 @@ public enum ForegroundMasker {
         return try await PartSegmenter.segment(image, hint: hint)?.mask
     }
 
-    /// `image` debe estar ya en orientación vertical: la máscara queda en el mismo marco que el Mac usa para las fotos.
+    /// `image` must already be in portrait orientation: the mask is in the same frame the Mac uses for the photos.
     public static func mask(for image: CGImage) async throws -> CVPixelBuffer? {
         let request = GenerateForegroundInstanceMaskRequest()
         guard let observation = try await request.perform(on: image, orientation: nil),
@@ -49,7 +49,7 @@ public enum ForegroundMasker {
         return try observation.generateScaledMask(for: observation.allInstances, scaledToImageFrom: handler)
     }
 
-    /// Escribe la máscara como TIFF 8 bits. Vision la entrega en float (0…1); se convierte a OneComponent8.
+    /// Writes the mask as an 8-bit TIFF. Vision delivers it in float (0…1); it is converted to OneComponent8.
     public static func writeMask(_ mask: CVPixelBuffer, to url: URL) throws {
         if CVPixelBufferGetPixelFormatType(mask) == kCVPixelFormatType_OneComponent8 {
             try AuxiliaryImageIO.writeMaskTIFF(mask, to: url)
@@ -58,7 +58,7 @@ public enum ForegroundMasker {
         let w = CVPixelBufferGetWidth(mask), h = CVPixelBufferGetHeight(mask)
         var out: CVPixelBuffer?
         CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_OneComponent8, nil, &out)
-        guard let out else { throw ScanCoreError.imageDecodingFailed("máscara") }
+        guard let out else { throw ScanCoreError.imageDecodingFailed("mask") }
         CVPixelBufferLockBaseAddress(mask, .readOnly)
         CVPixelBufferLockBaseAddress(out, [])
         defer {

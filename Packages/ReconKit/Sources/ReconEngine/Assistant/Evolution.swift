@@ -2,15 +2,15 @@ import Foundation
 import ScanCore
 import simd
 
-/// Un momento de la pieza: el escaneo, un borrador del modelo exacto o un cambio de los que se imprimen.
+/// A moment of the part: the scan, a draft of the exact model or one of the changes that get printed.
 public struct EvolutionStep: Codable, Sendable, Equatable, Identifiable {
-    /// "E0" (el escaneo), "E3" (un cambio) o "D5" (un borrador).
+    /// "E0" (the scan), "E3" (a change) or "D5" (a draft).
     public var id: String
     public var date: Date
     public var title: String
     public var author: String?
     public var tool: String
-    /// Error típico frente al contorno de la pieza en las fotos (mm).
+    /// Typical error against the part outline in the photos (mm).
     public var photoError: Double?
     public var sizeMillimeters: [Double]?
 
@@ -21,13 +21,13 @@ public struct EvolutionStep: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// Cómo ha ido cambiando la pieza: cada cambio (`AssistantEditLog`) y también cada borrador por el que pasó el modelo exacto. Sin
-/// los borradores, una pieza rehecha en veinte pasos salía en la línea de tiempo como uno solo.
+/// How the part has been changing: every change (`AssistantEditLog`) and also every draft the exact model went through.
+/// Without the drafts, a part remade in twenty steps showed up in the timeline as a single one.
 ///
-/// La forma de cada momento está en `exports/ai_history/`; los borradores, además, en `drafts.json`.
+/// The shape of each moment is in `exports/ai_history/`; the drafts also in `drafts.json`.
 public enum Evolution {
     public static func draftsURL(_ folder: SessionFolder) -> URL { ExactModel.directory(folder, .history).appending(path: "drafts.json") }
-    /// Borradores que se conservan (1–3 MB cada uno).
+    /// Drafts that are kept (1–3 MB each).
     static let keptDrafts = 40
 
     public static func drafts(_ folder: SessionFolder) -> [EvolutionStep] {
@@ -35,10 +35,10 @@ public enum Evolution {
         return (try? ScanJSON.decoder().decode([EvolutionStep].self, from: data)) ?? []
     }
 
-    /// Guarda el borrador tal como está ahora como un paso más.
+    /// Saves the draft as it is now as one more step.
     static func keepDraft(_ folder: SessionFolder, title: String, tool: String, author: String, scanError: Double? = nil) {
         guard var exact = ExactModel.load(folder, id: ExactModel.draftID), let mesh = exact.mesh(folder) else { return }
-        AssistantEditLog.keepBefore(folder) // de dónde se partía
+        AssistantEditLog.keepBefore(folder) // where it started from
         var all = drafts(folder)
         exact.scanError = scanError
         exact.id = "D\((all.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1)"
@@ -54,12 +54,13 @@ public enum Evolution {
         FileManager.default.fileExists(atPath: ExactModel.meshURL(folder, id, .history).path)
     }
 
-    /// Los momentos que se pueden ver, del más antiguo al más nuevo. Lo que se deshizo no cuenta: no llevó a la pieza de ahora.
+    /// The moments that can be viewed, from oldest to newest. What was undone does not count: it did not lead to the
+    /// current part.
     public static func steps(_ folder: SessionFolder, edits: [AssistantEdit]) -> [EvolutionStep] {
         var out: [EvolutionStep] = []
         if hasShape(folder, "E0") {
             let first = edits.first
-            out.append(EvolutionStep(id: "E0", date: .distantPast, title: "Escaneo original", author: nil, tool: "scan", photoError: scanError(folder),
+            out.append(EvolutionStep(id: "E0", date: .distantPast, title: "Original scan", author: nil, tool: "scan", photoError: scanError(folder),
                                      sizeMillimeters: first?.before?.sizeMillimeters))
         }
         let changes = edits.filter { !$0.undone && hasShape(folder, $0.id) }.map {
@@ -69,20 +70,20 @@ public enum Evolution {
         return out
     }
 
-    /// Error típico de la malla escaneada, si ya se midió.
+    /// Typical error of the scanned mesh, if already measured.
     static func scanError(_ folder: SessionFolder) -> Double? {
         drafts(folder).last.flatMap { ExactModel.load(folder, id: $0.id, in: .history)?.scanError }
     }
 
-    // MARK: - Qué cambió
+    // MARK: - What changed
 
-    /// Cómo se reparte el cambio entre dos momentos, por triángulo.
+    /// How the change between two moments is distributed, per triangle.
     public struct Difference: Sendable {
-        /// La pieza en el segundo momento, en el sistema del modelo.
+        /// The part at the second moment, in the model's coordinate system.
         public var mesh: TriangleMesh
-        /// Cuánto queda cada triángulo hacia fuera (+, añadido) o hacia dentro (−, quitado) respecto al primero, en mm.
+        /// How far outward (+, added) or inward (−, removed) each triangle is relative to the first, in mm.
         public var distances: [Float]
-        /// Parte de la superficie que se movió más de 0,15 mm, y el mayor cambio.
+        /// Fraction of the surface that moved more than 0.15 mm, and the largest change.
         public var changedFraction: Double
         public var largest: Double
     }
@@ -107,7 +108,7 @@ public enum Evolution {
         DispatchQueue.concurrentPerform(iterations: (count + chunk - 1) / chunk) { c in
             for t in (c * chunk)..<min(count, (c + 1) * chunk) {
                 let (p, q, r) = mesh.triangle(t), m = SIMD3<Double>(p + q + r) / 3
-                // Más lejos que esto no estaba ahí: es una parte nueva.
+                // Farther than this it was not there: it is a new portion.
                 guard let hit = grid.closest(to: m, maxDistance: reach) else { distances[t] = Float(reach); continue }
                 let i = 3 * hit.triangle, x = positions[Int(a.indices[i])], y = positions[Int(a.indices[i + 1])], z = positions[Int(a.indices[i + 2])]
                 distances[t] = Float(simd_dot(m - hit.point, simd_cross(y - x, z - x)) < 0 ? -hit.distance : hit.distance)
@@ -125,7 +126,7 @@ public enum Evolution {
 }
 
 extension TriangleMesh {
-    /// Los mismos triángulos, en el mismo orden, con los vértices iguales una sola vez (para suavizar las curvas al dibujarla).
+    /// The same triangles, in the same order, with equal vertices only once (to smooth the curves when drawing it).
     func sharingVertices() -> TriangleMesh {
         var ids: [SIMD3<Float>: UInt32] = [:], out = TriangleMesh(positions: [], indices: [])
         ids.reserveCapacity(positions.count / 4)
@@ -141,7 +142,8 @@ extension TriangleMesh {
         return out
     }
 
-    /// La misma superficie con triángulos de lado `longestEdge` como mucho, sin compartir vértices (para pintarla por zonas).
+    /// The same surface with triangles whose sides are at most `longestEdge`, without sharing vertices (to paint it by
+    /// zones).
     func subdivided(longestEdge step: Double) -> TriangleMesh {
         var points: [SIMD3<Float>] = []
         points.reserveCapacity(indices.count * 2)

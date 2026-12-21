@@ -3,23 +3,23 @@ import Foundation
 import Network
 import Security
 
-/// Cifrado del enlace iPhone ↔ Mac: TLS 1.2 con una clave precompartida (PSK). La primera vez ambos la derivan del código de
-/// emparejamiento, que nunca viaja por la red: si no coincide, el handshake falla y no se intercambia nada. Después se usa la
-/// clave propia de cada iPhone (`LinkKey`).
+/// Encryption of the iPhone ↔ Mac link: TLS 1.2 with a pre-shared key (PSK). The first time, both derive it from the
+/// pairing code, which never travels over the network: if it does not match, the handshake fails and nothing is exchanged.
+/// After that, each iPhone's own key is used (`LinkKey`).
 ///
-/// Suite `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256` (RFC 7905). La parte ECDHE hace que grabar el tráfico
-/// no baste para probar códigos sin conexión: el atacante tiene que hacerse pasar por el Mac y lograr que el
-/// iPhone se le conecte. Ese ataque activo sí puede recorrer el millón de códigos en segundos, porque 6 dígitos
-/// son poca entropía: por eso el código solo se usa la primera vez; ver el README ("Enlace en vivo").
+/// Suite `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256` (RFC 7905). The ECDHE part means that recording the traffic is not
+/// enough to test codes offline: the attacker has to pose as the Mac and get the iPhone to connect to them. That active
+/// attack can indeed go through the million codes in seconds, because 6 digits are little entropy: that is why the code is
+/// only used the first time; see the README ("Live link").
 public enum PairingTLS {
     public static let cipherSuite: UInt16 = 0xCCAC
-    /// Clave de 32 bytes a partir del código (ver `LinkKey.code`).
+    /// 32-byte key from the code (see `LinkKey.code`). The salt is part of the protocol: changing it unpairs the apps.
     public static func key(for pairingCode: String) -> SymmetricKey {
         HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: Data(pairingCode.utf8)),
                                salt: Data("scanIT enlace iPhone-Mac".utf8), info: Data("TLS-PSK v3".utf8), outputByteCount: 32)
     }
 
-    /// El receptor da todas las que acepta; quien se conecta, solo la suya.
+    /// The receiver provides all the ones it accepts; whoever connects, only its own.
     static func options(keys: [LinkKey]) -> NWProtocolTLS.Options {
         let tls = NWProtocolTLS.Options()
         let o = tls.securityProtocolOptions
@@ -29,22 +29,22 @@ public enum PairingTLS {
             sec_protocol_options_add_pre_shared_key(o, psk as __DispatchData, id as __DispatchData)
         }
         sec_protocol_options_append_tls_ciphersuite(o, tls_ciphersuite_t(rawValue: cipherSuite)!)
-        // Las suites PSK de Network.framework son de TLS 1.2: se fija para que no dependa de la versión del sistema.
+        // Network.framework's PSK suites are TLS 1.2: it is pinned so as not to depend on the system version.
         sec_protocol_options_set_min_tls_protocol_version(o, .TLSv12)
         sec_protocol_options_set_max_tls_protocol_version(o, .TLSv12)
-        // Sin reanudación de sesiones: una sesión reanudada no vuelve a usar la PSK, así que un iPhone que ya se
-        // conectó entraría con un código viejo (o erróneo) después de que el Mac genere uno nuevo.
+        // No session resumption: a resumed session does not use the PSK again, so an iPhone that had already connected
+        // would get in with an old (or wrong) code after the Mac generates a new one.
         sec_protocol_options_set_tls_resumption_enabled(o, false)
         sec_protocol_options_set_tls_tickets_enabled(o, false)
         return tls
     }
 
-    /// Errores con los que termina el handshake cuando las dos claves no coinciden (visto en cada extremo:
-    /// el cliente recibe la alerta `bad_record_mac`, el servidor la detecta al validar el `Finished`).
+    /// Errors the handshake ends with when the two keys do not match (seen at each end: the client receives the
+    /// `bad_record_mac` alert, the server detects it when validating the `Finished`).
     static let wrongKeyStatuses: Set<OSStatus> = [errSSLPeerBadRecordMac, errSSLBadRecordMac,
                                                   errSSLPeerDecryptionFail, errSSLDecryptionFail]
 
-    /// Suite negociada en una conexión lista (para tests y diagnóstico).
+    /// Suite negotiated on a ready connection (for tests and diagnostics).
     public static func negotiatedSuite(of connection: NWConnection) -> UInt16? {
         guard let meta = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else { return nil }
         return sec_protocol_metadata_get_negotiated_tls_ciphersuite(meta.securityProtocolMetadata).rawValue
@@ -52,24 +52,24 @@ public enum PairingTLS {
 }
 
 extension NWParameters {
-    /// Conexión cifrada con el código de emparejamiento o la clave del iPhone (receptor del Mac y clientes del iPhone).
-    /// No hay variante sin cifrar: los tests también van por TLS.
+    /// Connection encrypted with the pairing code or the iPhone's key (the Mac's receiver and the iPhone's clients). There
+    /// is no unencrypted variant: tests also go over TLS.
     static func scanit(keys: [LinkKey], peerToPeer: Bool = true) -> NWParameters {
         let params = NWParameters(tls: PairingTLS.options(keys: keys), tcp: scanitTCP())
         params.includePeerToPeer = peerToPeer
         return params
     }
 
-    /// Sin TLS ni código: para buscar Macs por Bonjour (`NWBrowser`) y para averiguar a qué dirección conectar
-    /// (`TransferClient.locate`, que no llega a enviar nada).
+    /// No TLS and no code: to search for Macs over Bonjour (`NWBrowser`) and to find out which address to connect to
+    /// (`TransferClient.locate`, which never gets to send anything).
     public static func scanitDiscovery(peerToPeer: Bool = true) -> NWParameters {
         let params = NWParameters(tls: nil, tcp: scanitTCP())
         params.includePeerToPeer = peerToPeer
         return params
     }
 
-    /// TCP sin Nagle (el protocolo es de mensajes cortos pregunta/respuesta: con Nagle cada archivo pequeño
-    /// esperaba un ACK retrasado) y con keepalive para detectar en segundos un Mac dormido o un iPhone bloqueado.
+    /// TCP without Nagle (the protocol is short question/answer messages: with Nagle every small file waited for a delayed
+    /// ACK) and with keepalive to detect within seconds a sleeping Mac or a locked iPhone.
     private static func scanitTCP() -> NWProtocolTCP.Options {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
@@ -81,8 +81,8 @@ extension NWParameters {
     }
 }
 
-/// Conexión TCP con tramas de `TransferProtocol` y API async.
-/// Admite un único lector; los envíos pueden hacerse desde varias tareas (cada trama sale entera y en orden).
+/// TCP connection with `TransferProtocol` frames and an async API. It supports a single reader; sends can be made from
+/// several tasks (each frame goes out whole and in order).
 public final class FramedConnection: @unchecked Sendable {
     public let connection: NWConnection
     private let queue: DispatchQueue
@@ -92,31 +92,31 @@ public final class FramedConnection: @unchecked Sendable {
     public enum ConnectionError: Error, LocalizedError {
         case closed
         case failed(String)
-        /// El handshake TLS falló porque cada extremo derivó una clave distinta: el código no coincide.
+        /// The TLS handshake failed because each end derived a different key: the code does not match.
         case wrongPairingCode
-        /// El Mac no conoce la clave de este iPhone (se generó un código nuevo, o es otro Mac con el mismo nombre).
+        /// The Mac does not know this iPhone's key (a new code was generated, or it is another Mac with the same name).
         case unknownDevice
-        /// El otro extremo cortó la conexión antes de terminar el handshake. El Mac lo hace mientras está en
-        /// pausa tras varios códigos erróneos.
+        /// The other end cut the connection before finishing the handshake. The Mac does this while it is paused after
+        /// several wrong codes.
         case droppedDuringHandshake
-        /// Fallo TLS que no es un código erróneo (p. ej. el otro equipo usa una versión de scanIT sin cifrado).
+        /// TLS failure that is not a wrong code (e.g. the other device is running a version of scanIT without encryption).
         case secureChannel(OSStatus)
 
         public var errorDescription: String? {
             switch self {
-            case .closed: "La conexión se cerró"
-            case .failed(let m): "Fallo de conexión: \(m)"
-            case .wrongPairingCode: "Código de emparejamiento incorrecto"
-            case .unknownDevice: "El Mac no reconoce este iPhone"
+            case .closed: "The connection closed"
+            case .failed(let m): "Connection failed: \(m)"
+            case .wrongPairingCode: "Wrong pairing code"
+            case .unknownDevice: "The Mac does not recognize this iPhone"
             case .droppedDuringHandshake:
-                "El Mac cortó la conexión antes de comprobar el código. Si se probaron varios códigos erróneos, espera medio minuto"
+                "The Mac cut the connection before checking the code. If several wrong codes were tried, wait half a minute"
             case .secureChannel(let status):
-                "No se pudo cifrar la conexión (TLS \(status)): comprueba que scanIT y ReconStudio estén actualizados"
+                "Could not encrypt the connection (TLS \(status)): check that scanIT and ReconStudio are up to date"
             }
         }
 
-        /// Los fallos del handshake se dan por definitivos aunque Network los notifique como `.waiting`:
-        /// reintentar con la misma clave no va a funcionar.
+        /// Handshake failures are treated as final even if Network reports them as `.waiting`: retrying with the same key
+        /// is not going to work.
         static func handshake(_ error: NWError) -> ConnectionError? {
             switch error {
             case .tls(let status):
@@ -144,21 +144,21 @@ public final class FramedConnection: @unchecked Sendable {
         self.init(connection: NWConnection(to: endpoint, using: .scanit(keys: [key])))
     }
 
-    /// Avisa (`true`/`false`) cuando la red deja de servir para esta conexión o vuelve: se sabe al momento, mucho antes de que
-    /// falle un envío.
+    /// Notifies (`true`/`false`) when the network stops working for this connection or comes back: it is known right away,
+    /// long before a send fails.
     func onViability(_ handler: @escaping @Sendable (Bool) -> Void) { connection.viabilityUpdateHandler = handler }
 
-    /// Arranca la conexión y espera a que esté lista (handshake TLS incluido).
+    /// Starts the connection and waits until it is ready (TLS handshake included).
     ///
-    /// El estado `.waiting` no es un fallo: es lo que se ve mientras iOS muestra el permiso de red local o
-    /// mientras la Wi‑Fi termina de asociarse. Se sigue esperando hasta `timeout`, salvo que la espera se deba
-    /// a un handshake rechazado (código erróneo, Mac en pausa), que no se arregla esperando.
+    /// The `.waiting` state is not a failure: it is what is seen while iOS shows the local network permission or while the
+    /// Wi‑Fi finishes associating. Waiting continues until `timeout`, unless the wait is due to a rejected handshake (wrong
+    /// code, Mac paused), which waiting does not fix.
     public func start(timeout: TimeInterval = 15) async throws {
         try await waitUntilReady(timeout: timeout, waitingIsFailure: false)
     }
 
-    /// Para conexiones aceptadas por un `NWListener`: arranca y espera a que termine el handshake TLS.
-    /// Del lado del Mac no hay nada que esperar: cualquier `.waiting` es un fallo.
+    /// For connections accepted by an `NWListener`: starts and waits for the TLS handshake to finish. On the Mac side there
+    /// is nothing to wait for: any `.waiting` is a failure.
     public func startAccepted(timeout: TimeInterval = 15) async throws {
         try await waitUntilReady(timeout: timeout, waitingIsFailure: true)
     }
@@ -188,7 +188,7 @@ public final class FramedConnection: @unchecked Sendable {
                 connection.start(queue: queue)
                 queue.asyncAfter(deadline: .now() + timeout) {
                     let detail = waitingReason.get().map { " (\($0))" } ?? ""
-                    once.resume(.failure(ConnectionError.failed("tiempo de espera agotado\(detail)")))
+                    once.resume(.failure(ConnectionError.failed("timed out\(detail)")))
                 }
             }
         } catch {
@@ -197,7 +197,7 @@ public final class FramedConnection: @unchecked Sendable {
         }
     }
 
-    /// Si la tarea se cancela mientras el envío espera (ventana TCP llena), la conexión se cierra.
+    /// If the task is cancelled while the send is waiting (TCP window full), the connection is closed.
     public func send(_ message: TransferMessage, payload: Data = Data()) async throws {
         let frame = try TransferFraming.encode(message, payload: payload)
         try await withTaskCancellationHandler {
@@ -211,21 +211,22 @@ public final class FramedConnection: @unchecked Sendable {
         }
     }
 
-    /// Como `receive()`, pero falla (y cierra la conexión) si el otro equipo no contesta en `timeout` segundos.
-    /// El keepalive detecta un equipo apagado; esto cubre uno que acepta la conexión y luego no responde.
+    /// Like `receive()`, but fails (and closes the connection) if the other device does not answer within `timeout`
+    /// seconds. Keepalive detects a device that is off; this covers one that accepts the connection and then does not
+    /// respond.
     public func receive(timeout: TimeInterval) async throws -> (TransferMessage, Data) {
         try await withThrowingTaskGroup(of: (TransferMessage, Data).self) { group in
             group.addTask { try await self.receive() }
             group.addTask {
                 try await Task.sleep(for: .seconds(timeout))
-                throw ConnectionError.failed("el otro equipo no responde")
+                throw ConnectionError.failed("the other device is not responding")
             }
             defer { group.cancelAll() }
             return try await group.next()!
         }
     }
 
-    /// Espera el siguiente mensaje. Si la tarea se cancela, la conexión se cierra y la espera termina con error.
+    /// Waits for the next message. If the task is cancelled, the connection is closed and the wait ends with an error.
     public func receive() async throws -> (TransferMessage, Data) {
         while true {
             if !pending.isEmpty { return pending.removeFirst() }
@@ -268,7 +269,7 @@ private final class WaitingReason: @unchecked Sendable {
     func get() -> String? { lock.withLock { value } }
 }
 
-/// Reanuda una continuación una sola vez aunque varios callbacks compitan.
+/// Resumes a continuation only once even if several callbacks compete.
 private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
     private var continuation: CheckedContinuation<T, any Error>?
     private let lock = NSLock()
@@ -284,9 +285,9 @@ private final class ResumeOnce<T: Sendable>: @unchecked Sendable {
     }
 }
 
-// MARK: - Servidor (ReconStudio, macOS)
+// MARK: - Server (ReconStudio, macOS)
 
-/// Receptor anunciado por Bonjour (`_scanit._tcp`). Cada conexión tiene su propio `TransferReceiver`.
+/// Receiver advertised over Bonjour (`_scanit._tcp`). Each connection has its own `TransferReceiver`.
 public final class TransferServer: @unchecked Sendable {
     public enum Event: Sendable {
         case listening(port: UInt16?)
@@ -298,12 +299,12 @@ public final class TransferServer: @unchecked Sendable {
     public let sessionsRoot: URL
     public let serviceName: String
     public let pairingCode: String
-    /// Claves propias de los iPhones ya emparejados; `nil`: solo con el código (`scanit serve`, tests).
+    /// Own keys of the already paired iPhones; `nil`: with the code only (`scanit serve`, tests).
     private let keyring: LinkKeyring?
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "scanit.transfer.server")
     private var connections: [ObjectIdentifier: FramedConnection] = [:]
-    /// Canales en vivo abiertos, por id de enlace (`TransferHello.sessionID` del canal).
+    /// Open live channels, by link id (the channel's `TransferHello.sessionID`).
     private var liveConnections: [UUID: Live] = [:]
     private struct Live {
         var connection: FramedConnection
@@ -314,7 +315,7 @@ public final class TransferServer: @unchecked Sendable {
     private let gate = PairingGate()
     private let lock = NSLock()
     #if os(macOS)
-    /// Mientras hay un iPhone conectado, el Mac no entra en reposo ni frena la app en segundo plano.
+    /// While an iPhone is connected, the Mac does not go to sleep or throttle the app in the background.
     private var activity: (any NSObjectProtocol)?
     #endif
 
@@ -325,15 +326,15 @@ public final class TransferServer: @unchecked Sendable {
         self.keyring = keyring
     }
 
-    /// Código de 6 dígitos que el usuario teclea en el iPhone la primera vez.
+    /// 6-digit code that the user types on the iPhone the first time.
     public static func makePairingCode() -> String {
         String(format: "%06d", Int.random(in: 0...999_999))
     }
 
-    /// - Parameter advertise: anunciar por Bonjour (desactívalo en tests: se conecta por puerto).
+    /// - Parameter advertise: advertise over Bonjour (turn it off in tests: connection is by port).
     public func start(port: NWEndpoint.Port = .any, advertise: Bool = true, onEvent: @escaping @Sendable (Event) -> Void) throws {
         let params = NWParameters.scanit(keys: [.code(pairingCode)] + (keyring?.accepted() ?? []), peerToPeer: advertise)
-        params.acceptLocalOnly = true // solo equipos de la red local
+        params.acceptLocalOnly = true // local network devices only
         let listener = try NWListener(using: params, on: port)
         if advertise {
             listener.service = NWListener.Service(name: serviceName, type: TransferProtocol.serviceType)
@@ -349,12 +350,13 @@ public final class TransferServer: @unchecked Sendable {
         listener.newConnectionHandler = { [weak self] nw in
             guard let self else { nw.cancel(); return }
             let peer = "\(nw.endpoint)"
-            // En pausa se corta antes del handshake: completarlo le diría al otro lado que acertó el código.
+            // While paused, the connection is cut before the handshake: completing it would tell the other side it got the
+            // code right.
             if self.gate.isLocked() {
                 nw.cancel()
                 if self.gate.shouldAnnounceLockout() {
                     let pause = Int(PairingGate.lockout)
-                    onEvent(.receiver(.init(kind: .rejected("receptor en pausa \(pause) s tras varios códigos incorrectos")), peer: peer))
+                    onEvent(.receiver(.init(kind: .rejected("receiver paused \(pause) s after several wrong codes")), peer: peer))
                 }
                 return
             }
@@ -369,7 +371,7 @@ public final class TransferServer: @unchecked Sendable {
                     self.untrack(conn)
                     if case FramedConnection.ConnectionError.wrongPairingCode = error {
                         gate.recordFailure()
-                        onEvent(.receiver(.init(kind: .rejected("código de emparejamiento incorrecto")), peer: peer))
+                        onEvent(.receiver(.init(kind: .rejected("wrong pairing code")), peer: peer))
                     } else if case FramedConnection.ConnectionError.secureChannel = error {
                         onEvent(.connectionError("\(peer): \(error.localizedDescription)"))
                     }
@@ -380,7 +382,8 @@ public final class TransferServer: @unchecked Sendable {
                 }
                 do {
                     while true {
-                        // Un iPhone que da señales de vida y deja de darlas se ha ido, aunque la red no lo sepa todavía.
+                        // An iPhone that gives signs of life and then stops has gone, even if the network does not know it
+                        // yet.
                         let beats = receiver.hello.map { $0.isLive && $0.supports(.heartbeat) } ?? false
                         let (message, payload) = beats ? try await conn.receive(timeout: Self.silenceLimit) : try await conn.receive()
                         for reply in try receiver.handle(message, payload: payload) {
@@ -392,7 +395,7 @@ public final class TransferServer: @unchecked Sendable {
                         }
                     }
                 } catch FramedConnection.ConnectionError.closed {
-                    // fin normal
+                    // normal end
                 } catch {
                     onEvent(.connectionError("\(peer): \(error.localizedDescription)"))
                 }
@@ -406,8 +409,8 @@ public final class TransferServer: @unchecked Sendable {
         listener.start(queue: queue)
     }
 
-    /// Detiene el receptor. No emite `.stopped`: quien lo para ya lo sabe, y un aviso tardío del receptor viejo
-    /// se confundiría con el estado de uno nuevo arrancado justo después (p. ej. al regenerar el código).
+    /// Stops the receiver. Does not emit `.stopped`: whoever stops it already knows, and a late notice from the old
+    /// receiver would be confused with the state of a new one started right after (e.g. when regenerating the code).
     public func stop() {
         listener?.stateUpdateHandler = nil
         listener?.newConnectionHandler = nil
@@ -426,12 +429,12 @@ public final class TransferServer: @unchecked Sendable {
         listener?.cancel()
     }
 
-    /// Hay algún iPhone con el canal en vivo abierto.
+    /// There is some iPhone with the live channel open.
     public var hasLiveConnections: Bool { lock.withLock { !liveConnections.isEmpty } }
 
-    /// Envía al iPhone lo que el Mac sabe de la captura. `image` es un JPEG opcional (render de la vista previa 3D).
-    /// Si llegan varios avisos mientras el anterior aún no ha salido, solo se envía el último: nunca se acumulan
-    /// ni llegan desordenados aunque el iPhone esté en segundo plano y no lea.
+    /// Sends the iPhone what the Mac knows about the capture. `image` is an optional JPEG (render of the 3D preview). If
+    /// several notices arrive while the previous one has not gone out yet, only the last one is sent: they never pile up or
+    /// arrive out of order, even if the iPhone is in the background and not reading.
     public func sendFeedback(_ feedback: LiveFeedback, image: Data? = nil) {
         let targets = lock.withLock { liveConnections.values.map(\.sender) }
         let payload = (image?.count ?? 0) <= TransferProtocol.maxPayloadBytes ? (image ?? Data()) : Data()
@@ -442,10 +445,11 @@ public final class TransferServer: @unchecked Sendable {
         lock.withLock { liveConnections[hello.sessionID] = c.map { Live(connection: $0, sender: LatestFeedbackSender($0), hello: hello) } }
     }
 
-    /// Sin saber nada de un iPhone durante este rato, se da por ido.
+    /// With no word from an iPhone for this long, it is considered gone.
     static let silenceLimit: TimeInterval = 20
 
-    /// Pide fotos a los iPhones conectados que saben hacerlas (una imagen por vista). Devuelve a cuántos ha llegado.
+    /// Requests photos from the connected iPhones that know how to take them (one image per view). Returns how many it
+    /// reached.
     public func send(_ request: PhotoRequest, images: [Data]) async -> Int {
         let targets = lock.withLock { liveConnections.values.filter { $0.hello.supports(.photos) }.map(\.connection) }
         let payload = images.reduce(Data(), +)
@@ -473,15 +477,15 @@ public final class TransferServer: @unchecked Sendable {
                 activity = nil
             } else if !connections.isEmpty, activity == nil {
                 activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
-                                                                 reason: "Recibiendo una sesión de scanIT")
+                                                                 reason: "Receiving a scanIT session")
             }
         }
         #endif
     }
 }
 
-/// Envía avisos por un canal en vivo de uno en uno, quedándose siempre con el más reciente que esté pendiente.
-/// Una imagen pendiente no se pierde si después llega un aviso sin imagen.
+/// Sends notices over a live channel one at a time, always keeping the most recent pending one. A pending image is not lost
+/// if a notice without an image arrives afterwards.
 final class LatestFeedbackSender: @unchecked Sendable {
     private let connection: FramedConnection
     private let lock = NSLock()
@@ -493,7 +497,7 @@ final class LatestFeedbackSender: @unchecked Sendable {
     func submit(_ feedback: LiveFeedback, payload: Data) {
         let start: Bool = lock.withLock {
             var feedback = feedback
-            // La imagen que hereda lleva también cómo se reparte.
+            // The inherited image also carries how it is split.
             if payload.isEmpty, let old = pending, !old.1.isEmpty { feedback.imageSizes = old.0.imageSizes }
             pending = (feedback, payload.isEmpty ? (pending?.1 ?? Data()) : payload)
             if sending { return false }
@@ -514,7 +518,7 @@ final class LatestFeedbackSender: @unchecked Sendable {
     }
 }
 
-// MARK: - Cliente (CaptureApp, iOS)
+// MARK: - Client (CaptureApp, iOS)
 
 public struct TransferProgress: Sendable, Equatable {
     public var bytesSent: Int64
@@ -525,40 +529,40 @@ public struct TransferProgress: Sendable, Equatable {
     public var fraction: Double { totalBytes > 0 ? Double(bytesSent) / Double(totalBytes) : 0 }
 }
 
-/// Errores que no se arreglan reintentando solos (el iPhone no reconecta automáticamente tras ellos).
+/// Errors that are not fixed by retrying automatically (the iPhone does not reconnect on its own after them).
 public enum TransferClientError: Error, LocalizedError {
     case rejected(String)
     case fileFailed(String, reason: String?)
     case incomplete([String])
     case unexpected(String)
-    /// El handshake TLS falló: el código tecleado no es el que muestra el Mac.
+    /// The TLS handshake failed: the typed code is not the one the Mac shows.
     case wrongPairingCode
-    /// El Mac no reconoce la clave que le dio a este iPhone.
+    /// The Mac does not recognize the key it gave this iPhone.
     case unknownDevice
-    /// TLS falló por otro motivo (p. ej. versiones de scanIT y ReconStudio que no se entienden).
+    /// TLS failed for another reason (e.g. versions of scanIT and ReconStudio that do not understand each other).
     case secureChannel(String)
 
     public var errorDescription: String? {
         switch self {
-        case .rejected(let r): "El Mac rechazó la conexión: \(r)"
-        case .fileFailed(let p, let reason): "No se pudo enviar \(p)" + (reason.map { ": \($0)" } ?? "")
-        case .incomplete(let m): "Faltan \(m.count) archivos en el Mac"
-        case .unexpected(let m): "Respuesta inesperada: \(m)"
-        case .wrongPairingCode: "Código de emparejamiento incorrecto: revisa el que muestra ReconStudio en el Mac"
-        case .unknownDevice: "El Mac ya no reconoce este iPhone: teclea el código que muestra ReconStudio"
+        case .rejected(let r): "The Mac rejected the connection: \(r)"
+        case .fileFailed(let p, let reason): "Could not send \(p)" + (reason.map { ": \($0)" } ?? "")
+        case .incomplete(let m): "\(m.count) files are missing on the Mac"
+        case .unexpected(let m): "Unexpected response: \(m)"
+        case .wrongPairingCode: "Wrong pairing code: check the one ReconStudio shows on the Mac"
+        case .unknownDevice: "The Mac no longer recognizes this iPhone: type the code that ReconStudio shows"
         case .secureChannel(let m): m
         }
     }
 }
 
 public enum TransferClient {
-    /// Dirección concreta (IP y puerto) a la que conectar con TLS.
+    /// Concrete address (IP and port) to connect to with TLS.
     ///
-    /// Un nombre Bonjour resuelve a varias direcciones (IPv4, IPv6, AWDL…) y Network las prueba en carrera. Si el
-    /// handshake TLS falla en una, pasa en silencio a la siguiente: un código erróneo se quedaba en «conectando…»
-    /// hasta agotar el plazo (visto en el simulador y en macOS), y en el Mac podía contar como varios intentos.
-    /// Por eso una conexión TCP sin TLS (que no llega a saludar) encuentra primero la dirección que responde, y el
-    /// handshake va solo a esa: un código erróneo falla una vez y al momento.
+    /// A Bonjour name resolves to several addresses (IPv4, IPv6, AWDL…) and Network races them. If the TLS handshake fails
+    /// on one, it silently moves on to the next: a wrong code stayed at "connecting…" until the time limit ran out (seen in
+    /// the simulator and on macOS), and on the Mac it could count as several attempts. So a TCP connection without TLS
+    /// (which never gets to say hello) first finds the address that responds, and the handshake goes only to that one: a
+    /// wrong code fails once and right away.
     static func locate(_ endpoint: NWEndpoint, timeout: TimeInterval = 15) async throws -> NWEndpoint {
         guard case .service = endpoint else { return endpoint }
         let probe = FramedConnection(connection: NWConnection(to: endpoint, using: .scanitDiscovery()), label: "scanit.locate")
@@ -567,9 +571,9 @@ public enum TransferClient {
         return probe.connection.currentPath?.remoteEndpoint ?? endpoint
     }
 
-    /// Abre una conexión cifrada con el código, saluda y devuelve el nombre del servidor.
-    /// Si algo falla, la conexión queda cerrada. `connection.endpoint` es la dirección concreta usada:
-    /// sirve para abrir más conexiones al mismo Mac sin volver a resolver.
+    /// Opens a connection encrypted with the code, says hello and returns the server's name. If anything fails, the
+    /// connection is left closed. `connection.endpoint` is the concrete address used: it serves to open more connections to
+    /// the same Mac without resolving again.
     static func open(endpoint: NWEndpoint, pairingCode: String, hello: TransferHello,
                      timeout: TimeInterval = 15) async throws -> (FramedConnection, String) {
         let (c, welcome) = try await open(endpoint: endpoint, key: .code(pairingCode), hello: hello, timeout: timeout)
@@ -579,7 +583,7 @@ public enum TransferClient {
     struct Welcome: Sendable {
         var serverName: String
         var features: [String]
-        /// Clave propia que acaba de dar el Mac.
+        /// Own key the Mac has just given.
         var key: LinkKey?
         func supports(_ f: LinkFeature) -> Bool { features.contains(f.rawValue) }
     }
@@ -599,9 +603,9 @@ public enum TransferClient {
             }
             try await c.send(.hello(hello))
             guard case .welcome(let ok, let reason, let server, let features, let given) = try await c.receive(timeout: timeout).0 else {
-                throw TransferClientError.unexpected("se esperaba welcome")
+                throw TransferClientError.unexpected("expected welcome")
             }
-            guard ok else { throw TransferClientError.rejected(reason ?? "sin motivo") }
+            guard ok else { throw TransferClientError.rejected(reason ?? "no reason given") }
             return (c, Welcome(serverName: server, features: features ?? [], key: given))
         } catch {
             c.cancel()
@@ -609,8 +613,8 @@ public enum TransferClient {
         }
     }
 
-    /// Envía la carpeta de sesión con `parallelism` conexiones; `session.json` va al final.
-    /// Cancelar la tarea corta las conexiones; lo ya enviado se reanuda en el siguiente intento.
+    /// Sends the session folder with `parallelism` connections; `session.json` goes last. Cancelling the task cuts the
+    /// connections; what was already sent is resumed on the next attempt.
     public static func send(
         folder: SessionFolder,
         to endpoint: NWEndpoint,
@@ -630,7 +634,7 @@ public enum TransferClient {
         parallelism: Int = 3,
         progress: @escaping @Sendable (TransferProgress) -> Void
     ) async throws {
-        // El manifest se lee una sola vez: la lista de archivos y los bytes enviados salen de la misma lectura.
+        // The manifest is read only once: the file list and the bytes sent come from the same read.
         let prepared = try TransferPlan.prepare(folder)
         let manifest = prepared.manifest, files = prepared.files, manifestData = prepared.manifestData
         let totalBytes = files.reduce(Int64(manifestData.count)) { $0 + $1.size }
@@ -660,7 +664,7 @@ public enum TransferClient {
             try await group.waitForAll()
         }
 
-        // Manifest al final: el Mac solo considera la sesión completa cuando lo tiene.
+        // Manifest last: the Mac only considers the session complete once it has it.
         let first = connections[0]
         let manifestFile = TransferFile(path: SessionManifest.fileName, size: Int64(manifestData.count),
                                         sha256: FileHasher.sha256Hex(of: manifestData))
@@ -668,25 +672,26 @@ public enum TransferClient {
         await counter.fileDone()
         try await first.send(.finish)
         guard case .finished(let ok, let missing) = try await first.receive(timeout: responseTimeout).0 else {
-            throw TransferClientError.unexpected("se esperaba finished")
+            throw TransferClientError.unexpected("expected finished")
         }
         guard ok else { throw TransferClientError.incomplete(missing) }
     }
 
-    /// Plazo para cada respuesta del Mac. Holgado: al terminar, el Mac puede tardar en verificar una sesión grande.
+    /// Time limit for each response from the Mac. Generous: when finishing, the Mac may take a while to verify a large
+    /// session.
     static let responseTimeout: TimeInterval = 120
 
-    /// Ofrece un archivo y manda lo que le falte al Mac. `data`, si se pasa, es el contenido exacto a enviar
-    /// (para `session.json`, que puede cambiar en disco entre el cálculo del SHA y el envío).
-    /// - Parameter onBytes: bytes confirmados (negativo si hay que repetir el archivo).
+    /// Offers a file and sends whatever the Mac is missing. `data`, if passed, is the exact content to send (for
+    /// `session.json`, which can change on disk between computing the SHA and sending).
+    /// - Parameter onBytes: confirmed bytes (negative if the file has to be repeated).
     static func sendFile(_ file: TransferFile, from folder: SessionFolder, over c: FramedConnection, data: Data? = nil,
                          attempt: Int = 1, onBytes: @Sendable (Int64) async -> Void) async throws {
         try await c.send(.offer(path: file.path, size: file.size, sha256: file.sha256))
         guard case .offerReply(_, let resumeFrom) = try await c.receive(timeout: responseTimeout).0 else {
-            throw TransferClientError.unexpected("se esperaba offerReply")
+            throw TransferClientError.unexpected("expected offerReply")
         }
         guard resumeFrom >= 0, resumeFrom <= file.size else {
-            throw TransferClientError.unexpected("reanudación fuera de rango en \(file.path)")
+            throw TransferClientError.unexpected("resume offset out of range in \(file.path)")
         }
         await onBytes(resumeFrom)
         var sent = resumeFrom
@@ -714,12 +719,12 @@ public enum TransferClient {
         }
         try await c.send(.complete(path: file.path))
         guard case .fileResult(_, let ok, let reason) = try await c.receive(timeout: responseTimeout).0 else {
-            throw TransferClientError.unexpected("se esperaba fileResult")
+            throw TransferClientError.unexpected("expected fileResult")
         }
         if !ok {
-            // Un SHA distinto puede ser un fallo puntual y se reintenta; cualquier otro motivo (disco lleno,
-            // manifest ilegible) no va a cambiar repitiendo.
-            guard attempt < 3, reason == nil || reason == "SHA-256 distinto" else {
+            // A mismatched SHA can be a one-off failure and is retried; any other reason (disk full, unreadable manifest)
+            // is not going to change by repeating.
+            guard attempt < 3, reason == nil || reason == "SHA-256 mismatch" else {
                 throw TransferClientError.fileFailed(file.path, reason: reason)
             }
             await onBytes(-sent)

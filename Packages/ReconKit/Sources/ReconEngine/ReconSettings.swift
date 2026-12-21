@@ -1,8 +1,8 @@
 import Foundation
 import RealityKit
 
-/// Parámetros de reconstrucción expuestos en la UI y en `scanit recon`. Se guardan por sesión en
-/// `exports/recon_settings.json` para que cada benchmark sea reproducible.
+/// Reconstruction parameters exposed in the UI and in `scanit recon`. Saved per session in `exports/recon_settings.json` so
+/// that every benchmark is reproducible.
 public struct ReconSettings: Codable, Sendable, Equatable {
     public enum Detail: String, Codable, Sendable, CaseIterable {
         case preview, reduced, medium, full, raw, custom
@@ -12,8 +12,8 @@ public struct ReconSettings: Codable, Sendable, Equatable {
             case .preview: "Preview (<25k tri)"
             case .reduced: "Reduced (<50k tri)"
             case .medium: "Medium (<100k tri)"
-            case .full: "Full (<250k tri, 8K ×5 mapas)"
-            case .raw: "Raw (hasta 30M tri, solo difuso)"
+            case .full: "Full (<250k tri, 8K ×5 maps)"
+            case .raw: "Raw (up to 30M tri, diffuse only)"
             case .custom: "Custom"
             }
         }
@@ -48,24 +48,24 @@ public struct ReconSettings: Codable, Sendable, Equatable {
 
     public var featureSensitivity: Sensitivity = .normal
     public var sampleOrdering: Ordering = .unordered
-    /// `isObjectMaskingEnabled` de RealityKit (su propio recorte automático).
+    /// RealityKit's `isObjectMaskingEnabled` (its own automatic crop).
     public var objectMasking = true
-    /// Pasar las máscaras de cada foto (`masks/NNNN_part.tif`, o `_mask.tif` en capturas antiguas) como `objectMask`.
-    /// Interruptor aparte: máscaras malas rompen la alineación.
+    /// Pass each photo's masks (`masks/NNNN_part.tif`, or `_mask.tif` in old captures) as `objectMask`. Separate switch:
+    /// bad masks break the alignment.
     public var useCaptureMasks = false
     public var useGravity = true
-    /// Fusión LiDAR: pasar `depth/` como `depthDataMap` (solo sesiones con profundidad).
+    /// LiDAR fusion: pass `depth/` as `depthDataMap` (only sessions with depth).
     public var useLiDARDepth = true
     public var ignoreBoundingBox = false
     public var meshPrimitive: Primitive = .triangle
-    /// Reducción controlada en GPU (MPS Lanczos) antes de reconstruir. `nil` = resolución original.
+    /// Controlled GPU downscaling (MPS Lanczos) before reconstructing. `nil` = original resolution.
     public var maxInputLongSide: Int?
     public var useCheckpoint = true
     public var outputs = Outputs()
 
     public init() {}
 
-    // MARK: - Valores por defecto según la memoria
+    // MARK: - Default values according to memory
 
     public struct MemoryTier: Sendable, Equatable {
         public var physicalMemoryGB: Double
@@ -74,16 +74,16 @@ public struct ReconSettings: Codable, Sendable, Equatable {
 
     public static func memoryTier(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> MemoryTier {
         let gb = Double(physicalMemory) / 1_073_741_824
-        let label = gb < 30 ? "≤ 24 GB: custom acotado + reducción a 6048 px"
-            : gb < 60 ? "32–48 GB: full a resolución completa"
-            : "≥ 64 GB: full a resolución completa (raw disponible)"
+        let label = gb < 30 ? "≤ 24 GB: bounded custom + downscaling to 6048 px"
+            : gb < 60 ? "32–48 GB: full at full resolution"
+            : "≥ 64 GB: full at full resolution (raw available)"
         return MemoryTier(physicalMemoryGB: gb, label: label)
     }
 
-    /// Umbrales iniciales; se ajustan con `scanit bench` (M6).
-    /// - Hasta ~24 GB (M4 Pro de desarrollo): `.custom` 500k tri / 4K y reducción a 6048 px (≈27 MP)
-    ///   para no disparar `.automaticDownsampling` con 48 MP.
-    /// - 32 GB o más (M1 Max): `.full` a resolución completa.
+    /// Initial thresholds; tuned with `scanit bench` (M6).
+    /// - Up to ~24 GB (development M4 Pro): `.custom` 500k tri / 4K and downscaling to 6048 px (≈27 MP) so as not to
+    ///   trigger `.automaticDownsampling` with 48 MP.
+    /// - 32 GB or more (M1 Max): `.full` at full resolution.
     public static func defaults(physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> ReconSettings {
         var s = ReconSettings()
         let gb = Double(physicalMemory) / 1_073_741_824
@@ -99,7 +99,7 @@ public struct ReconSettings: Codable, Sendable, Equatable {
         return s
     }
 
-    // MARK: - Traducción a RealityKit
+    // MARK: - Translation to RealityKit
 
     public var requestDetail: PhotogrammetrySession.Request.Detail {
         switch detail {
@@ -147,7 +147,7 @@ public struct ReconSettings: Codable, Sendable, Equatable {
         return c
     }
 
-    // MARK: - Persistencia
+    // MARK: - Persistence
 
     public static func load(from url: URL) -> ReconSettings? {
         guard let data = try? Data(contentsOf: url) else { return nil }
@@ -160,15 +160,15 @@ public struct ReconSettings: Codable, Sendable, Equatable {
         try e.encode(self).write(to: url, options: .atomic)
     }
 
-    /// Resumen corto para registros y benchmarks.
+    /// Short summary for logs and benchmarks.
     public var summary: String {
         var parts = [detail.rawValue]
         if detail == .custom { parts.append("\(customMaxPolygons / 1000)k/\(customTextureDimension.rawValue)") }
-        parts.append(maxInputLongSide.map { "≤\($0)px" } ?? "resolución original")
-        if featureSensitivity == .high { parts.append("sensibilidad alta") }
-        if sampleOrdering == .sequential { parts.append("secuencial") }
-        parts.append(objectMasking ? "masking RK" : "sin masking RK")
-        if useCaptureMasks { parts.append("máscaras de la pieza") }
+        parts.append(maxInputLongSide.map { "≤\($0)px" } ?? "original resolution")
+        if featureSensitivity == .high { parts.append("high sensitivity") }
+        if sampleOrdering == .sequential { parts.append("sequential") }
+        parts.append(objectMasking ? "RK masking" : "no RK masking")
+        if useCaptureMasks { parts.append("part masks") }
         if useLiDARDepth { parts.append("LiDAR") }
         if meshPrimitive == .quad { parts.append("quads") }
         return parts.joined(separator: " · ")

@@ -2,14 +2,14 @@ import Dispatch
 import Foundation
 import simd
 
-/// Profundidad LiDAR de una toma más lo necesario para proyectarla sobre la malla.
+/// LiDAR depth of a shot plus what is needed to project it onto the mesh.
 public struct DepthObservation: Sendable {
     public var shotIndex: Int
-    /// Pose cámara → mundo del modelo (`PhotogrammetrySession.Pose`).
+    /// Camera → model-world pose (`PhotogrammetrySession.Pose`).
     public var pose: CameraPose
-    /// Intrínsecos de la imagen vertical; se reescalan solos al tamaño del mapa de profundidad.
+    /// Intrinsics of the upright image; they are rescaled on their own to the size of the depth map.
     public var intrinsics: CameraIntrinsics
-    /// Profundidad z en metros, fila a fila, ya en orientación vertical. 0, NaN o ∞ = sin dato.
+    /// Depth z in meters, row by row, already in upright orientation. 0, NaN or ∞ = no data.
     public var depth: [Float]
     public var width: Int
     public var height: Int
@@ -25,15 +25,15 @@ public struct DepthObservation: Sendable {
     }
 }
 
-/// Ejes del sistema de la cámara en las poses.
+/// Axes of the camera frame in the poses.
 public enum CameraAxisConvention: String, Codable, Sendable, CaseIterable {
-    /// x a la derecha, y arriba, mira hacia −z (RealityKit/ARKit).
+    /// x to the right, y up, looks toward −z (RealityKit/ARKit).
     case openGL
-    /// x a la derecha, y abajo, mira hacia +z.
+    /// x to the right, y down, looks toward +z.
     case openCV
 
-    /// Rayo en coordenadas de cámara hacia el centro del píxel (u, v), con componente frontal de módulo 1:
-    /// así el parámetro de intersección es directamente la profundidad z.
+    /// Ray in camera coordinates toward the center of pixel (u, v), with a forward component of magnitude 1: that way the
+    /// intersection parameter is directly the depth z.
     @inline(__always)
     public func ray(u: Float, v: Float, fx: Float, fy: Float, cx: Float, cy: Float) -> SIMD3<Float> {
         let x = (u + 0.5 - cx) / fx
@@ -45,18 +45,18 @@ public enum CameraAxisConvention: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// Fusión LiDAR ↔ fotogrametría: estima la escala métrica de la malla comparando, rayo a rayo,
-/// la profundidad LiDAR con la profundidad del modelo vista desde la pose reconstruida de cada toma.
+/// LiDAR ↔ photogrammetry fusion: estimates the metric scale of the mesh by comparing, ray by ray, the LiDAR depth with the
+/// model depth seen from the reconstructed pose of each shot.
 ///
-/// Como no está documentado qué ejes de cámara usan las poses de RealityKit, se prueban las dos
-/// convenciones habituales y se elige la que da más coincidencias y menos dispersión.
+/// Since it is not documented which camera axes RealityKit poses use, the two usual conventions are tried and the one
+/// giving more matches and less spread is chosen.
 public enum DepthScaleEstimator {
     public struct Options: Sendable {
         public var gridColumns = 32
         public var gridRows = 24
         public var minDepthMeters: Float = 0.05
         public var maxDepthMeters: Float = 5
-        /// Rechazo de atípicos: |cociente − mediana| > `outlierMADs` × 1.4826 × MAD.
+        /// Outlier rejection: |ratio − median| > `outlierMADs` × 1.4826 × MAD.
         public var outlierMADs: Double = 3
         public var minimumSamples = 30
 
@@ -66,7 +66,7 @@ public enum DepthScaleEstimator {
     public struct Result: Sendable {
         public var estimate: DepthScaleEstimate
         public var convention: CameraAxisConvention
-        /// Mediana del cociente por toma: una toma muy desviada delata una pose mala o profundidad ruidosa.
+        /// Median of the ratio per shot: a shot that deviates a lot betrays a bad pose or noisy depth.
         public var perShotFactor: [Int: Double]
     }
 
@@ -75,7 +75,7 @@ public enum DepthScaleEstimator {
 
         public var errorDescription: String? {
             switch self {
-            case .notEnoughSamples(let n): "Solo \(n) rayos de profundidad coinciden con la malla; hacen falta más tomas con profundidad."
+            case .notEnoughSamples(let n): "Only \(n) depth rays match the mesh; more shots with depth are needed."
             }
         }
     }
@@ -88,7 +88,7 @@ public enum DepthScaleEstimator {
     }
 
     public static func estimate(mesh: RayMesh, observations: [DepthObservation], options: Options = Options()) throws -> Result {
-        var best: (CameraAxisConvention, [Sample], Double, Double)? // convención, inliers, mediana, MAD relativa
+        var best: (CameraAxisConvention, [Sample], Double, Double)? // convention, inliers, median, relative MAD
         for convention in CameraAxisConvention.allCases {
             let samples = collect(mesh: mesh, observations: observations, convention: convention, options: options)
             guard samples.count >= options.minimumSamples else { continue }
@@ -131,7 +131,7 @@ public enum DepthScaleEstimator {
 
     private static func collect(mesh: RayMesh, observations: [DepthObservation],
                                 convention: CameraAxisConvention, options: Options) -> [Sample] {
-        // Cada iteración escribe solo en su propia posición `o`, así que el acceso concurrente es seguro.
+        // Each iteration writes only to its own position `o`, so concurrent access is safe.
         let results = UnsafeMutableBufferPointer<[Sample]>.allocate(capacity: observations.count)
         _ = results.initialize(from: repeatElement([], count: observations.count))
         defer {

@@ -4,27 +4,27 @@ import Foundation
 import ScanCore
 import simd
 
-/// Lo que la captura guiada necesita saber de cada fotograma (~30 por segundo).
+/// What guided capture needs to know about each frame (~30 per second).
 struct GuidedFrame {
     var time: TimeInterval
-    /// Centro óptico y eje óptico en el mundo de ARKit de la pasada (m).
+    /// Optical center and optical axis in the pass's ARKit world (m).
     var position: SIMD3<Double>
     var forward: SIMD3<Double>
-    /// Cámara → mundo.
+    /// Camera → world.
     var transform: simd_float4x4
     var trackingNormal: Bool
-    /// Por qué el seguimiento es limitado, en castellano.
+    /// Why tracking is limited, in English.
     var trackingProblem: String?
-    /// Poca luz: ARKit la estima baja o el sensor va a ISO alto (las fotos saldrían con ruido o movidas).
+    /// Low light: ARKit estimates it as low or the sensor is at high ISO (photos would come out noisy or blurry).
     var lowLight = false
-    /// ISO del sensor ahora mismo (si se conoce).
+    /// Sensor ISO right now (if known).
     var iso: Float?
-    /// Proyecta un punto del mundo a la vista (vertical, imagen a pantalla completa recortada como la cámara).
-    /// `nil` si queda detrás de la cámara.
+    /// Projects a world point to the view (portrait, full-screen image cropped like the camera). `nil` if it falls behind
+    /// the camera.
     var project: (SIMD3<Double>, CGSize) -> CGPoint?
 }
 
-/// Foto de la captura guiada con su pose.
+/// Guided capture photo with its pose.
 struct GuidedShot {
     var photo: CapturedPhoto
     var position: SIMD3<Double>
@@ -33,53 +33,53 @@ struct GuidedShot {
     var tracking: String
 }
 
-/// Origen de la captura guiada: ARKit en el iPhone o la escena sintética en el simulador.
+/// Source of guided capture: ARKit on the iPhone or the synthetic scene in the simulator.
 @MainActor
 protocol GuidedSource: AnyObject {
-    /// Sesión de ARKit para la vista de cámara; `nil` si la vista previa llega como imágenes (simulador).
+    /// ARKit session for the camera view; `nil` if the preview arrives as images (simulator).
     var arSession: ARSession? { get }
-    /// Último fotograma pequeño (simulador: es la vista previa; iPhone: va al enlace en vivo con el Mac).
+    /// Last small frame (simulator: it is the preview; iPhone: it goes to the live link with the Mac).
     var onPreview: ((CGImage) -> Void)? { get set }
     var onFrame: ((GuidedFrame) -> Void)? { get set }
-    /// La cámara se interrumpió (llamada, otra app): al volver, ARKit puede empezar un mundo nuevo.
+    /// The camera was interrupted (a call, another app): on return, ARKit may start a new world.
     var onInterruption: (() -> Void)? { get set }
-    /// La cámara se paró con un error y no vuelve sola.
+    /// The camera stopped with an error and does not come back on its own.
     var onFailure: ((String) -> Void)? { get set }
-    /// Resolución de las fotos (vertical), conocida tras la primera.
+    /// Photo resolution (portrait), known after the first one.
     var photoSize: PixelSize? { get }
-    /// Focal de las fotos en píxeles (aprox. antes de la primera), para calcular cuánto se pueden mover.
+    /// Focal length of the photos in pixels (approx. before the first one), to compute how much they can move.
     var photoFocalPixels: Double? { get }
 
     func start() throws
     func stop()
-    /// Nueva pasada (pieza volteada): ARKit empieza un mundo nuevo.
+    /// New pass (flipped part): ARKit starts a new world.
     func resetWorld()
-    /// Silueta de la pieza en el fotograma actual; `focus` normalizado en la imagen vertical. `expected` (la pieza ya
-    /// fijada) o `previous` (la caja de la última silueta) dicen dónde mirar, para no tomar la hoja por la pieza.
+    /// Part silhouette in the current frame; `focus` normalized in the portrait image. `expected` (the already fixed part)
+    /// or `previous` (the box of the last silhouette) say where to look, so as not to take the sheet for the part.
     func detectObject(focus: CGPoint, expected: ObjectLocator.Estimate?, previous: CGRect?) async -> LiveObjectMask?
-    /// Marcadores de la hoja de calibración a la vista (ids), para confirmar la hoja antes de empezar.
+    /// Calibration sheet markers in sight (ids), to confirm the sheet before starting.
     func detectSheet() async -> Set<Int>
-    /// Centro y tamaño de la pieza en el mundo de ARKit a partir de su silueta.
+    /// Center and size of the part in the ARKit world from its silhouette.
     func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate?
-    /// La hoja de calibración en el mundo de ARKit (centro y altura de la mesa) a partir de los marcadores a la vista.
+    /// The calibration sheet in the ARKit world (center and table height) from the markers in sight.
     func locateSheet() async -> SheetPlacement?
-    /// Dónde están los códigos a la vista en el mundo de ARKit (m), para comprobar a qué tamaño se imprimió la hoja.
+    /// Where the codes in sight are in the ARKit world (m), to check at what size the sheet was printed.
     func sheetMarkersInWorld() async -> [Int: SIMD3<Double>]
-    /// Textura y luz de la pieza en la última silueta buscada.
+    /// Texture and light of the part in the last silhouette searched.
     var appearance: PartAppearance? { get }
-    /// Suciedad de la lente (0…1) en el fotograma actual; `nil` si el teléfono se está moviendo o no se puede saber.
+    /// Lens dirtiness (0…1) in the current frame; `nil` if the phone is moving or it cannot be known.
     func lensSmudge() async -> Float?
-    /// Bloquea exposición y balance de blancos. La primera vez mide la exposición sobre `meteringAt` (la pieza), no
-    /// sobre toda la escena: una pieza blanca sobre una mesa oscura (o al revés) salía quemada o empastada. Si ya estaba
-    /// bloqueada (pasadas siguientes) no se vuelve a medir: mismas luces y color en todas las fotos.
+    /// Locks exposure and white balance. The first time it meters exposure on `meteringAt` (the part), not on the whole
+    /// scene: a white part on a dark table (or the other way round) came out blown out or muddy. If it was already locked
+    /// (later passes) it is not metered again: same lighting and color in all photos.
     func lockOptics(meteringAt point: SIMD3<Double>?) async -> LockedCameraParameters?
-    /// Lo más cerca que enfoca la cámara (m), si se sabe.
+    /// The closest the camera can focus (m), if known.
     var minimumFocusDistance: Double? { get }
     func unlockOptics()
-    /// Enfoca en un punto del mundo (la pieza). `wait`: espera a que termine el enfoque (antes de una foto).
+    /// Focuses on a world point (the part). `wait`: wait for focusing to finish (before a photo).
     func focus(on point: SIMD3<Double>, wait: Bool) async
     func capture() async throws -> GuidedShot
-    /// Simulador: la pista actual, para que el «usuario virtual» la siga.
+    /// Simulator: the current hint, for the "virtual user" to follow.
     func follow(_ hint: GuidedShutter.Hint?)
 }
 
@@ -94,7 +94,7 @@ extension GuidedSource {
 
 extension simd_float4x4 {
     var position: SIMD3<Double> { SIMD3(Double(columns.3.x), Double(columns.3.y), Double(columns.3.z)) }
-    /// Eje óptico: −Z de la cámara (ARKit y OpenGL).
+    /// Optical axis: the camera's −Z (ARKit and OpenGL).
     var forward: SIMD3<Double> { simd_normalize(-SIMD3(Double(columns.2.x), Double(columns.2.y), Double(columns.2.z))) }
     var array: [Double] { (0..<4).flatMap { c in (0..<4).map { r in Double(self[c][r]) } } }
 }

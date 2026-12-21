@@ -2,43 +2,43 @@ import Foundation
 import ScanCore
 import simd
 
-/// Sistema de la pieza para imprimir: milímetros, Z arriba, centrada en XY y apoyada en Z = 0.
-/// Es exactamente el sistema del STL exportado, así que las coordenadas del diagnóstico y del STL coinciden.
+/// Part coordinate system for printing: millimeters, Z up, centered in XY and resting on Z = 0. It is exactly the system of
+/// the exported STL, so the coordinates in the diagnosis and in the STL match.
 ///
-/// Con escala por hoja de calibración, la pieza queda orientada como estaba sobre la hoja; si no, se gira de
-/// Y arriba (RealityKit) a Z arriba.
+/// With calibration-sheet scale, the part is oriented as it stood on the sheet; otherwise it is rotated from Y up
+/// (RealityKit) to Z up.
 public struct PartFrame: Sendable {
     public var rotation: simd_quatd
-    /// Milímetros por unidad del modelo (1000 × factor).
+    /// Millimeters per model unit (1000 × factor).
     public var scale: Double
     public var translation: SIMD3<Double>
     public var factor: Double
     public var source: ScaleSource
     public var alignedToSheet: Bool
-    /// Orientada con la vertical real que midió ARKit: queda apoyada como estaba sobre la mesa.
+    /// Oriented with the real vertical measured by ARKit: it rests as it stood on the table.
     public var alignedToTable = false
 
     public func apply(_ p: SIMD3<Double>) -> SIMD3<Double> { rotation.act(p * scale) + translation }
     public func apply(_ p: SIMD3<Float>) -> SIMD3<Double> { apply(SIMD3<Double>(p)) }
     public func direction(_ d: SIMD3<Double>) -> SIMD3<Double> { rotation.act(d) }
 
-    /// Sistema de la pieza (mm) → coordenadas del modelo (para guardar referencias como la calibración).
+    /// Part system (mm) → model coordinates (to store references such as the calibration).
     public func inverse(_ p: SIMD3<Double>) -> SIMD3<Double> { rotation.inverse.act(p - translation) / scale }
 
     public func transform(_ mesh: TriangleMesh) -> TriangleMesh {
         TriangleMesh(positions: mesh.positions.map { SIMD3<Float>(apply($0)) }, indices: mesh.indices)
     }
 
-    /// Y arriba → Z arriba: +90° sobre X, (x, y, z) → (x, −z, y).
+    /// Y up → Z up: +90° about X, (x, y, z) → (x, −z, y).
     public static let yUpToZUp = simd_quatd(angle: .pi / 2, axis: [1, 0, 0])
 
-    /// - Parameter tableUp: vertical real de la mesa en el sistema del modelo (captura guiada con ARKit). Sin hoja,
-    ///   la pieza se orienta con ella en vez de suponer que la Y de RealityKit es la vertical.
+    /// - Parameter tableUp: real vertical of the table in the model system (guided capture with ARKit). Without a sheet,
+    ///   the part is oriented with it instead of assuming that RealityKit's Y is the vertical.
     public static func make(manifest: SessionManifest, mesh: TriangleMesh, factorOverride: Double? = nil,
                             alignToSheet: Bool? = nil, convertYUpToZUp: Bool = true, placeOnBed: Bool = true,
                             tableUp: SIMD3<Double>? = nil) -> PartFrame {
         let (factor, source) = factorOverride.map { ($0, ScaleSource.caliper) } ?? manifest.effectiveScale
-        // Sin indicación expresa manda lo guardado en la sesión: STL y diagnóstico coinciden siempre.
+        // Unless explicitly stated otherwise, what is saved in the session rules: STL and diagnosis always match.
         let align = (alignToSheet ?? manifest.alignToSheet ?? true) && manifest.markerScale != nil
         let useTable = !align && convertYUpToZUp && tableUp.map { simd_length($0) > 0.5 } == true
         let rotation = align ? manifest.markerScale!.rotation

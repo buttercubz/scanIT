@@ -3,15 +3,15 @@ import CoreImage
 import ImageIO
 import ScanCore
 
-/// Cliente de captura determinista sobre AVFoundation.
+/// Deterministic capture client on top of AVFoundation.
 ///
-/// - Sin LiDAR (iPhone 15 Plus): solo `builtInWideAngleCamera` física (26 mm). Nunca un dispositivo virtual
-///   multicámara: cambiaría de lente y bloquearía el control manual.
-/// - Con LiDAR (modo combinado): `builtInLiDARDepthCamera`, que usa la misma gran angular más el sensor LiDAR.
-///   Si la salida admite profundidad a 48 MP, cada foto la trae (`perPhoto`). Si solo la admite a menor tamaño
-///   (o en otro formato), se intercalan tomas con LiDAR (`alternating`).
+/// - Without LiDAR (iPhone 15 Plus): only the physical `builtInWideAngleCamera` (26 mm). Never a virtual multi-camera
+///   device: it would switch lenses and block manual control.
+/// - With LiDAR (combined mode): `builtInLiDARDepthCamera`, which uses the same wide-angle camera plus the LiDAR sensor. If
+///   the output supports depth at 48 MP, every photo carries it (`perPhoto`). If it only supports it at a smaller size (or
+///   in another format), LiDAR shots are interleaved (`alternating`).
 final class CameraController: NSObject, CameraSource, @unchecked Sendable {
-    /// Formato y tamaño de foto de un tipo de toma.
+    /// Format and photo size for one kind of shot.
     private struct ShotPlan {
         var format: AVCaptureDevice.Format
         var dimensions: CMVideoDimensions
@@ -34,7 +34,7 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
     private var statusHandler: (@Sendable (CameraStatus) -> Void)?
     private var pressureObservation: NSKeyValueObservation?
 
-    // Vista previa para el enlace en vivo (solo en `videoQueue`, salvo el manejador, protegido por `previewLock`).
+    // Preview for the live link (only on `videoQueue`, except the handler, protected by `previewLock`).
     private let previewLock = NSLock()
     private var previewHandler: (@Sendable (CGImage) -> Void)?
     private var lastPreviewTime = CMTime.zero
@@ -55,7 +55,7 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) != nil
     }
 
-    /// La cámara activa es la frontal (TrueDepth).
+    /// The active camera is the front one (TrueDepth).
     private(set) var isFront = false
 
     static func requestAccess() async -> Bool {
@@ -68,8 +68,8 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
 
     override init() {
         super.init()
-        // Tras una interrupción (llamada, otra app con la cámara) o un reinicio de los servicios multimedia,
-        // el bloqueo óptico puede perderse: se vuelve a aplicar en cuanto la sesión arranca de nuevo.
+        // After an interruption (a call, another app using the camera) or a restart of the media services, the optical lock
+        // may be lost: it is applied again as soon as the session restarts.
         let center = NotificationCenter.default
         observers.append(center.addObserver(forName: AVCaptureSession.didStartRunningNotification, object: session, queue: nil) { [weak self] _ in
             self?.reapplyLock()
@@ -78,15 +78,15 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             guard let self, let error = note.userInfo?[AVCaptureSessionErrorKey] as? AVError, error.code == .mediaServicesWereReset else { return }
             self.start()
         })
-        // Sin estos avisos, la vista previa se congelaba sin explicación cuando otra app tomaba la cámara.
+        // Without these notices, the preview froze with no explanation when another app took the camera.
         observers.append(center.addObserver(forName: AVCaptureSession.wasInterruptedNotification, object: session, queue: nil) { [weak self] note in
             let raw = (note.userInfo?[AVCaptureSessionInterruptionReasonKey] as? NSNumber)?.intValue
             let text: String
             switch raw.flatMap(AVCaptureSession.InterruptionReason.init(rawValue:)) {
-            case .videoDeviceInUseByAnotherClient?: text = "Otra app está usando la cámara"
-            case .videoDeviceNotAvailableWithMultipleForegroundApps?: text = "La cámara no está disponible con varias apps en pantalla"
-            case .videoDeviceNotAvailableDueToSystemPressure?: text = "El iPhone está demasiado caliente: la cámara se ha pausado"
-            default: text = "La cámara se ha interrumpido"
+            case .videoDeviceInUseByAnotherClient?: text = "Another app is using the camera"
+            case .videoDeviceNotAvailableWithMultipleForegroundApps?: text = "The camera isn't available with several apps on screen"
+            case .videoDeviceNotAvailableDueToSystemPressure?: text = "The iPhone is too hot: the camera has paused"
+            default: text = "The camera was interrupted"
             }
             self?.report(.interrupted(text))
         })
@@ -107,17 +107,17 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         observers.forEach(NotificationCenter.default.removeObserver)
     }
 
-    // MARK: - Configuración
+    // MARK: - Configuration
 
     func configure(useLiDAR: Bool, useStereo: Bool, useTrueDepth: Bool) async throws -> CameraConfiguration {
         try await onQueue { try self.configureOnQueue(useLiDAR: useLiDAR, useStereo: useStereo, useTrueDepth: useTrueDepth) }
     }
 
     private func configureOnQueue(useLiDAR: Bool, useStereo: Bool, useTrueDepth: Bool) throws -> CameraConfiguration {
-        // TrueDepth (la cámara frontal de Face ID): luz estructurada infrarroja, profundidad en metros de 20 a 50 cm.
+        // TrueDepth (the Face ID front camera): infrared structured light, depth in meters from 20 to 50 cm.
         let trueDepth = useTrueDepth ? AVCaptureDevice.default(.builtInTrueDepthCamera, for: .video, position: .front) : nil
         let lidar = trueDepth == nil && useLiDAR ? AVCaptureDevice.default(.builtInLiDARDepthCamera, for: .video, position: .back) : nil
-        // Sin LiDAR: la cámara doble (principal + gran angular) calcula profundidad por disparidad, como el modo Retrato.
+        // Without LiDAR: the dual camera (main + wide-angle) computes depth from disparity, like Portrait mode.
         let stereo = trueDepth == nil && lidar == nil && useStereo
             ? AVCaptureDevice.default(.builtInDualWideCamera, for: .video, position: .back) : nil
         guard let device = trueDepth ?? lidar ?? stereo ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) else {
@@ -127,7 +127,7 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         let depthDevice = trueDepth ?? lidar ?? stereo
         self.device = device
         locked = nil
-        // Calor: la cámara baja la calidad o se para; se avisa antes de que pase.
+        // Heat: the camera lowers quality or stops; warn before that happens.
         pressureObservation = device.observe(\.systemPressureState, options: [.new]) { [weak self] device, _ in
             let level = device.systemPressureState.level
             if level == .serious || level == .critical { self?.report(.overheating) }
@@ -138,18 +138,18 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         }
         let candidates = fullRange.isEmpty ? device.formats : fullRange
         guard let high = candidates.max(by: { Self.area(Self.maxDims($0)) < Self.area(Self.maxDims($1)) }) else {
-            throw CameraError.configuration("sin formatos")
+            throw CameraError.configuration("no formats")
         }
         var highPlan = ShotPlan(format: high, dimensions: Self.maxDims(high))
 
-        // 1. Entradas, salidas y formato de máxima resolución.
+        // 1. Inputs, outputs and maximum-resolution format.
         session.beginConfiguration()
         do {
             session.inputs.forEach { session.removeInput($0) }
             session.outputs.forEach { session.removeOutput($0) }
             let input = try AVCaptureDeviceInput(device: device)
             guard session.canAddInput(input), session.canAddOutput(photoOutput) else {
-                throw CameraError.configuration("entrada o salida no compatibles")
+                throw CameraError.configuration("input or output not supported")
             }
             session.addInput(input)
             session.addOutput(photoOutput)
@@ -161,8 +161,8 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         }
         session.commitConfiguration()
 
-        // 2. ¿Con qué tamaño de foto admite la salida profundidad LiDAR? Se prueba de mayor a menor,
-        //    primero en el formato de 48 MP y, si no, en el mayor formato con profundidad.
+        // 2. At what photo size does the output support LiDAR depth? Try from largest to smallest, first in the 48 MP
+        //    format and, failing that, in the largest format with depth.
         var support: DepthSupport = .none
         var depthPlan: ShotPlan?
         if depthDevice != nil {
@@ -181,14 +181,14 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             }
         }
 
-        // TrueDepth: esas fotos valen por su profundidad (el detalle lo pone el escaneo normal con la trasera), así que
-        // todas la llevan, al mayor tamaño que la admite, en vez de una de cada tres.
+        // TrueDepth: those photos are worth their depth (the detail comes from the normal scan with the rear camera), so
+        // all of them carry it, at the largest size that supports it, instead of one in three.
         if trueDepth != nil, support == .alternating, let depthPlan {
             highPlan = depthPlan
             support = .perPhoto
         }
 
-        // 3. Estado final: máxima resolución; la profundidad queda activada solo si va en todas las fotos.
+        // 3. Final state: maximum resolution; depth stays enabled only if every photo carries it.
         session.beginConfiguration()
         do {
             try activate(highPlan, depth: support == .perPhoto, on: device)
@@ -197,30 +197,30 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             throw error
         }
         if let c = photoOutput.connection(with: .video), c.isVideoRotationAngleSupported(90) {
-            c.videoRotationAngle = 90 // la app trabaja en vertical: las fotos llevan EXIF 6
+            c.videoRotationAngle = 90 // the app works in portrait: photos carry EXIF 6
         }
-        // La cámara frontal da las fotos en espejo por defecto: una foto en espejo es otra pieza (simétrica) y no se
-        // uniría con las de la cámara trasera.
+        // The front camera delivers mirrored photos by default: a mirrored photo is a different part (its mirror image) and
+        // would not merge with the rear camera's photos.
         if let c = photoOutput.connection(with: .video), c.isVideoMirroringSupported {
             c.automaticallyAdjustsVideoMirroring = false
             c.isVideoMirrored = false
         }
-        // La cámara doble empieza en la gran angular (0,5×): se pasa a la principal (1×), que es la que da detalle; la
-        // gran angular sigue sirviendo de segunda cámara para la profundidad.
+        // The dual camera starts on the wide-angle (0.5×): switch to the main one (1×), which is the one that gives detail;
+        // the wide-angle still serves as the second camera for depth.
         if stereo != nil, let wide = device.virtualDeviceSwitchOverVideoZoomFactors.first, (try? device.lockForConfiguration()) != nil {
             device.videoZoomFactor = CGFloat(truncating: wide)
             device.unlockForConfiguration()
         }
         session.commitConfiguration()
-        // `isDepthDataDeliverySupported` solo refleja lo confirmado: si dentro de la transacción aún decía que no, se
-        // vuelve a intentar ya con el formato activo.
+        // `isDepthDataDeliverySupported` only reflects what has been committed: if inside the transaction it still said no,
+        // try again with the format already active.
         if support == .perPhoto, !photoOutput.isDepthDataDeliveryEnabled, photoOutput.isDepthDataDeliverySupported {
             session.beginConfiguration()
             photoOutput.isDepthDataDeliveryEnabled = true
             session.commitConfiguration()
         }
         if support == .perPhoto, !photoOutput.isDepthDataDeliveryEnabled {
-            // La salida no llegó a activar la profundidad a 48 MP: se alterna con el tamaño que sí funcionó.
+            // The output did not manage to enable depth at 48 MP: alternate with the size that did work.
             support = depthPlan == nil ? .none : .alternating
         }
 
@@ -240,7 +240,7 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         )
     }
 
-    /// Aplica formato, tamaño máximo de foto y entrega de profundidad. Llamar entre `begin/commitConfiguration`.
+    /// Applies format, maximum photo size and depth delivery. Call between `begin/commitConfiguration`.
     private func activate(_ plan: ShotPlan, depth: Bool, on device: AVCaptureDevice) throws {
         try device.lockForConfiguration()
         if device.activeFormat != plan.format { device.activeFormat = plan.format }
@@ -253,8 +253,8 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         if photoOutput.isDepthDataDeliveryEnabled != enable { photoOutput.isDepthDataDeliveryEnabled = enable }
     }
 
-    /// Mayor tamaño de foto del formato activo con el que la salida admite profundidad.
-    /// `isDepthDataDeliverySupported` refleja la configuración ya confirmada, así que cada prueba es una transacción.
+    /// Largest photo size of the active format with which the output supports depth. `isDepthDataDeliverySupported`
+    /// reflects the already committed configuration, so each attempt is a transaction.
     private func probeDepthDimensions(in format: AVCaptureDevice.Format) -> CMVideoDimensions? {
         guard !format.supportedDepthDataFormats.isEmpty else { return nil }
         for dims in format.supportedMaxPhotoDimensions.sorted(by: { Self.area($0) > Self.area($1) }) {
@@ -269,7 +269,7 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
     func start() { queue.async { if !self.session.isRunning { self.session.startRunning() } } }
     func stop() { queue.async { if self.session.isRunning { self.session.stopRunning() } } }
 
-    /// Enfoque y exposición automáticos en el punto tocado (antes de bloquear).
+    /// Automatic focus and exposure at the tapped point (before locking).
     func focus(at devicePoint: CGPoint) {
         queue.async {
             guard let d = self.device, (try? d.lockForConfiguration()) != nil else { return }
@@ -281,8 +281,8 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         }
     }
 
-    /// Exposición y foco sobre el centro (la pieza), no sobre toda la escena: una pieza oscura sobre la hoja blanca salía
-    /// casi negra (soplador: brillo 31 de 255).
+    /// Exposure and focus on the center (the part), not on the whole scene: a dark part on the white sheet came out almost
+    /// black (blower: brightness 31 out of 255).
     func meterCenter() async {
         focus(at: CGPoint(x: 0.5, y: 0.5))
         try? await Task.sleep(for: .milliseconds(250))
@@ -293,9 +293,9 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         }
     }
 
-    /// Antes de cada foto: si la exposición bloqueada se perdió (la cámara volvió a automático al añadir la salida de vídeo
-    /// del enlace, tras una interrupción…), se vuelve a aplicar. En un escaneo TrueDepth real las 100 fotos salieron a
-    /// 1/24 s con el ISO cambiando y nadie avisó.
+    /// Before each photo: if the locked exposure was lost (the camera went back to automatic when the link's video output
+    /// was added, after an interruption…), it is applied again. In a real TrueDepth scan all 100 photos came out at 1/24 s
+    /// with the ISO changing and nothing warned about it.
     private func ensureLock() async {
         let reapplied = (try? await onQueue { () -> Bool in
             guard let d = self.device, let p = self.locked else { return false }
@@ -308,8 +308,8 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         if reapplied { try? await Task.sleep(for: .milliseconds(250)) }
     }
 
-    /// Bloqueo óptico total con los valores actuales: foco (lensPosition), exposición (duración + ISO) y balance de blancos.
-    /// Así los intrínsecos y el color no cambian entre disparos.
+    /// Full optical lock with the current values: focus (lensPosition), exposure (duration + ISO) and white balance. That
+    /// way intrinsics and color do not change between shots.
     func lockOptics() async throws -> LockedCameraParameters {
         try await onQueue {
             guard let d = self.device else { throw CameraError.noCamera }
@@ -322,15 +322,15 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
                 whiteBalanceGains: .init(red: d.deviceWhiteBalanceGains.redGain, green: d.deviceWhiteBalanceGains.greenGain,
                                          blue: d.deviceWhiteBalanceGains.blueGain),
                 photoDimensions: Self.pixelSize(self.highRes?.dimensions ?? self.photoOutput.maxPhotoDimensions),
-                // Campo de visión horizontal del formato → focal equivalente (36 mm de ancho), con el zoom: en la cámara
-                // doble el formato es el de la gran angular y se fotografía con la principal (2×).
+                // Horizontal field of view of the format → equivalent focal length (36 mm wide), with the zoom: on the dual
+                // camera the format is the wide-angle's and photos are taken with the main one (2×).
                 focalLength35mmEquivalent: d.activeFormat.videoFieldOfView > 0
                     ? Float(18 / tan(Double(d.activeFormat.videoFieldOfView) * .pi / 360) * Double(d.videoZoomFactor)) : nil
             )
             var locked = params
-            // Cámara frontal (TrueDepth): se sostiene al revés y tiembla más. Exposición de 1/100 s como mucho, subiendo
-            // el ISO para que la foto quede igual de clara: nítida aunque la mano no esté del todo quieta. La
-            // profundidad infrarroja no depende de esto.
+            // Front camera (TrueDepth): it is held reversed and shakes more. Exposure of 1/100 s at most, raising the ISO
+            // so the photo stays just as bright: sharp even if the hand is not perfectly still. Infrared depth does not
+            // depend on this.
             if self.isFront, d.isExposureModeSupported(.custom), locked.exposureDurationSeconds > Self.frontMaxExposure, locked.iso > 0 {
                 let light = locked.exposureDurationSeconds * Double(locked.iso)
                 let iso = min(Double(d.activeFormat.maxISO), light / Self.frontMaxExposure)
@@ -380,8 +380,8 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         } else if d.isExposureModeSupported(.locked) {
             d.exposureMode = .locked
         }
-        // La cámara doble («Estéreo») es un dispositivo virtual: no admite fijar el balance de blancos con ganancias
-        // concretas y lanzaba una excepción que cerraba la app. Entonces se bloquea como esté (mismo color en todas las fotos).
+        // The dual camera ("Stereo") is a virtual device: it does not allow locking white balance with specific gains and
+        // it threw an exception that closed the app. So it is locked as it is (same color in all photos).
         if d.isLockingWhiteBalanceWithCustomDeviceGainsSupported {
             let maxGain = d.maxWhiteBalanceGain
             func clamp(_ g: Float) -> Float { g.isFinite ? min(max(g, 1), maxGain) : 1 }
@@ -392,18 +392,18 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         }
     }
 
-    // MARK: - Captura
+    // MARK: - Capture
 
     /// - Parameters:
-    ///   - mode: HEIF 48 MP o Bayer RAW 12 MP.
-    ///   - depthShot: pedir profundidad LiDAR. En modo `alternating` reconfigura temporalmente la salida.
+    ///   - mode: HEIF 48 MP or Bayer RAW 12 MP.
+    ///   - depthShot: request LiDAR depth. In `alternating` mode it temporarily reconfigures the output.
     func capture(mode: CaptureMode, depthShot: Bool) async throws -> CapturedPhoto {
         let wantsDepth = depthShot && depthSupport != .none
         let switching = wantsDepth && depthSupport == .alternating
         if switching { try await switchTo(depth: true) }
         await ensureLock()
         do {
-            // El Bayer RAW no lleva profundidad: una toma con LiDAR siempre es HEIF.
+            // Bayer RAW carries no depth: a LiDAR shot is always HEIF.
             let photo = try await captureOnce(mode: wantsDepth ? .heif48 : mode, depth: wantsDepth)
             if switching { try await switchTo(depth: false) }
             return photo
@@ -420,17 +420,17 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             defer { self.session.commitConfiguration() }
             let formatChanged = d.activeFormat != plan.format
             try self.activate(plan, depth: depth, on: d)
-            // Cambiar de formato restablece la exposición: se vuelve a aplicar el bloqueo.
+            // Changing the format resets the exposure: the lock is applied again.
             if formatChanged, let p = self.locked { try self.apply(p, to: d) }
         }
-        try await Task.sleep(for: .milliseconds(350)) // deja estabilizar el pipeline antes de disparar
+        try await Task.sleep(for: .milliseconds(350)) // let the pipeline settle before shooting
     }
 
     private func captureOnce(mode: CaptureMode, depth: Bool) async throws -> CapturedPhoto {
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<CapturedPhoto, any Error>) in
             queue.async { [self] in
                 guard session.isRunning, photoOutput.connection(with: .video) != nil else {
-                    cont.resume(throwing: CameraError.captureFailed("la cámara no está en marcha"))
+                    cont.resume(throwing: CameraError.captureFailed("the camera isn't running"))
                     return
                 }
                 let settings = makeSettings(mode: mode, depth: depth)
@@ -440,9 +440,9 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
                 }
                 processors[settings.uniqueID] = processor
                 photoOutput.capturePhoto(with: settings, delegate: processor)
-                // Si el servicio de cámara se reinicia o entra una llamada a mitad de disparo, puede no contestar nunca: sin tope, el
-                // escaneo se quedaba esperando esa foto para siempre. La más lenta (48 MP) tarda unos 3 s.
-                // Débil: si no, cada foto ya hecha (decenas de MB) seguiría en memoria hasta que venciera su tope.
+                // If the camera service restarts or a call comes in mid-shot, it may never answer: without a limit, the
+                // scan kept waiting for that photo forever. The slowest one (48 MP) takes about 3 s. Weak: otherwise, every
+                // photo already taken (tens of MB) would stay in memory until its limit expired.
                 let id = settings.uniqueID
                 queue.asyncAfter(deadline: .now() + 15) { [weak self, weak processor] in
                     if processor?.giveUp() == true { self?.processors[id] = nil }
@@ -456,9 +456,10 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         if mode == .bayerRaw12,
            let raw = photoOutput.availableRawPhotoPixelFormatTypes.first(where: { AVCapturePhotoOutput.isBayerRAWPixelFormat($0) }) {
             settings = AVCapturePhotoSettings(rawPixelFormatType: raw)
-            // Regla de AVFoundation: con Bayer RAW la prioridad debe ser `.speed`; con otra, `capturePhoto` lanza una excepción.
+            // AVFoundation rule: with Bayer RAW the prioritization must be `.speed`; with any other, `capturePhoto` throws
+            // an exception.
             settings.photoQualityPrioritization = .speed
-            // El Bayer RAW del 15 Plus es de 12 MP: se pide el mayor tamaño soportado que no pase de ~12 MP.
+            // Bayer RAW on the 15 Plus is 12 MP: request the largest supported size that does not exceed ~12 MP.
             let limit = Self.area(photoOutput.maxPhotoDimensions)
             let dims = device?.activeFormat.supportedMaxPhotoDimensions
                 .filter { Self.area($0) <= min(12_500_000, limit) }
@@ -471,11 +472,11 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             settings.maxPhotoDimensions = photoOutput.maxPhotoDimensions
             settings.photoQualityPrioritization = .quality
         }
-        // Flash apagado siempre: el modo .on puede forzar un reenfoque aunque el foco esté bloqueado.
+        // Flash always off: the .on mode can force a refocus even with focus locked.
         if photoOutput.supportedFlashModes.contains(.off) { settings.flashMode = .off }
         if depth, photoOutput.isDepthDataDeliveryEnabled {
             settings.isDepthDataDeliveryEnabled = true
-            settings.isDepthDataFiltered = false // LiDAR sin rellenar huecos: el Mac descarta atípicos
+            settings.isDepthDataFiltered = false // LiDAR without hole filling: the Mac discards outliers
             settings.embedsDepthDataInPhoto = true
         }
         if let previewType = settings.availablePreviewPhotoPixelFormatTypes.first(where: { $0 == kCVPixelFormatType_32BGRA })
@@ -489,15 +490,15 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         return settings
     }
 
-    // MARK: - Vista previa para el enlace en vivo
+    // MARK: - Preview for the live link
 
     func setPreviewHandler(_ handler: (@Sendable (CGImage) -> Void)?) {
         previewLock.withLock { previewHandler = handler }
         queue.async { self.attachVideoOutputIfNeeded() }
     }
 
-    /// La salida de vídeo solo existe mientras alguien escucha: sin enlace con el Mac, la cámara queda
-    /// exactamente igual que si esta función no existiera.
+    /// The video output only exists while someone is listening: without a link to the Mac, the camera is left exactly as if
+    /// this feature did not exist.
     private func attachVideoOutputIfNeeded() {
         let wanted = previewLock.withLock { previewHandler != nil }
         let attached = session.outputs.contains(videoOutput)
@@ -505,14 +506,14 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
         session.beginConfiguration()
         defer {
             session.commitConfiguration()
-            // Cambiar las salidas puede devolver la exposición a automático.
+            // Changing the outputs can set exposure back to automatic.
             reapplyLock()
         }
         if wanted {
             guard session.canAddOutput(videoOutput) else { return }
             session.addOutput(videoOutput)
             videoOutput.alwaysDiscardsLateVideoFrames = true
-            // Búferes del tamaño de la pantalla, no los 12 MP del formato: sobran para una vista de 640 px.
+            // Screen-sized buffers, not the format's 12 MP: more than enough for a 640 px view.
             videoOutput.automaticallyConfiguresOutputBufferDimensions = false
             videoOutput.deliversPreviewSizedOutputBuffers = true
             videoOutput.setSampleBufferDelegate(self, queue: videoQueue)
@@ -525,11 +526,11 @@ final class CameraController: NSObject, CameraSource, @unchecked Sendable {
             videoOutput.setSampleBufferDelegate(nil, queue: nil)
             session.removeOutput(videoOutput)
         }
-        // Añadir o quitar una salida reconstruye el pipeline: se reafirma el bloqueo óptico.
+        // Adding or removing an output rebuilds the pipeline: the optical lock is reasserted.
         if let d = device, let p = locked { try? apply(p, to: d) }
     }
 
-    // MARK: - Utilidades
+    // MARK: - Utilities
 
     private func onQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { cont in
@@ -579,7 +580,7 @@ extension CameraController: AVCaptureVideoDataOutputSampleBufferDelegate {
     }
 }
 
-/// Delegado de una captura; se mantiene vivo hasta `didFinishCaptureFor`.
+/// Delegate of one capture; kept alive until `didFinishCaptureFor`.
 private final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate, @unchecked Sendable {
     private var continuation: CheckedContinuation<CapturedPhoto, any Error>?
     private let lock = NSLock()
@@ -592,19 +593,19 @@ private final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate, @un
         self.onFinish = onFinish
     }
 
-    /// Contesta una sola vez: la cámara y el tope de tiempo pueden coincidir.
+    /// Answers only once: the camera and the timeout may coincide.
     private func answer(_ outcome: Result<CapturedPhoto, any Error>) -> Bool {
         let waiting = lock.withLock { defer { continuation = nil }; return continuation }
         waiting?.resume(with: outcome)
         return waiting != nil
     }
 
-    func giveUp() -> Bool { answer(.failure(CameraError.captureFailed("la cámara no ha contestado; repite la foto"))) }
+    func giveUp() -> Bool { answer(.failure(CameraError.captureFailed("the camera didn't respond; retake the photo"))) }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: (any Error)?) {
         if let error { self.error = error; return }
         guard let data = photo.fileDataRepresentation() else {
-            self.error = CameraError.captureFailed("sin datos de imagen")
+            self.error = CameraError.captureFailed("no image data")
             return
         }
         let raw = (photo.metadata[kCGImagePropertyOrientation as String] as? NSNumber)?.uint32Value ?? 6
@@ -630,7 +631,7 @@ private final class PhotoProcessor: NSObject, AVCapturePhotoCaptureDelegate, @un
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings, error: (any Error)?) {
-        _ = answer(result.map { .success($0) } ?? .failure(error ?? self.error ?? CameraError.captureFailed("sin resultado")))
+        _ = answer(result.map { .success($0) } ?? .failure(error ?? self.error ?? CameraError.captureFailed("no result")))
         onFinish(resolvedSettings.uniqueID)
     }
 }

@@ -7,12 +7,12 @@ import ScanCore
 import simd
 import UniformTypeIdentifiers
 
-/// Vistas de la pieza para el diagnóstico y para la IA, en el sistema de impresión (mm, Z arriba).
+/// Views of the part for the diagnosis and for the AI, in the print system (mm, Z up).
 public enum ViewRenderer {
     public enum View: String, Codable, Sendable, CaseIterable {
         case iso, top, bottom, front, back, left, right
 
-        /// Dirección desde la pieza hacia la cámara.
+        /// Direction from the part toward the camera.
         var direction: SIMD3<Double> {
             switch self {
             case .iso: simd_normalize(SIMD3(1, -1.2, 0.9))
@@ -27,18 +27,18 @@ public enum ViewRenderer {
 
         public var displayName: String {
             switch self {
-            case .iso: "isométrica"
-            case .top: "arriba (+Z)"
+            case .iso: "isometric"
+            case .top: "top (+Z)"
             case .bottom: "base (−Z)"
-            case .front: "frente (−Y)"
-            case .back: "detrás (+Y)"
-            case .left: "izquierda (−X)"
-            case .right: "derecha (+X)"
+            case .front: "front (−Y)"
+            case .back: "back (+Y)"
+            case .left: "left (−X)"
+            case .right: "right (+X)"
             }
         }
     }
 
-    /// Acercar la cámara a una zona (mm, sistema de la malla); `direction`: desde dónde se mira (si no, la vista).
+    /// Bring the camera closer to an area (mm, mesh system); `direction`: where to look from (otherwise, the view).
     public struct Focus: Sendable {
         public var center: SIMD3<Double>
         public var radius: Double
@@ -52,23 +52,23 @@ public enum ViewRenderer {
     }
 
     public enum Mode: String, Codable, Sendable, CaseIterable {
-        /// Color real de la reconstrucción.
+        /// Real color from the reconstruction.
         case texture
-        /// Gris con luces: forma y defectos de superficie.
+        /// Gray with lights: shape and surface defects.
         case shaded
-        /// Rojo = 0 cámaras, naranja = 1–2, verde = 3 o más.
+        /// Red = 0 cameras, orange = 1–2, green = 3 or more.
         case coverage
-        /// Caras planas en azules, cilindros en violeta, con sus IDs.
+        /// Flat faces in blues, cylinders in violet, with their IDs.
         case features
-        /// Desviación de la superficie (`Scene.vertexDeviation`): rojo = bulto, azul = hoyo, gris = bien.
+        /// Surface deviation (`Scene.vertexDeviation`): red = bump, blue = dent, gray = fine.
         case deviation
-        /// Espesor de pared (`Scene.vertexThickness`): rojo por debajo del mínimo imprimible, naranja hasta el doble.
+        /// Wall thickness (`Scene.vertexThickness`): red below the printable minimum, orange up to twice that.
         case thickness
-        /// Fidelidad a las fotos (`Scene.vertexOutside`): magenta donde la malla se sale de la silueta real de la pieza.
+        /// Fidelity to the photos (`Scene.vertexOutside`): magenta where the mesh sticks out of the part's real silhouette.
         case fidelity
     }
 
-    /// Marca con texto en un punto de la escena (huecos, paredes finas, defectos…).
+    /// Text marker at a point in the scene (holes, thin walls, defects…).
     public struct Marker: Sendable {
         public var label: String
         public var position: SIMD3<Double>
@@ -79,20 +79,21 @@ public enum ViewRenderer {
     }
 
     public struct Scene: @unchecked Sendable {
-        /// Malla en el sistema de la pieza (mm).
+        /// Mesh in the part system (mm).
         public var mesh: TriangleMesh
-        /// Para el modo textura: OBJ original (UV y materiales) y la transformación a la pieza.
+        /// For texture mode: original OBJ (UVs and materials) and the transform to the part.
         public var textured: OBJModel?
         public var frame: PartFrame?
         public var triangleViews: [UInt8]?
         public var featureLabels: [Int32]?
         public var features: MeshFeatures?
-        /// Desviación de cada vértice (mm, + hacia fuera), para el modo `deviation`.
+        /// Deviation of each vertex (mm, + outward), for `deviation` mode.
         public var vertexDeviation: [Double]?
-        /// Espesor de pared en cada vértice (mm; `nil` o ∞ si no se pudo medir) y el mínimo imprimible, para `thickness`.
+        /// Wall thickness at each vertex (mm; `nil` or ∞ if it could not be measured) and the printable minimum, for
+        /// `thickness`.
         public var vertexThickness: [Double]?
         public var thicknessLimit: Double = 0.8
-        /// Fracción de las fotos (0–1) en que cada vértice cae fuera de la silueta real de la pieza, para `fidelity`.
+        /// Fraction of the photos (0–1) in which each vertex falls outside the part's real silhouette, for `fidelity`.
         public var vertexOutside: [Double]?
         public var markers: [Marker] = []
 
@@ -109,7 +110,8 @@ public enum ViewRenderer {
 
     public static func render(_ scene: Scene, view: View, mode requested: Mode, size: CGSize = CGSize(width: 1280, height: 960),
                               focus: Focus? = nil) throws -> CGImage {
-        // Sin textura difusa (p. ej. detalle `custom` sin ese mapa) el modo textura sería una silueta plana: se sombrea.
+        // Without a diffuse texture (e.g. `custom` detail without that map), texture mode would be a flat silhouette: it is
+        // shaded.
         let hasTexture = scene.textured.map { !$0.uvs.isEmpty && $0.materials.contains { $0.diffuseTexture != nil } } ?? false
         let mode: Mode = requested == .texture && !(hasTexture && scene.frame != nil) ? .shaded : requested
         let scn = SCNScene()
@@ -127,14 +129,14 @@ public enum ViewRenderer {
         camera.usesOrthographicProjection = true
         camera.orthographicScale = radius * 1.1
         camera.zNear = 0.1
-        // De cerca, la cámara sigue fuera de la pieza: el plano lejano llega a toda ella.
+        // Up close, the camera is still outside the part: the far plane reaches all of it.
         camera.zFar = (whole + radius) * 20
         let cameraNode = SCNNode()
         cameraNode.camera = camera
         let eye = center + direction * (focus == nil ? radius * 6 : whole * 3 + radius)
         cameraNode.simdPosition = SIMD3<Float>(eye)
-        // Orientación construida a mano: `simdLook` devuelve un cuaternión nulo cuando la cámara mira justo
-        // en sentido contrario a su eje frontal (vista desde abajo) y la imagen sale vacía.
+        // Orientation built by hand: `simdLook` returns a null quaternion when the camera looks exactly opposite to its
+        // front axis (view from below) and the image comes out empty.
         let up: SIMD3<Double> = abs(direction.z) > 0.9 ? [0, 1, 0] : [0, 0, 1]
         let forward = simd_normalize(center - eye)
         let right = simd_normalize(simd_cross(forward, up))
@@ -148,9 +150,9 @@ public enum ViewRenderer {
             ambient.light!.type = .ambient
             ambient.light!.intensity = 450
             scn.rootNode.addChildNode(ambient)
-            // Luz principal desde la cámara (misma orientación, construida a mano como la de la cámara): todas las
-            // vistas quedan iluminadas igual, también la de abajo, y los colores de la leyenda son comparables.
-            // Ambiente + principal no pasa de 1000 para no quemar las caras que miran a la cámara.
+            // Key light from the camera (same orientation, built by hand like the camera's): all views are lit the same,
+            // including the bottom one, and the legend colors are comparable. Ambient + key does not exceed 1000 so that
+            // faces pointing at the camera do not blow out.
             let key = SCNNode()
             key.light = SCNLight()
             key.light!.type = .directional
@@ -185,13 +187,13 @@ public enum ViewRenderer {
         guard CGImageDestinationFinalize(dest) else { throw ScanCoreError.imageDecodingFailed(url.lastPathComponent) }
     }
 
-    // MARK: - Geometría
+    // MARK: - Geometry
 
     private static func geometryNode(_ scene: Scene, mode: Mode) throws -> SCNNode {
         if mode == .texture, let obj = scene.textured, let frame = scene.frame, !obj.uvs.isEmpty {
             return texturedNode(obj, frame: frame)
         }
-        // Triángulos sin compartir vértices: color y normal planos por triángulo.
+        // Triangles without shared vertices: flat color and normal per triangle.
         let m = scene.mesh
         var vertices: [SCNVector3] = [], normals: [SCNVector3] = [], colors: [SIMD4<Float>] = []
         vertices.reserveCapacity(m.indices.count)
@@ -205,7 +207,7 @@ public enum ViewRenderer {
                 let v = scene.triangleViews.map { $0[t] } ?? 0
                 color = v == 0 ? [0.86, 0.16, 0.12, 1] : v <= 2 ? [0.98, 0.6, 0.12, 1] : [0.2, 0.7, 0.3, 1]
             case .deviation:
-                // Media de sus vértices: ±0,1 mm gris; hasta ±1 mm, de gris a rojo (bulto) o azul (hoyo).
+                // Mean of its vertices: ±0.1 mm gray; up to ±1 mm, from gray to red (bump) or blue (dent).
                 let d = scene.vertexDeviation.map { dev -> Double in
                     let i = (3 * t..<3 * t + 3).map { Int(m.indices[$0]) }.filter { $0 < dev.count }
                     return i.isEmpty ? 0 : i.map { dev[$0] }.reduce(0, +) / Double(i.count)
@@ -213,7 +215,7 @@ public enum ViewRenderer {
                 let k = Float(min(1, max(0, (abs(d) - 0.1) / 0.9)))
                 color = d > 0 ? [0.78 + 0.2 * k, 0.78 - 0.6 * k, 0.78 - 0.65 * k, 1] : [0.78 - 0.65 * k, 0.78 - 0.4 * k, 0.78 + 0.2 * k, 1]
             case .thickness:
-                // La pared más fina de sus vértices.
+                // The thinnest wall among its vertices.
                 let d = scene.vertexThickness.map { th -> Double in
                     (3 * t..<3 * t + 3).map { Int(m.indices[$0]) }.filter { $0 < th.count }.map { th[$0] }.min() ?? .infinity
                 } ?? .infinity
@@ -273,7 +275,7 @@ public enum ViewRenderer {
                 let uvIndex = corner < obj.cornerUVIndices.count ? obj.cornerUVIndices[corner] : .max
                 let uv = uvIndex == .max ? SIMD2<Float>(0, 0) : obj.uvs[Int(uvIndex)]
                 byMaterial[material, default: ([], [])].vertices.append(SCNVector3(p.x, p.y, p.z))
-                // SceneKit tiene el origen de las UV arriba; OBJ abajo.
+                // SceneKit has the UV origin at the top; OBJ at the bottom.
                 byMaterial[material, default: ([], [])].uvs.append(CGPoint(x: Double(uv.x), y: 1 - Double(uv.y)))
             }
         }
@@ -297,10 +299,10 @@ public enum ViewRenderer {
         return parent
     }
 
-    // MARK: - Rótulos
+    // MARK: - Labels
 
-    /// Escribe los IDs de los rasgos visibles sobre la imagen.
-    /// Un punto rojo y su etiqueta en cada marca (se dibujan encima: también las que tapa la pieza).
+    /// Writes the IDs of the visible features on the image.
+    /// A red dot and its label at each marker (drawn on top: also those hidden by the part).
     private static func mark(_ image: CGImage, markers: [Marker], renderer: SCNRenderer, size: CGSize) -> CGImage? {
         let w = image.width, h = image.height
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
@@ -344,7 +346,7 @@ public enum ViewRenderer {
         let font = CTFontCreateWithName("Helvetica-Bold" as CFString, 22 * sx, nil)
         for (text, point) in items {
             let projected = renderer.projectPoint(SCNVector3(point.x, point.y, point.z))
-            // projectPoint devuelve coordenadas de vista con origen abajo a la izquierda, como CGContext.
+            // projectPoint returns view coordinates with the origin at the bottom left, like CGContext.
             let x = CGFloat(projected.x) * sx, y = CGFloat(projected.y) * sy
             guard x > 0, y > 0, x < CGFloat(w), y < CGFloat(h) else { continue }
             let attributed = NSAttributedString(string: text, attributes: [

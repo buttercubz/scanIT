@@ -1,6 +1,6 @@
 import Foundation
 
-/// JSON genérico: esquemas de herramientas, argumentos y el historial nativo de cada proveedor (que se reenvía intacto).
+/// Generic JSON: tool schemas, arguments and each provider's native history (which is forwarded untouched).
 public enum JSONValue: Codable, Sendable, Equatable {
     case string(String)
     case number(Double)
@@ -39,7 +39,7 @@ public enum JSONValue: Codable, Sendable, Equatable {
 
     public var string: String? { if case .string(let s) = self { s } else { nil } }
     public var double: Double? { if case .number(let d) = self { d } else { nil } }
-    /// `nil` si no es un número finito representable (un modelo puede devolver 1e23: `Int(1e23)` detendría la app).
+    /// `nil` if it is not a representable finite number (a model may return 1e23: `Int(1e23)` would crash the app).
     public var int: Int? {
         guard let d = double, d.isFinite, abs(d) < 9e15 else { return nil }
         return Int(d)
@@ -77,14 +77,14 @@ extension JSONValue: ExpressibleByStringLiteral, ExpressibleByBooleanLiteral, Ex
 
 public enum ContentPart: Sendable, Equatable {
     case text(String)
-    /// PNG o JPEG ya reducidos (≤ 1568 px de lado largo).
+    /// PNG or JPEG already downscaled (≤ 1568 px on the long side).
     case image(Data, mediaType: String)
 }
 
 public struct ToolSpec: Sendable, Equatable {
     public var name: String
     public var description: String
-    /// Esquema JSON estricto: `additionalProperties: false` y todos los campos en `required`.
+    /// Strict JSON schema: `additionalProperties: false` and all fields in `required`.
     public var inputSchema: JSONValue
 
     public init(name: String, description: String, inputSchema: JSONValue) {
@@ -110,7 +110,7 @@ public struct ToolCall: Sendable, Equatable {
 
 public struct ToolOutput: Sendable, Equatable {
     public var callID: String
-    /// Gemini identifica la respuesta por nombre de función.
+    /// Gemini identifies the response by function name.
     public var name: String
     public var parts: [ContentPart]
     public var isError: Bool

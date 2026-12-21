@@ -3,7 +3,7 @@ import ReconEngine
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Elegir cómo es el vídeo de demostración, grabarlo, verlo en bucle y guardarlo.
+/// Choose what the demo video is like, record it, watch it looping and save it.
 struct DemoVideoView: View {
     @Environment(\.dismiss) private var dismiss
     let loader: DemoLoader
@@ -20,7 +20,7 @@ struct DemoVideoView: View {
     @ViewState private var progress: Double?
     @ViewState private var job: Task<Void, Never>?
     @ViewState private var error: String?
-    /// El vídeo recién grabado (en la carpeta temporal hasta que se guarda) y las opciones con que se hizo.
+    /// The newly recorded video (in the temporary folder until saved) and the options it was made with.
     @ViewState private var video: (url: URL, options: DemoVideoOptions)?
     @ViewState private var saved: URL?
 
@@ -28,7 +28,7 @@ struct DemoVideoView: View {
         DemoVideoOptions(length: .init(rawValue: length) ?? .ten, content: content, shape: .init(rawValue: shape) ?? .landscape,
                          backdrop: .init(rawValue: backdrop) ?? .light, textured: textured, caption: caption, title: title.trimmingCharacters(in: .whitespaces))
     }
-    /// El vídeo que se ve corresponde a lo elegido.
+    /// The video on screen matches what is chosen.
     private var upToDate: Bool { video?.options == options }
     private var canEvolve: Bool { loader.steps.count > 1 }
 
@@ -55,35 +55,35 @@ struct DemoVideoView: View {
                 LoopingPlayer(url: url)
             } else if let still {
                 Image(nsImage: still).resizable().overlay(alignment: .topLeading) {
-                    if progress == nil { Text("Muestra").font(.caption2.weight(.medium)).padding(.horizontal, 7).padding(.vertical, 3).glassEffect(in: .capsule).padding(8) }
+                    if progress == nil { Text("Preview").font(.caption2.weight(.medium)).padding(.horizontal, 7).padding(.vertical, 3).glassEffect(in: .capsule).padding(8) }
                 }
             } else if error == nil {
-                ProgressView("Preparando la pieza…").controlSize(.small)
+                ProgressView("Preparing the part…").controlSize(.small)
             }
         }
         .aspectRatio(CGFloat(size.width) / CGFloat(size.height), contentMode: .fit)
         .clipShape(.rect(cornerRadius: 10))
         .padding(20)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(upToDate ? "Vídeo grabado" : "Muestra del vídeo")
+        .accessibilityLabel(upToDate ? "Video recorded" : "Video preview")
     }
 
     private var form: some View {
         Form {
-            Picker("Duración", selection: $length) { ForEach(DemoVideoOptions.Length.allCases, id: \.rawValue) { Text("\($0.rawValue) s").tag($0.rawValue) } }
+            Picker("Length", selection: $length) { ForEach(DemoVideoOptions.Length.allCases, id: \.rawValue) { Text("\($0.rawValue) s").tag($0.rawValue) } }
                 .pickerStyle(.segmented)
-            Picker("Qué enseña", selection: $content) {
-                Text("La pieza girando").tag(DemoVideoOptions.Content.turn)
-                if canEvolve { Text("Cómo ha evolucionado").tag(DemoVideoOptions.Content.evolution) }
+            Picker("What it shows", selection: $content) {
+                Text("The part turning").tag(DemoVideoOptions.Content.turn)
+                if canEvolve { Text("How it has evolved").tag(DemoVideoOptions.Content.evolution) }
             }
-            Picker("Formato", selection: $shape) { ForEach(DemoVideoOptions.Shape.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) } }
-            Picker("Fondo", selection: $backdrop) {
-                Text("Claro").tag(DemoVideoOptions.Backdrop.light.rawValue)
-                Text("Oscuro").tag(DemoVideoOptions.Backdrop.dark.rawValue)
+            Picker("Format", selection: $shape) { ForEach(DemoVideoOptions.Shape.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) } }
+            Picker("Background", selection: $backdrop) {
+                Text("Light").tag(DemoVideoOptions.Backdrop.light.rawValue)
+                Text("Dark").tag(DemoVideoOptions.Backdrop.dark.rawValue)
             }
-            if content == .turn { Toggle("Con la textura de las fotos", isOn: $textured) }
-            Toggle("Texto al pie", isOn: $caption)
-            if caption, content == .turn { TextField("Título", text: $title, prompt: Text(loader.defaultTitle)) }
+            if content == .turn { Toggle("With the texture from the photos", isOn: $textured) }
+            Toggle("Caption", isOn: $caption)
+            if caption, content == .turn { TextField("Title", text: $title, prompt: Text(loader.defaultTitle)) }
         }
         .formStyle(.grouped)
         .disabled(progress != nil)
@@ -93,26 +93,26 @@ struct DemoVideoView: View {
         HStack(spacing: 12) {
             if let progress {
                 ProgressView(value: progress).frame(width: 200)
-                Text("Grabando… \(Int(progress * 100)) %").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                Text("Recording… \(Int(progress * 100))%").font(.callout.monospacedDigit()).foregroundStyle(.secondary)
             } else if let error {
                 Label(error, systemImage: "xmark.octagon").font(.callout).foregroundStyle(.red).lineLimit(2)
             } else if let saved, upToDate {
-                Label("Guardado", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                Button("Mostrar en el Finder") { NSWorkspace.shared.activateFileViewerSelecting([saved]) }.buttonStyle(.link)
+                Label("Saved", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([saved]) }.buttonStyle(.link)
             } else {
-                Text(verbatim: "MP4 de \(options.shape.size.width) × \(options.shape.size.height) a \(DemoVideoOptions.framesPerSecond) fps, sin sonido. Empieza y acaba igual: se puede poner en bucle.")
+                Text(verbatim: "MP4 at \(options.shape.size.width) × \(options.shape.size.height), \(DemoVideoOptions.framesPerSecond) fps, no sound. It starts and ends the same: it can be looped.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
             if progress != nil {
-                Button("Parar", role: .cancel) { job?.cancel() }.keyboardShortcut(.cancelAction)
+                Button("Stop", role: .cancel) { job?.cancel() }.keyboardShortcut(.cancelAction)
             } else {
-                Button("Cerrar") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 if upToDate, let url = video?.url {
-                    ShareLink(item: saved ?? url) { Label("Compartir", systemImage: "square.and.arrow.up") }
-                    Button("Guardar…") { save(url) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    ShareLink(item: saved ?? url) { Label("Share", systemImage: "square.and.arrow.up") }
+                    Button("Save…") { save(url) }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 } else {
-                    Button { record() } label: { Label("Grabar", systemImage: "record.circle") }
+                    Button { record() } label: { Label("Record", systemImage: "record.circle") }
                         .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(still == nil)
                 }
             }
@@ -122,12 +122,12 @@ struct DemoVideoView: View {
     private func refreshStill() async {
         guard !upToDate else { return }
         error = nil
-        // Al escribir el título no se dibuja en cada letra.
+        // While typing the title it is not redrawn on every letter.
         if still != nil { try? await Task.sleep(for: .milliseconds(200)) }
         guard !Task.isCancelled else { return }
         do {
             let scene = try await loader.scene(options)
-            // En la evolución, el último momento: es a lo que se llega.
+            // In the evolution, the last moment: it's where it ends up.
             let image = try await DemoRecorder(scene: scene, options: options, scale: 0.5).still(at: content == .evolution ? Double(length) - 0.05 : 0)
             guard !Task.isCancelled else { return }
             still = NSImage(cgImage: image, size: .zero)
@@ -151,7 +151,7 @@ struct DemoVideoView: View {
         }
     }
 
-    /// Los vídeos de pruebas anteriores. No al cerrar la ventana: se puede estar enviando uno desde «Compartir».
+    /// Videos from earlier tries. Not when the window closes: one may be being sent from "Share".
     private static func discard(except url: URL) {
         let folder = FileManager.default.temporaryDirectory, keep = url.deletingLastPathComponent().lastPathComponent
         for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasPrefix("scanIT-video-") && name != keep {
@@ -161,7 +161,7 @@ struct DemoVideoView: View {
 
     private func fileName(_ o: DemoVideoOptions) -> String {
         let name = (o.title.isEmpty ? loader.defaultTitle : o.title).components(separatedBy: CharacterSet(charactersIn: "/:\\")).joined(separator: "-")
-        return "\(name) – \(o.content == .evolution ? "evolución " : "")\(o.length.rawValue) s.mp4"
+        return "\(name) – \(o.content == .evolution ? "evolution " : "")\(o.length.rawValue) s.mp4"
     }
 
     private func save(_ url: URL) {
@@ -171,15 +171,15 @@ struct DemoVideoView: View {
         panel.directoryURL = saved?.deletingLastPathComponent() ?? FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
         guard panel.runModal() == .OK, let target = panel.url else { return }
         do {
-            // El panel ya preguntó si se sustituye uno con el mismo nombre.
+            // The panel already asked whether to replace one with the same name.
             if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
             try FileManager.default.copyItem(at: url, to: target)
             saved = target
-        } catch { self.error = "No se pudo guardar: \(error.localizedDescription)" }
+        } catch { self.error = "Couldn't save: \(error.localizedDescription)" }
     }
 }
 
-/// El vídeo en bucle, sin controles.
+/// The video looping, without controls.
 private struct LoopingPlayer: NSViewRepresentable {
     let url: URL
 

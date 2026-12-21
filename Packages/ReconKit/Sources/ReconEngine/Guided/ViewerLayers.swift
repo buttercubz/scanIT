@@ -2,14 +2,14 @@ import Foundation
 import ScanCore
 import simd
 
-/// Lo que el visor 3D de ReconStudio puede superponer al modelo, todo en coordenadas del modelo (las del OBJ).
+/// What ReconStudio's 3D viewer can overlay on the model, all in model coordinates (those of the OBJ).
 public struct ViewerLayerData: @unchecked Sendable {
     public struct Camera: Sendable {
         public var index: Int
         public var center: SIMD3<Float>
         public var forward: SIMD3<Float>
         public var up: SIMD3<Float>
-        /// Campo de visión vertical (rad) y proporción ancho/alto de la foto.
+        /// Vertical field of view (rad) and width/height ratio of the photo.
         public var fovY: Float
         public var aspect: Float
         public var excluded: Bool
@@ -23,18 +23,18 @@ public struct ViewerLayerData: @unchecked Sendable {
     }
 
     public var cameras: [Camera] = []
-    /// Posiciones de cámara medidas por ARKit, llevadas al modelo con la alineación (si hay captura guiada).
+    /// Camera positions measured by ARKit, brought into the model with the alignment (if there is a guided capture).
     public var arkitTrajectory: [SIMD3<Float>] = []
     public var crop: CropVolume?
-    /// Malla tal como sale en el STL (recortada y con la base tapada), si hay recorte.
+    /// The mesh as it goes into the STL (cropped and with the base capped), if there is a crop.
     public var croppedMesh: TriangleMesh?
     public var dome: [DomePoint] = []
-    /// Distancia mediana cámara–pieza (para dimensionar los marcadores).
+    /// Median camera–part distance (to size the markers).
     public var cameraDistance: Float = 0
 }
 
 public enum ViewerLayers {
-    /// Capas baratas (sin cobertura): poses, ARKit, recorte y cúpula.
+    /// Cheap layers (no coverage): poses, ARKit, crop and dome.
     public static func load(folder: SessionFolder) -> ViewerLayerData {
         var data = ViewerLayerData()
         guard let manifest = try? folder.readManifest() else { return data }
@@ -62,7 +62,7 @@ public enum ViewerLayers {
             let d = data.cameras.map { simd_distance($0.center, c) }.sorted()
             data.cameraDistance = d[d.count / 2]
         }
-        // Modo manual con la hoja: el recorte va por su plano (no hay ARKit).
+        // Manual mode with the sheet: the crop follows its plane (there is no ARKit).
         if manifest.guided == nil, manifest.markerScale != nil, let model {
             data.crop = PartGeometry.currentCrop(folder: folder, manifest: manifest, alignment: nil, rawMesh: model)
         }
@@ -83,8 +83,8 @@ public enum ViewerLayers {
                 }.sorted()
                 let radius = distances.isEmpty ? 0.3 : distances[distances.count / 2]
                 let captured = Set(pass.capturedTargets)
-                // Pasada con la pieza girada: solo sus puntos, en el rumbo que tenían en su mundo (el de la pieza más el
-                // giro); su alineación ya lleva la pieza a su sitio en el modelo.
+                // Pass with the part turned: only its points, at the heading they had in its world (the part's plus the
+                // turn); its alignment already puts the part in its place in the model.
                 let full = CaptureDome.standard(flipped: pass.flipped)
                 let targets = pass.rotationDegrees.map { degrees in
                     full.rotated(keeping: pass.targetIDs ?? full.targets.map(\.id), byDegrees: degrees).targets
@@ -100,45 +100,46 @@ public enum ViewerLayers {
         return data
     }
 
-    /// La malla del STL (recortada) para la capa «Pieza aislada»; `nil` si no hay recorte activo.
+    /// The STL mesh (cropped) for the "Isolated part" layer; `nil` if there is no active crop.
     public static func croppedMesh(folder: SessionFolder) -> TriangleMesh? {
         guard let loaded = try? PartGeometry.load(folder: folder), loaded.cropReport != nil else { return nil }
         return loaded.mesh
     }
 
-    /// La pieza TAL COMO SE IMPRIME (recortada y preparada: reparada, con las abolladuras de revolución corregidas,
-    /// enderezada, ajustada a las cotas… y con los cambios de la IA), devuelta al sistema del modelo para verla en el
-    /// visor sobre lo demás. `nil` si no hay recorte activo.
+    /// The part AS IT IS PRINTED (cropped and prepared: repaired, with revolution dents corrected, straightened, fitted to
+    /// the dimensions… and with the AI's changes), brought back to the model frame to see it in the viewer on top of
+    /// everything else. `nil` if there is no active crop.
     public static func printedMesh(folder: SessionFolder) -> TriangleMesh? {
         guard let views = printedViews(folder: folder, texture: false) else { return croppedMesh(folder: folder) }
         return views.mesh
     }
 
-    /// La pieza con textura sobre la misma superficie que se imprime (ver `printedViews`).
+    /// The textured part over the same surface that is printed (see `printedViews`).
     public static func printedTexturedOBJ(folder: SessionFolder) -> OBJModel? {
         printedViews(folder: folder)?.textured
     }
 
-    /// Todo lo que el visor enseña de la pieza que se imprime, salido de UNA preparación, para que «Forma», «Textura»,
-    /// «Cobertura», la caja con medidas y la cama enseñen exactamente la misma pieza (antes la textura llevaba solo la
-    /// corrección de revolución y la caja salía de la malla sin preparar: tamaños y formas distintos según la vista).
+    /// Everything the viewer shows of the part that is printed, coming out of ONE preparation, so that "Shape", "Texture",
+    /// "Coverage", the box with measurements and the bed show exactly the same part (before, the texture only had the
+    /// revolution correction and the box came from the unprepared mesh: different sizes and shapes depending on the view).
     public struct PrintedViews: Sendable {
-        /// La malla que se imprime, en el sistema del modelo.
+        /// The mesh that is printed, in the model frame.
         public var mesh: TriangleMesh
-        /// La misma, 0,12 mm hacia dentro: va debajo de la textura y rellena en gris lo que no sale en ninguna foto
-        /// (la tapa de la base, los huecos que cierra la reparación) sin asomar por encima.
+        /// The same one, 0.12 mm inward: it goes under the texture and fills in gray whatever does not appear in any photo
+        /// (the base cap, the holes the repair closes) without poking through.
         public var underlay: TriangleMesh
-        /// El modelo con textura llevado a esa misma superficie (cada vértice al punto más cercano de la pieza que se
-        /// imprime, tras deshacer el cambio de escala de las cotas). Sin los trozos que la preparación quitó.
+        /// The textured model brought onto that same surface (each vertex to the closest point of the part that is printed,
+        /// after undoing the scale change from the dimensions). Without the pieces the preparation removed.
         public var textured: OBJModel?
-        /// Cama y caja con medidas de la pieza que se imprime (las del STL).
+        /// Bed and box with measurements of the part that is printed (those of the STL).
         public var guides: BedGuides
-        /// Marco del modelo a los mm de la pieza y lo que se bajó al apoyarla (para pasar de un sistema a otro).
+        /// The frame from the model to the part's mm and how far it was lowered to rest it (to go from one system to the
+        /// other).
         public var frame: PartFrame
         public var bedShift: Double
     }
 
-    /// Una versión guardada (el borrador de la IA, o la pieza en otro momento) en el sistema del modelo, para el visor.
+    /// A saved version (the AI's draft, or the part at another moment) in the model frame, for the viewer.
     public static func previewMesh(folder: SessionFolder, id: String, shelf: ExactModel.Shelf) -> TriangleMesh? {
         guard let exact = ExactModel.load(folder, id: id, in: shelf), let frame = try? PrintPart.load(folder: folder).frame,
               var mesh = try? exact.placed(folder, in: frame, from: shelf) else { return nil }
@@ -149,7 +150,7 @@ public enum ViewerLayers {
     public static func printedViews(folder: SessionFolder, texture: Bool = true) -> PrintedViews? {
         guard let prepared = try? PrintPart.prepare(folder: folder), prepared.part.cropReport != nil, !Task.isCancelled else { return nil }
         let frame = prepared.part.frame, shift = SIMD3<Double>(0, 0, prepared.bedShift)
-        // En mm, donde estaba antes de apoyarla en la cama (el mismo sitio que la reconstrucción).
+        // In mm, where it was before resting it on the bed (the same place as the reconstruction).
         let printed = prepared.part.mesh.positions.map { SIMD3<Double>($0) + shift }
         let indices = prepared.part.mesh.indices
         var mesh = prepared.part.mesh
@@ -163,8 +164,8 @@ public enum ViewerLayers {
               !printed.isEmpty, !Task.isCancelled else { return views }
 
         var source = obj.mesh.positions.map { frame.apply($0) }
-        // El ajuste a las cotas escala la pieza alrededor del centro de su base: se hace lo mismo antes de buscar el
-        // punto más cercano (si no, en una pieza alta la textura resbalaría milímetros hacia arriba).
+        // Fitting to the dimensions scales the part around the center of its base: the same is done before looking for the
+        // closest point (otherwise, on a tall part the texture would slide millimeters upward).
         let k = prepared.report.scaleCorrection
         let lo = printed.reduce(SIMD3<Double>(repeating: .infinity)) { simd_min($0, $1) }
         let hi = printed.reduce(SIMD3<Double>(repeating: -.infinity)) { simd_max($0, $1) }
@@ -173,8 +174,8 @@ public enum ViewerLayers {
             source = source.map { pivot + ($0 - pivot) * k }
         }
         if prepared.report.exactModel != nil {
-            // Un modelo exacto tiene aristas y detalles que la malla del escaneo no sigue: pegada encima, asomaba lo de
-            // debajo por todas las aristas. Aquí se pinta el modelo con los colores del escaneo.
+            // An exact model has edges and details that the scan mesh does not follow: glued on top, what was underneath
+            // poked through along every edge. Here the model is painted with the scan colors.
             if let own = AssistantEditLog.colors(of: prepared.report.exactModel, folder: folder),
                let done = painted(printed, indices, with: own, at: own.mesh.positions.map { frame.apply($0) }, frame: frame) {
                 views.textured = done
@@ -184,7 +185,8 @@ public enum ViewerLayers {
             return views
         }
         let grid = ClosestPointGrid(positions: printed, indices: indices)
-        // Lo que la preparación movió más que esto ya no es la misma superficie (restos quitados, aleta aplanada): fuera.
+        // Anything the preparation moved more than this is no longer the same surface (remnants removed, flap flattened):
+        // out.
         let maxDistance = max(3.0, 0.02 * simd_length(hi - lo))
         let n = source.count
         let results = UnsafeMutableBufferPointer<SIMD3<Double>?>.allocate(capacity: n)
@@ -215,18 +217,19 @@ public enum ViewerLayers {
         return views
     }
 
-    /// Una malla en mm pintada con la textura de otra casi igual: cada punto toma el color del punto más cercano.
+    /// A mesh in mm painted with the texture of another, almost identical one: each point takes the color of the closest
+    /// point.
     static func painted(_ positions: [SIMD3<Double>], _ indices: [UInt32], with obj: OBJModel, at source: [SIMD3<Double>], frame: PartFrame,
                         step: Double = 1.2, maxDistance: Double = 6) -> OBJModel? {
         let n = obj.mesh.indices.count / 3
         guard n > 0, obj.cornerUVIndices.count == 3 * n, obj.triangleMaterials.count == n, !obj.uvs.isEmpty else { return nil }
-        // Las caras planas son triángulos enormes: se parten hasta que cada uno cae en un trozo de foto.
-        // Cada esquina la comparten unos seis triángulos: se busca una vez.
+        // Flat faces are huge triangles: they are split until each one falls within one patch of photo. Each corner is
+        // shared by about six triangles: it is looked up once.
         let cut = TriangleMesh(positions: positions.map { SIMD3<Float>($0) }, indices: indices).subdivided(longestEdge: step).sharingVertices()
         let points = cut.positions.map { SIMD3<Double>($0) }, corners = cut.indices, count = corners.count / 3
         guard !Task.isCancelled else { return nil }
         let grid = ClosestPointGrid(positions: source, indices: obj.mesh.indices)
-        /// Coordenadas de textura de `p` en el triángulo `t` del escaneo (fuera de él, siguiendo su plano).
+        /// Texture coordinates of `p` in the scan triangle `t` (outside it, following its plane).
         @Sendable func uv(_ p: SIMD3<Double>, _ t: Int) -> SIMD2<Double>? {
             let i = (0..<3).map { Int(obj.mesh.indices[3 * t + $0]) }, k = (0..<3).map { obj.cornerUVIndices[3 * t + $0] }
             guard k.allSatisfy({ Int($0) < obj.uvs.count }) else { return nil }
@@ -239,7 +242,7 @@ public enum ViewerLayers {
         }
         let uvs = UnsafeMutableBufferPointer<SIMD2<Float>>.allocate(capacity: 3 * count), materials = UnsafeMutableBufferPointer<UInt16>.allocate(capacity: count)
         uvs.initialize(repeating: .zero)
-        materials.initialize(repeating: .max) // sin color cerca
+        materials.initialize(repeating: .max) // no color nearby
         defer { uvs.deallocate(); materials.deallocate() }
         nonisolated(unsafe) let outUV = uvs, outMaterial = materials
         let near = UnsafeMutableBufferPointer<ClosestPointGrid.Hit?>.allocate(capacity: points.count)
@@ -247,7 +250,7 @@ public enum ViewerLayers {
         defer { near.deallocate() }
         nonisolated(unsafe) let owns = near
         let chunk = 512
-        /// Por tandas, para poder dejarlo si ya se está mirando otro escaneo.
+        /// In batches, so it can be abandoned if another scan is already being viewed.
         func inParallel(_ n: Int, _ body: @Sendable (Int) -> Void) -> Bool {
             let chunks = (n + chunk - 1) / chunk
             for from in stride(from: 0, to: chunks, by: 128) {
@@ -267,8 +270,8 @@ public enum ViewerLayers {
                     let p = points[at[k]]
                     guard let shared = uv(p, hit.triangle) else { ok = false; break }
                     var best = shared
-                    // El punto más cercano a la propia esquina casa mejor con el triángulo de al lado, salvo si cae en otro
-                    // recorte de la textura: entonces el triángulo cruzaría la imagen entera.
+                    // The point closest to the corner itself matches the neighboring triangle better, unless it falls in
+                    // another texture patch: then the triangle would cross the whole image.
                     if let own = owns[at[k]], obj.triangleMaterials[own.triangle] == obj.triangleMaterials[hit.triangle],
                        let u = uv(own.point, own.triangle), simd_distance(u, shared) < 0.006 { best = u }
                     outUV[3 * t + k] = SIMD2<Float>(best)
@@ -276,7 +279,7 @@ public enum ViewerLayers {
                 if ok { outMaterial[t] = obj.triangleMaterials[hit.triangle] }
         }) else { return nil }
         var out = OBJModel(mesh: TriangleMesh(positions: [], indices: []), uvs: [], cornerUVIndices: [], triangleMaterials: [], materials: obj.materials)
-        // Las esquinas que comparten color comparten vértice: si no, cada uno iba unas seis veces a la GPU.
+        // Corners that share a color share a vertex: otherwise, each one went to the GPU about six times.
         var shared = [UInt32](repeating: .max, count: points.count)
         for t in 0..<count where materials[t] != .max {
             for k in 0..<3 {
@@ -308,7 +311,7 @@ public enum ViewerLayers {
         return n.map { simd_length($0) > 0 ? simd_normalize($0) : .zero }
     }
 
-    /// Cobertura (cámaras que ven cada triángulo) de la pieza que se imprime, para enseñarla aislada como las demás vistas.
+    /// Coverage (cameras that see each triangle) of the part that is printed, to show it isolated like the other views.
     public static func printedCoverage(folder: SessionFolder) throws -> (mesh: TriangleMesh, views: [UInt8])? {
         guard let views = printedViews(folder: folder, texture: false) else { return nil }
         let manifest = try folder.readManifest()
@@ -320,7 +323,7 @@ public enum ViewerLayers {
         return (views.mesh, CoverageAnalyzer.analyze(partMesh: mm, cameras: cameras, focalSource: focal).triangleViews)
     }
 
-    /// Cámaras que ven cada triángulo del OBJ (mismo orden), para la capa de cobertura.
+    /// Cameras that see each triangle of the OBJ (same order), for the coverage layer.
     public static func coverage(folder: SessionFolder) throws -> [UInt8] {
         let manifest = try folder.readManifest()
         guard let objURL = ReconOutputs.objURL(for: folder) else { throw ReconError.missingModel }
@@ -334,25 +337,25 @@ public enum ViewerLayers {
     }
 }
 
-// MARK: - Cama de impresión y caja con medidas
+// MARK: - Print bed and box with measurements
 
-/// Guías del visor en el sistema del modelo: la rejilla de la cama (cada 10 mm, como la de un laminador) bajo la pieza
-/// tal como sale en el STL, y la caja que la envuelve. Así se ve a ojo el tamaño real y cómo se apoya.
+/// Viewer guides in the model frame: the bed grid (every 10 mm, like a slicer's) under the part as it goes into the STL,
+/// and the box around it. This way you can see the actual size at a glance and how it rests.
 public struct BedGuides: Sendable {
-    /// Líneas de la rejilla (cintas finas) y aristas de la caja (prismas finos), en coordenadas del modelo.
+    /// Grid lines (thin ribbons) and box edges (thin prisms), in model coordinates.
     public var grid: TriangleMesh
     public var box: TriangleMesh
-    /// Tamaño de la pieza en mm (X, Y, Z del STL).
+    /// Part size in mm (X, Y, Z of the STL).
     public var sizeMillimeters: SIMD3<Double>
-    /// Alrededor de qué gira la cámara del visor.
+    /// What the viewer camera orbits around.
     public var orbit: OrbitFrame
 }
 
-/// Giro del visor como en un plato: el eje es la vertical de la cama por el centro de la base de la pieza, y la cámara
-/// mira a media altura para que la pieza no se salga del encuadre al acercarse. Con la vertical del modelo (Y) y el
-/// centro de su caja, un escaneo que RealityKit dejó tumbado giraba de lado, y una pieza con voladizo, descentrada.
+/// Viewer rotation as on a turntable: the axis is the bed's vertical through the center of the part's base, and the camera
+/// looks at mid-height so the part does not leave the frame when zooming in. With the model's vertical (Y) and the center
+/// of its box, a scan that RealityKit left lying down spun sideways, and a part with an overhang spun off-center.
 public struct OrbitFrame: Sendable, Equatable {
-    /// Punto del eje a media altura, vertical (unitaria) y radio que envuelve la pieza, en coordenadas del modelo.
+    /// Point on the axis at mid-height, vertical (unit) and radius enclosing the part, in model coordinates.
     public var center: SIMD3<Float>
     public var up: SIMD3<Float>
     public var radius: Float
@@ -367,8 +370,8 @@ public struct OrbitFrame: Sendable, Equatable {
         let points = mesh.positions.map { frame.apply($0) }
         let zs = points.map(\.z)
         let bottom = zs.min() ?? 0, height = (zs.max() ?? 0) - bottom
-        // Centro de la sección junto a la base (del 4 al 12 % de la altura: por encima de restos de hoja); la caja de
-        // esos puntos sin su 2 % extremo.
+        // Center of the cross section next to the base (from 4 to 12% of the height: above sheet remnants); the box of
+        // those points without their outer 2%.
         var foot = points.filter { $0.z >= bottom + 0.04 * height && $0.z <= bottom + 0.12 * height }
         if foot.count < 12 { foot = points }
         func middle(_ v: [Double]) -> Double {
@@ -383,12 +386,12 @@ public struct OrbitFrame: Sendable, Equatable {
                   radius: Float(max(1e-4, reach / frame.scale)))
     }
 
-    /// Con la orientación que ya guarda el escaneo (la hoja), sin esperar a preparar la pieza para imprimir.
+    /// With the orientation the scan already stores (the sheet), without waiting to prepare the part for printing.
     public init(manifest: SessionManifest, mesh: TriangleMesh) {
         self.init(frame: PartFrame.make(manifest: manifest, mesh: mesh), mesh: mesh)
     }
 
-    /// Casi el mismo encuadre (un retoque de la malla): no hay que mover la cámara.
+    /// Almost the same framing (a mesh touch-up): no need to move the camera.
     public func isClose(to other: OrbitFrame) -> Bool {
         simd_distance(center, other.center) < 0.05 * radius && abs(radius - other.radius) < 0.05 * radius && simd_dot(up, other.up) > 0.9998
     }
@@ -402,7 +405,7 @@ extension ViewerLayers {
         return bedGuides(frame: frame, mesh: part.mesh)
     }
 
-    /// Con el marco de la pieza (modelo → mm de la cama) y su malla.
+    /// With the part frame (model → bed mm) and its mesh.
     public static func bedGuides(frame: PartFrame, mesh: TriangleMesh) -> BedGuides {
         var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
         for v in mesh.positions {
@@ -426,7 +429,7 @@ extension ViewerLayers {
             mesh.indices += [base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2]
         }
         var x = x0
-        // La cama, donde se apoya la pieza en el STL (su punto más bajo), no en el plano de la mesa.
+        // The bed, where the part rests in the STL (its lowest point), not on the table plane.
         let bed = lo.z
         while x <= x1 + 1e-9 { ribbon([x, y0, bed], [x, y1, bed], across: [1, 0, 0], into: &grid); x += step }
         var y = y0

@@ -3,14 +3,14 @@ import PDFKit
 import ScanCore
 import SwiftUI
 
-/// Asistente de la hoja de calibración en el Mac: imprimirla a tamaño real, medir A–B y C–D y dejarla guardada.
-/// Las medidas se recuerdan entre sesiones (es la misma hoja) y el proceso automático las usa solo.
+/// Calibration sheet assistant on the Mac: print it at actual size, measure A–B and C–D and keep it saved. The measurements
+/// are remembered across sessions (it is the same sheet) and automatic processing uses them on its own.
 struct SheetWizardSheet: View {
     @Environment(StudioModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @ViewState private var step = 0
     @ViewState private var paper: CalibrationSheet.Paper = .a4
-    /// Medidas al abrir: «Cancelar» las restaura (los campos escriben directamente en los ajustes del Mac).
+    /// Measurements on opening: "Cancel" restores them (the fields write directly to the Mac's settings).
     @ViewState private var original: (String, String)?
 
     var body: some View {
@@ -40,7 +40,7 @@ struct SheetWizardSheet: View {
 
             Divider()
             HStack {
-                Button("Cancelar") {
+                Button("Cancel") {
                     if let original {
                         model.sheetMeasuredHorizontal = original.0
                         model.sheetMeasuredVertical = original.1
@@ -49,14 +49,14 @@ struct SheetWizardSheet: View {
                 }
                 .keyboardShortcut(.cancelAction)
                 Spacer()
-                if step > 0 { Button("Anterior") { step -= 1 } }
+                if step > 0 { Button("Back") { step -= 1 } }
                 switch step {
-                case 0: Button("Ya la tengo impresa") { step = 1 }.buttonStyle(.borderedProminent)
+                case 0: Button("I already printed it") { step = 1 }.buttonStyle(.borderedProminent)
                 case 1:
-                    Button("Siguiente") { step = 2 }
+                    Button("Next") { step = 2 }
                         .buttonStyle(.borderedProminent)
                         .disabled(model.sheetInfo.printCheck?.isUsable != true)
-                default: Button("Hecho") { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                default: Button("Done") { dismiss() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
                 }
             }
             .padding(16)
@@ -67,18 +67,18 @@ struct SheetWizardSheet: View {
 
     private var printStep: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Header(number: 1, title: "Imprímela a tamaño real", symbol: "printer")
-            Picker("Papel", selection: $paper) {
+            Header(number: 1, title: "Print it at actual size", symbol: "printer")
+            Picker("Paper", selection: $paper) {
                 ForEach(CalibrationSheet.Paper.allCases, id: \.self) { Text($0.displayName).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            Label("Imprime al **100 %** («tamaño real»). Nunca «ajustar a la página».", systemImage: "1.magnifyingglass")
-            Label("Papel normal y mate; pégala plana a la mesa.", systemImage: "doc.plaintext")
+            Label("Print at **100%** (“actual size”). Never “fit to page”.", systemImage: "1.magnifyingglass")
+            Label("Plain matte paper; stick it flat to the table.", systemImage: "doc.plaintext")
             HStack {
-                Button { printSheet() } label: { Label("Imprimir…", systemImage: "printer") }
+                Button { printSheet() } label: { Label("Print…", systemImage: "printer") }
                     .buttonStyle(.glassProminent)
-                Button("Guardar PDF…") { model.saveSheetPDF(paper: paper) }
+                Button("Save PDF…") { model.saveSheetPDF(paper: paper) }
                     .buttonStyle(.glass)
             }
             .controlSize(.large)
@@ -88,8 +88,8 @@ struct SheetWizardSheet: View {
     private func measureStep(_ model: StudioModel) -> some View {
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: 14) {
-            Header(number: 2, title: "Mide A–B y C–D", symbol: "ruler")
-            Text("Con el calibre, de centro a centro de las cruces (nominal 140 mm). Lo que se desvíen es lo que tu impresora estira o encoge el papel.")
+            Header(number: 2, title: "Measure A–B and C–D", symbol: "ruler")
+            Text("With calipers, from center to center of the crosses (nominal 140 mm). Any deviation is how much your printer stretches or shrinks the paper.")
                 .foregroundStyle(.secondary)
             Form {
                 TextField("A–B (horizontal, mm)", text: $model.sheetMeasuredHorizontal)
@@ -106,15 +106,15 @@ struct SheetWizardSheet: View {
 
     private var doneStep: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Header(number: 3, title: "Hoja guardada", symbol: "checkmark.seal")
+            Header(number: 3, title: "Sheet saved", symbol: "checkmark.seal")
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                 GridRow { Text("A–B").foregroundStyle(.secondary); Text(model.sheetMeasuredHorizontal + " mm") }
                 GridRow { Text("C–D").foregroundStyle(.secondary); Text(model.sheetMeasuredVertical + " mm") }
-                GridRow { Text("Precisión").foregroundStyle(.secondary); Text("±0,2 % en la escala") }
+                GridRow { Text("Accuracy").foregroundStyle(.secondary); Text("±0.2% on the scale") }
             }
-            Label("Pon la pieza dentro del recuadro punteado sin tapar los códigos. El iPhone la reconoce al apuntar y el Mac la usa sola.",
+            Label("Put the part inside the dotted box without covering the codes. The iPhone recognizes it when you point at it and the Mac uses it automatically.",
                   systemImage: "rectangle.dashed")
-            Label("Quedan guardadas en este Mac para todas las sesiones. Si mides la hoja en el iPhone, sus medidas llegan solas con cada escaneo.",
+            Label("They are saved on this Mac for all sessions. If you measure the sheet on the iPhone, its measurements arrive automatically with each scan.",
                   systemImage: "iphone")
                 .foregroundStyle(.secondary)
         }
@@ -125,11 +125,11 @@ struct SheetWizardSheet: View {
         return false
     }
 
-    /// Imprime el PDF a tamaño real (sin escalar a la página).
+    /// Print the PDF at actual size (not scaled to the page).
     private func printSheet() {
-        let url = FileManager.default.temporaryDirectory.appending(path: "scanIT-hoja-calibracion-\(paper.rawValue).pdf")
+        let url = FileManager.default.temporaryDirectory.appending(path: "scanIT-calibration-sheet-\(paper.rawValue).pdf")
         guard (try? CalibrationSheet.writePDF(to: url, paper: paper)) != nil, let document = PDFDocument(url: url) else {
-            model.say("No se pudo preparar la hoja para imprimir")
+            model.say("Could not prepare the sheet for printing")
             return
         }
         let info = NSPrintInfo.shared.copy() as? NSPrintInfo ?? NSPrintInfo()
@@ -138,12 +138,12 @@ struct SheetWizardSheet: View {
         info.isHorizontallyCentered = true
         info.isVerticallyCentered = true
         guard let operation = document.printOperation(for: info, scalingMode: .pageScaleNone, autoRotate: false) else { return }
-        operation.jobTitle = "scanIT · hoja de calibración"
+        operation.jobTitle = "scanIT · calibration sheet"
         operation.run()
     }
 }
 
-/// La hoja dibujada; al medir, con las cruces A–D y las dos distancias marcadas.
+/// The drawn sheet; while measuring, with crosses A–D and the two distances marked.
 struct MacSheetIllustration: View {
     let paper: CalibrationSheet.Paper
     var highlight: Bool
@@ -204,7 +204,7 @@ private struct Header: View {
         HStack(spacing: 10) {
             Image(systemName: symbol).font(.title2).foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 0) {
-                Text("Paso \(number) de 3").font(.caption).foregroundStyle(.secondary)
+                Text("Step \(number) of 3").font(.caption).foregroundStyle(.secondary)
                 Text(title).font(.title2.bold())
             }
         }

@@ -6,15 +6,15 @@ import ScanCore
 import Testing
 @testable import ReconStudioUI
 
-/// Las mallas que enseña el visor, dibujadas con RealityKit fuera de pantalla (`SNAPSHOT_SESSIONS`, `SNAPSHOT_OUT`).
+/// The meshes the viewer shows, drawn with RealityKit off screen (`SNAPSHOT_SESSIONS`, `SNAPSHOT_OUT`).
 @MainActor
-@Suite("Visor de la IA")
+@Suite("AI viewer")
 struct StageSnapshot {
-    @Test("Aristas vivas separadas y curvas suaves")
+    @Test("Sharp edges split and smooth curves")
     func creasedNormals() throws {
         let box = try ShapeModel.parse(Data(#"{"parts":[{"shape":"box","center":[0,0,5],"size":[20,10,10]}]}"#.utf8)).printMesh(finest: 1)
         let flat = MeshEntityBuilder.creased(box)
-        // En una caja, cada cara con su normal exacta: ninguna sombra que doble las esquinas.
+        // On a box, each face with its exact normal: no shading that bends the corners.
         #expect(flat.normals.allSatisfy { n in [abs(n.x), abs(n.y), abs(n.z)].max()! > 0.999 })
         #expect(flat.indices.count == box.indices.count && flat.positions.count > box.positions.count)
         let round = try ShapeModel.parse(Data(#"{"parts":[{"shape":"sphere","center":[0,0,0],"r":10}]}"#.utf8)).printMesh(finest: 1)
@@ -30,7 +30,7 @@ struct StageSnapshot {
         for (id, shelf) in [("E0", ExactModel.Shelf.history), ("E3", .history)] {
             let start = Date(), mesh = try #require(ViewerLayers.previewMesh(folder: item.folder, id: id, shelf: shelf))
             let built = Date(), entity = try await MeshEntityBuilder.isolated(mesh)
-            print("SNAP", id, mesh.triangleCount, String(format: "malla %.2f s, entidad %.2f s", built.timeIntervalSince(start), Date().timeIntervalSince(built)))
+            print("SNAP", id, mesh.triangleCount, String(format: "mesh %.2f s, entity %.2f s", built.timeIntervalSince(start), Date().timeIntervalSince(built)))
             let renderer = try RealityRenderer(), b = mesh.bounds, c = (b.min + b.max) / 2, r = simd_length(b.max - b.min) / 2
             let root = Entity(), up: SIMD3<Float> = OrbitFrame(manifest: item.manifest, mesh: mesh).up
             entity.position = -c
@@ -66,7 +66,7 @@ struct StageSnapshot {
             let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
             let image = try #require(CGImage(width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                              bitmapInfo: info, provider: CGDataProvider(data: Data(bytes) as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
-            try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: out).appending(path: "visor-\(id).png"))
+            try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: out).appending(path: "viewer-\(id).png"))
         }
     }
 }

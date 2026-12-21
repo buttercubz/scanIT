@@ -1,17 +1,17 @@
 import CoreGraphics
 import Foundation
 
-// MARK: - Comprobación de la impresión
+// MARK: - Print check
 
-/// Qué tal imprimió la impresora la hoja, a partir de A–B y C–D medidos con el calibre (nominal 140 mm).
+/// How well the printer printed the sheet, based on A–B and C–D measured with calipers (nominal 140 mm).
 public enum SheetPrintCheck: Sendable, Equatable {
-    /// Menos de un 0,5 % de desviación.
+    /// Less than 0.5% deviation.
     case exact(deviation: Double)
-    /// Hasta un 2 %: lo normal en impresoras domésticas; las medidas lo corrigen.
+    /// Up to 2%: normal for home printers; the measurements correct it.
     case normal(deviation: Double)
-    /// Más de un 2 %: casi seguro que no se imprimió al 100 %.
+    /// More than 2%: almost certainly not printed at 100%.
     case suspicious(deviation: Double)
-    /// Medida imposible (mal tecleada, cm en vez de mm…).
+    /// Impossible measurement (mistyped, cm instead of mm…).
     case invalid(String)
 
     public var isUsable: Bool {
@@ -22,18 +22,18 @@ public enum SheetPrintCheck: Sendable, Equatable {
     public var message: String {
         switch self {
         case .exact(let d):
-            "Impresión casi exacta (\(ScalePrecision.percent(d)) de desviación)."
+            "Almost exact print (\(ScalePrecision.percent(d)) deviation)."
         case .normal(let d):
-            "Tu impresora se desvía un \(ScalePrecision.percent(d)): es normal y tus medidas lo corrigen."
+            "Your printer is off by \(ScalePrecision.percent(d)): that is normal and your measurements correct it."
         case .suspicious(let d):
-            "Se desvía un \(ScalePrecision.percent(d)): comprueba que imprimiste a tamaño real (100 %, sin «ajustar a la página») y vuelve a medir."
+            "Off by \(ScalePrecision.percent(d)): check that you printed at actual size (100%, without “fit to page”) and measure again."
         case .invalid(let m): m
         }
     }
 }
 
 extension CalibrationSheetInfo {
-    /// `nil` si falta alguna de las dos medidas.
+    /// `nil` if either of the two measurements is missing.
     public var printCheck: SheetPrintCheck? {
         guard isMeasured else { return nil }
         do { try validate() } catch { return .invalid(error.localizedDescription) }
@@ -45,54 +45,54 @@ extension CalibrationSheetInfo {
 }
 
 extension SheetPlacement {
-    /// Cuánto giró la hoja (y la pieza que va encima) entre dos colocaciones, como cambio de rumbo de `CaptureDome`
-    /// (grados, en (−180, 180]; + = como el rumbo, antihorario visto desde arriba).
+    /// How much the sheet (and the part on top of it) turned between two placements, as a change in `CaptureDome` heading
+    /// (degrees, in (−180, 180]; + = like the heading, counterclockwise seen from above).
     public func turnDegrees(since earlier: SheetPlacement) -> Double {
         CaptureDome.signedAzimuthDelta(from: 0, to: -(rotation - earlier.rotation) * 180 / .pi)
     }
 }
 
 extension CalibrationSheet {
-    /// Punto de la hoja (mm, origen en el centro, Y hacia arriba) en coordenadas normalizadas de la imagen de la hoja
-    /// (origen arriba a la izquierda), para dibujar encima A, B, C y D.
+    /// A point on the sheet (mm, origin at the center, Y up) in normalized coordinates of the sheet image (origin at the
+    /// top left), to draw A, B, C and D on top.
     public static func normalizedPoint(_ p: SIMD2<Double>, paper: Paper) -> CGPoint {
         let size = paper.sizeMillimeters
         return CGPoint(x: (size.width / 2 + p.x) / size.width, y: (size.height / 2 - p.y) / size.height)
     }
 
-    /// Hay hoja a la vista: basta un marcador suyo (su código `SCANIT1:` no lo lleva ningún otro QR). De cerca, con la
-    /// pieza llenando la imagen, a menudo solo se ve uno entero.
+    /// There is a sheet in view: one of its markers is enough (no other QR carries its `SCANIT1:` code). Up close, with the
+    /// part filling the image, often only one is seen whole.
     public static func isDetected(markerIDs: some Sequence<Int>) -> Bool {
         markerIDs.contains { id in markers.contains { $0.id == id } }
     }
 }
 
-// MARK: - Precisión de la escala
+// MARK: - Scale accuracy
 
-/// Precisión que cabe esperar de la escala con la que se exporta el STL, según de dónde salió.
+/// The accuracy to expect from the scale the STL is exported with, depending on where it came from.
 ///
-/// Son incertidumbres típicas (no garantías): la hoja medida con calibre ±0,2 %; sin medir, lo que se desvíe la
-/// impresora (±1,2 %); LiDAR ±0,5 %; ARKit ±1,5 % (la IMU); calibre en dos puntos del modelo ±0,5 mm sobre lo medido.
-/// Se suma lo que el propio cálculo diga de su dispersión.
+/// These are typical uncertainties (not guarantees): the sheet measured with calipers ±0.2%; unmeasured, however far off
+/// the printer is (±1.2%); LiDAR ±0.5%; ARKit ±1.5% (the IMU); calipers on two points of the model ±0.5 mm over what was
+/// measured. Whatever the calculation itself reports about its spread is added.
 public struct ScalePrecision: Sendable, Equatable {
     public var source: ScaleSource
-    /// Incertidumbre relativa (0.002 = 0,2 %).
+    /// Relative uncertainty (0.002 = 0.2%).
     public var relative: Double
-    /// De dónde sale, en una línea.
+    /// Where it comes from, in one line.
     public var basis: String
-    /// Mayor diferencia con otra fuente disponible (0.01 = 1 %).
+    /// Largest difference from another available source (0.01 = 1%).
     public var disagreement: Double?
-    /// La otra fuente se aparta más de lo que explican las incertidumbres de las dos (por encima de 2σ combinada).
+    /// The other source differs by more than both uncertainties explain (above 2σ combined).
     public var sourcesDisagree: Bool
 
-    /// Error esperado en milímetros sobre una longitud.
+    /// Expected error in millimeters over a length.
     public func millimeters(over length: Double) -> Double { length * relative }
 
-    /// «±0,2 % · ±0,2 mm en 109 mm».
+    /// "±0.2% · ±0.2 mm over 109 mm".
     public func describe(longestSide: Double?) -> String {
         let pct = Self.percent(relative)
         guard let longestSide, longestSide > 0 else { return "±\(pct)" }
-        return "±\(pct) · ±\(Self.mm(millimeters(over: longestSide))) en \(Self.mm(longestSide, decimals: 0))"
+        return "±\(pct) · ±\(Self.mm(millimeters(over: longestSide))) over \(Self.mm(longestSide, decimals: 0))"
     }
 
     public static func estimate(_ m: SessionManifest) -> ScalePrecision? {
@@ -104,78 +104,78 @@ public struct ScalePrecision: Sendable, Equatable {
         for other in m.availableScales where other.source != source && other.factor > 0 {
             let difference = abs(other.factor / effective - 1)
             disagreement = max(disagreement ?? 0, difference)
-            // ARKit (±1,5 %) frente a la hoja (±0,2 %) puede diferir un 1,2 % sin que nada esté mal; un 4 % ya no.
+            // ARKit (±1.5%) against the sheet (±0.2%) can differ by 1.2% with nothing wrong; by 4% it cannot.
             let otherRelative = uncertainty(of: other.source, in: m)?.relative ?? 0.015
             if difference > 2 * (relative * relative + otherRelative * otherRelative).squareRoot() { disagree = true }
         }
         return ScalePrecision(source: source, relative: relative, basis: basis, disagreement: disagreement, sourcesDisagree: disagree)
     }
 
-    /// Hasta dónde pueden diferir dos fuentes sin que nada esté mal: 2σ de las dos juntas (ARKit ±1,5 % y la hoja
-    /// ±0,2 % pueden diferir un 3 %; la hoja y el LiDAR, un 1,1 %).
+    /// How far two sources can differ with nothing wrong: 2σ of the two together (ARKit ±1.5% and the sheet ±0.2% can
+    /// differ by 3%; the sheet and LiDAR, by 1.1%).
     public static func expectedDifference(_ a: ScaleSource, _ b: ScaleSource, in m: SessionManifest) -> Double? {
         guard let ra = uncertainty(of: a, in: m)?.relative, let rb = uncertainty(of: b, in: m)?.relative else { return nil }
         return 2 * (ra * ra + rb * rb).squareRoot()
     }
 
-    /// Incertidumbre relativa típica de una fuente de escala y en qué se basa.
+    /// Typical relative uncertainty of a scale source and what it is based on.
     public static func uncertainty(of source: ScaleSource, in m: SessionManifest) -> (relative: Double, basis: String)? {
         switch source {
         case .none:
             return nil
         case .markers:
             guard let e = m.markerScale else { return nil }
-            // Lo que usó el cálculo, no lo que haya ahora en la sesión: medir la hoja después no mejora una escala ya hecha.
+            // What the calculation used, not what is in the session now: measuring the sheet afterwards does not improve a
+            // scale already computed.
             let measured = e.sheet.isMeasured
             let base = measured ? 0.002 : 0.012
             let claimed = (base * base + e.relativeMAD * e.relativeMAD).squareRoot()
-            // Comprobada con marcadores apartados: si el error medido es mayor que el supuesto, manda el medido.
+            // Checked with held-out markers: if the measured error is larger than the assumed one, the measured one wins.
             if let checks = e.checks, checks.scaleRMS > claimed {
-                return (checks.scaleRMS, (measured ? "Hoja medida" : "Hoja sin medir") + String(format: "; comprobada con %d par(es) de marcadores apartados", checks.pairs))
+                return (checks.scaleRMS, (measured ? "Measured sheet" : "Unmeasured sheet") + String(format: "; checked with %d pair(s) of held-out markers", checks.pairs))
             }
-            return (claimed, (measured ? "Hoja de calibración medida con calibre" : "Hoja de calibración sin medir (se asume impresión al 100 %)")
-                    + (e.checks.map { String(format: "; comprobada con %d par(es) de marcadores apartados (±%.2f %%)", $0.pairs, $0.scaleRMS * 100) } ?? ""))
+            return (claimed, (measured ? "Calibration sheet measured with calipers" : "Calibration sheet not measured (100% printing is assumed)")
+                    + (e.checks.map { String(format: "; checked with %d pair(s) of held-out markers (±%.2f%%)", $0.pairs, $0.scaleRMS * 100) } ?? ""))
         case .lidar:
             let sources = m.depthSourcesUsed.filter(\.isMetric)
-            let name = sources == [.truedepth] ? "Profundidad TrueDepth (infrarroja, cámara frontal)"
-                : sources.contains(.truedepth) ? "Profundidad LiDAR y TrueDepth" : "Profundidad LiDAR"
+            let name = sources == [.truedepth] ? "TrueDepth depth (infrared, front camera)"
+                : sources.contains(.truedepth) ? "LiDAR and TrueDepth depth" : "LiDAR depth"
             return (max(0.005, m.depthScale?.relativeMAD ?? 0.005), name)
         case .caliper:
             guard let c = m.calibration, c.measuredMillimeters > 0 else { return nil }
-            return (max(0.002, 0.5 / c.measuredMillimeters), "Calibre entre dos puntos (\(mm(c.measuredMillimeters, decimals: 1)))")
+            return (max(0.002, 0.5 / c.measuredMillimeters), "Calipers between two points (\(mm(c.measuredMillimeters, decimals: 1)))")
         case .arkit:
-            return (max(0.015, m.arkitScale?.relativeMAD ?? 0.015), "Trayectoria de ARKit (IMU del iPhone)")
+            return (max(0.015, m.arkitScale?.relativeMAD ?? 0.015), "ARKit trajectory (iPhone IMU)")
         }
     }
 
     public static func percent(_ r: Double) -> String {
-        String(format: "%.1f", r * 100).replacingOccurrences(of: ".", with: ",") + " %"
+        String(format: "%.1f%%", r * 100)
     }
 
     public static func mm(_ v: Double, decimals: Int? = nil) -> String {
         let d = decimals ?? (v < 1 ? 2 : 1)
-        return String(format: "%.\(d)f", v).replacingOccurrences(of: ".", with: ",") + " mm"
+        return String(format: "%.\(d)f mm", v)
     }
 }
 
-// MARK: - Dónde está la hoja (iPhone, antes de empezar)
+// MARK: - Where the sheet is (iPhone, before starting)
 
-/// La hoja sobre la mesa, en el mundo de ARKit: su centro (donde va la pieza) y la altura de la mesa.
+/// The sheet on the table, in the ARKit world: its center (where the part goes) and the table height.
 public struct SheetPlacement: Sendable, Equatable {
-    /// Centro de la hoja (m, mundo de ARKit; y = altura de la mesa).
+    /// Center of the sheet (m, ARKit world; y = table height).
     public var center: SIMD3<Double>
     public var tableHeight: Double
-    /// Giro de la hoja alrededor de la vertical (rad).
+    /// Turn of the sheet around the vertical (rad).
     public var rotation: Double
-    /// Error medio de los marcadores frente a la hoja colocada (m).
+    /// Mean error of the markers against the placed sheet (m).
     public var residual: Double
 }
 
 extension CalibrationSheet {
-    /// Coloca la hoja a partir de dónde cayeron sus marcadores en el mundo (rayos contra la mesa). Con la hoja tumbada
-    /// (z de la hoja = vertical del mundo) solo hay que averiguar el giro: x de la hoja → (cos θ, 0, sin θ) y
-    /// y de la hoja → (sin θ, 0, −cos θ). Hacen falta dos marcadores; `nil` si no cuadran (rayos que no dieron en la
-    /// mesa, hoja doblada).
+    /// Places the sheet from where its markers landed in the world (rays against the table). With the sheet lying flat
+    /// (sheet z = world vertical) only the turn has to be found: sheet x → (cos θ, 0, sin θ) and sheet y → (sin θ, 0, −cos
+    /// θ). Two markers are needed; `nil` if they do not add up (rays that did not hit the table, bent sheet).
     public static func place(markers world: [Int: SIMD3<Double>], maxResidual: Double = 0.015) -> SheetPlacement? {
         let pairs = world.compactMap { id, w in markers.first { $0.id == id }.map { (sheet: $0.center / 1000, world: w) } }
         guard pairs.count >= 2 else { return nil }

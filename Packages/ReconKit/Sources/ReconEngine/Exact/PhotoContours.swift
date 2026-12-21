@@ -5,31 +5,31 @@ import ImageIO
 import ScanCore
 import simd
 
-/// El contorno de la pieza en una foto, con precisión de fracción de píxel. La máscara dice por dónde va; el sitio exacto
-/// se busca en la foto a resolución completa, donde cambia el brillo entre la pieza y el fondo. Las máscaras se quedan a
-/// una fracción de milímetro del borde real, y con eso no se puede ajustar nada a décimas.
+/// The part's outline in a photo, with sub-pixel precision. The mask says where it roughly runs; the exact spot is searched
+/// for in the full-resolution photo, where the brightness changes between the part and the background. Masks stay a
+/// fraction of a millimeter off the real edge, and with that nothing can be fitted to tenths.
 public struct PhotoContour: Sendable {
     public struct Point: Sendable {
-        /// Píxeles de la foto entera (vertical).
+        /// Pixels of the whole photo (portrait).
         public var pixel: SIMD2<Double>
-        /// Hacia fuera de la pieza, en la imagen.
+        /// Outward from the part, in the image.
         public var normal: SIMD2<Double>
-        /// 1 si se encontró el borde en la foto; menos si solo hay máscara.
+        /// 1 if the edge was found in the photo; less if there is only the mask.
         public var weight: Double
     }
 
     public var index: Int
     public var points: [Point]
-    /// Cuánto se movió el borde respecto a la máscara (mediana, píxeles; + = la máscara se quedaba corta).
+    /// How far the edge moved from the mask (median, pixels; + = the mask fell short).
     public var maskShift: Double
-    /// Parte de los puntos con borde claro en la foto.
+    /// Share of the points with a clear edge in the photo.
     public var sharpFraction: Double
 
     nonisolated(unsafe) private static var cache: [String: PhotoContour] = [:]
     private static let lock = NSLock()
 
-    /// Contornos de todas las fotos activas con máscara de la pieza. Leer las fotos enteras tarda unos segundos: se
-    /// recuerdan mientras no cambien las máscaras.
+    /// Outlines of all active photos with a part mask. Reading the whole photos takes a few seconds: they are remembered as
+    /// long as the masks do not change.
     public static func load(folder: SessionFolder, manifest: SessionManifest, indices: Set<Int>, pointsPerPhoto: Int = 220) -> [PhotoContour] {
         let shots = manifest.activeShots.filter { indices.contains($0.index) && $0.hasPartMask }
         let ci = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
@@ -37,7 +37,7 @@ public struct PhotoContour: Sendable {
         _ = results.initialize(from: repeatElement(nil, count: shots.count))
         defer { results.deinitialize(); results.deallocate() }
         nonisolated(unsafe) let out = results
-        // De 6 en 6: cada foto entera ocupa unos 60 MB mientras se lee.
+        // 6 at a time: each whole photo takes up about 60 MB while being read.
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = min(6, ProcessInfo.processInfo.activeProcessorCount)
         for (i, shot) in shots.enumerated() {
@@ -65,7 +65,7 @@ public struct PhotoContour: Sendable {
     static func extract(index: Int, mask: SilhouetteCarve.Raster, photo: GrayPhoto, count: Int) -> PhotoContour {
         let w = mask.width, h = mask.height
         let scale = SIMD2(Double(photo.width) / Double(w), Double(photo.height) / Double(h))
-        // Donde la foto corta la pieza no hay borde de la pieza.
+        // Where the photo cuts off the part there is no part edge.
         let border = max(3, w / 90)
         var raw: [(SIMD2<Double>, SIMD2<Double>)] = []
         func v(_ x: Int, _ y: Int) -> Double { Double(mask.values[y * w + x]) }
@@ -76,7 +76,7 @@ public struct PhotoContour: Sendable {
                 guard (b > 127) != inside else { continue }
                 let t = (127.5 - a) / (b - a)
                 let p = SIMD2(Double(x) + 0.5 + Double(dx) * t, Double(y) + 0.5 + Double(dy) * t)
-                // Hacia dentro: donde pesa más la máscara alrededor.
+                // Inward: where the surrounding mask weighs more.
                 var g = SIMD2<Double>.zero
                 for oy in -4...4 { for ox in -4...4 where ox * ox + oy * oy <= 18 {
                     let qx = x + ox, qy = y + oy
@@ -88,7 +88,7 @@ public struct PhotoContour: Sendable {
             }
         } }
         guard raw.count > 40 else { return PhotoContour(index: index, points: [], maskShift: 0, sharpFraction: 0) }
-        // Repartidos por igual a lo largo del contorno: uno por casilla.
+        // Spread evenly along the outline: one per bin.
         let side = max(1.0, Double(raw.count) / 1.35 / Double(count))
         var taken: Set<SIMD2<Int32>> = []
         var points: [Point] = [], shifts: [Double] = []
@@ -107,7 +107,7 @@ public struct PhotoContour: Sendable {
     }
 }
 
-/// Foto entera en gris, vertical.
+/// Whole photo in gray, portrait.
 struct GrayPhoto {
     var width: Int, height: Int
     var values: [UInt8]
@@ -140,26 +140,26 @@ struct GrayPhoto {
             + (Double(values[o + width]) * (1 - fx) + Double(values[o + width + 1]) * fx) * fy
     }
 
-    /// Dónde está el borde respecto a `p` a lo largo de `n` (píxeles; + hacia fuera). `nil` si no hay un cambio claro.
+    /// Where the edge is relative to `p` along `n` (pixels; + outward). `nil` if there is no clear change.
     func edge(at p: SIMD2<Double>, normal n: SIMD2<Double>) -> Double? {
         let reach = max(8.0, Double(max(width, height)) / 340), step = 0.5, sigma = 1.6 / step, half = Int(3 * sigma)
-        // El perfil se pasa de largo lo que necesita el suavizado: se busca en todo el alcance.
+        // The profile extends past by what the smoothing needs: the whole range is searched.
         let m = Int(reach / step), wide = m + half, tangent = SIMD2(-n.y, n.x)
-        // Perfil promediado a lo largo del borde (quita ruido sin emborronarlo a través).
+        // Profile averaged along the edge (removes noise without blurring across it).
         let profile = (-wide...wide).map { k -> Double in
             var s = 0.0
             for t in -3...3 { s += at(p + n * (Double(k) * step) + tangent * Double(t)) }
             return s / 7
         }
-        // Derivada suavizada.
+        // Smoothed derivative.
         let kernel = (-half...half).map { Double($0) * exp(-Double($0 * $0) / (2 * sigma * sigma)) }
         let norm = zip(-half...half, kernel).map { Double($0) * $1 }.reduce(0, +)
         let slope = (0...(2 * m)).map { i -> Double in
             var s = 0.0
             for k in -half...half { s += profile[i + half + k] * kernel[k + half] }
-            return s / norm / step // niveles por píxel
+            return s / norm / step // levels per pixel
         }
-        // Gana el cambio más fuerte, con ventaja para el más cercano; luego, el máximo de ese mismo borde.
+        // The strongest change wins, with an advantage for the closest; then, the maximum of that same edge.
         var best = 0.0, at = -1
         for i in slope.indices {
             let d = Double(i - m) * step / reach, score = abs(slope[i]) * exp(-d * d * 1.4)
@@ -171,7 +171,7 @@ struct GrayPhoto {
             at = next
         }
         guard at > 0, at < 2 * m, abs(slope[at]) > 2.2 else { return nil }
-        // Que sea un escalón y no ruido: destaca sobre el resto del perfil.
+        // It has to be a step and not noise: it stands out over the rest of the profile.
         let others = slope.enumerated().filter { abs($0.offset - at) > Int(4 / step) }.map { abs($0.element) }.sorted()
         if let typical = others.isEmpty ? nil : others[others.count * 3 / 4], abs(slope[at]) < 2 * typical { return nil }
         let a = abs(slope[at - 1]), b = abs(slope[at]), c = abs(slope[at + 1]), den = a - 2 * b + c

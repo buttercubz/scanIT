@@ -150,10 +150,10 @@
 				};
 			};
 			buildConfigurationList = 7628E8A748B5F09BA65FA9BF /* Build configuration list for PBXProject "scanIT" */;
-			developmentRegion = es;
+			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
-				es,
+				en,
 				Base,
 			);
 			mainGroup = 8D3FC6DB5D0827F168A73277;
@@ -215,9 +215,9 @@
 				INFOPLIST_FILE = "Apps/Config/CaptureApp-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = scanIT;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSCameraUsageDescription = "scanIT usa la cámara trasera con foco, exposición y balance de blancos bloqueados para fotogrametría.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Para enviar las sesiones y la vista previa en vivo a ReconStudio en tu Mac por Wi‑Fi.";
-				INFOPLIST_KEY_NSMotionUsageDescription = "La gravedad y la orientación de cada foto ayudan a reconstruir y a guiar los anillos de captura.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "scanIT photographs the part with focus, exposure and white balance locked, to build its 3D model.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To send your scans and the live preview to ReconStudio on your Mac over Wi‑Fi.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "The gravity and orientation of each photo help rebuild the part and guide you around it.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -246,7 +246,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = ReconStudio;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Para recibir sesiones de fotogrametría y la vista previa en vivo desde scanIT en el iPhone.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To receive scans and the live preview from scanIT on the iPhone.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -300,7 +300,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = ReconStudio;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.graphics-design";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Para recibir sesiones de fotogrametría y la vista previa en vivo desde scanIT en el iPhone.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To receive scans and the live preview from scanIT on the iPhone.";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
@@ -318,9 +318,9 @@
 				INFOPLIST_FILE = "Apps/Config/CaptureApp-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = scanIT;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSCameraUsageDescription = "scanIT usa la cámara trasera con foco, exposición y balance de blancos bloqueados para fotogrametría.";
-				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Para enviar las sesiones y la vista previa en vivo a ReconStudio en tu Mac por Wi‑Fi.";
-				INFOPLIST_KEY_NSMotionUsageDescription = "La gravedad y la orientación de cada foto ayudan a reconstruir y a guiar los anillos de captura.";
+				INFOPLIST_KEY_NSCameraUsageDescription = "scanIT photographs the part with focus, exposure and white balance locked, to build its 3D model.";
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "To send your scans and the live preview to ReconStudio on your Mac over Wi‑Fi.";
+				INFOPLIST_KEY_NSMotionUsageDescription = "The gravity and orientation of each photo help rebuild the part and guide you around it.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIFileSharingEnabled = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

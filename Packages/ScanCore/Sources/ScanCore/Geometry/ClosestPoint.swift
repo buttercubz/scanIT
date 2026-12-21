@@ -1,9 +1,8 @@
 import Foundation
 import simd
 
-/// Punto más cercano de una malla a un punto cualquiera (rejilla de triángulos). Sirve para llevar una malla encima de
-/// otra casi igual: la textura de las fotos sobre la pieza que se imprime, para que todas las vistas enseñen la misma
-/// superficie.
+/// Closest point of a mesh to any given point (triangle grid). Used to lay one mesh over another almost identical one: the
+/// texture from the photos over the printed part, so that all views show the same surface.
 public struct ClosestPointGrid: Sendable {
     public struct Hit: Sendable, Equatable {
         public var point: SIMD3<Double>
@@ -15,13 +14,13 @@ public struct ClosestPointGrid: Sendable {
     let indices: [UInt32]
     let cell: Double
     let origin: SIMD3<Double>
-    /// Celdas por eje. Los triángulos de la celda `i` son `items[starts[i]..<starts[i + 1]]`: seguidos en memoria y sin diccionario
-    /// (se consulta millones de veces al pintar una pieza).
+    /// Cells per axis. The triangles of cell `i` are `items[starts[i]..<starts[i + 1]]`: contiguous in memory and without a
+    /// dictionary (it is queried millions of times when painting a part).
     let size: SIMD3<Int32>
     let starts: [Int32]
     let items: [Int32]
 
-    /// `cell`: lado de la rejilla; por defecto, el doble de la arista media.
+    /// `cell`: grid side; by default, twice the average edge.
     public init(positions: [SIMD3<Double>], indices: [UInt32], cell: Double? = nil) {
         self.positions = positions
         self.indices = indices
@@ -38,7 +37,7 @@ public struct ClosestPointGrid: Sendable {
         var side = cell ?? max(2 * mean, extent / 400, 1e-9)
         let origin = positions.isEmpty ? SIMD3<Double>.zero : lo
         func count(_ side: Double) -> SIMD3<Int32> { positions.isEmpty ? SIMD3(repeating: 1) : Self.key(hi, origin: origin, cell: side) &+ 1 }
-        // Tope de memoria (16 MB): una pieza enorme con triángulos diminutos usa celdas algo mayores.
+        // Memory cap (16 MB): a huge part with tiny triangles uses somewhat larger cells.
         while Double(count(side).x) * Double(count(side).y) * Double(count(side).z) > 4_000_000 { side *= 1.25 }
         let size = count(side)
         (self.cell, self.origin, self.size) = (side, origin, size)
@@ -61,7 +60,7 @@ public struct ClosestPointGrid: Sendable {
         return SIMD3(Int32(q.x.rounded(.down)), Int32(q.y.rounded(.down)), Int32(q.z.rounded(.down)))
     }
 
-    /// El punto de la malla más cercano a `p` a menos de `maxDistance`, o `nil`.
+    /// The mesh point closest to `p` within `maxDistance`, or `nil`.
     public func closest(to p: SIMD3<Double>, maxDistance: Double) -> Hit? {
         guard !items.isEmpty else { return nil }
         let center = Self.key(p, origin: origin, cell: cell), last = size &- 1
@@ -73,7 +72,7 @@ public struct ClosestPointGrid: Sendable {
                 func visit(_ x: Int32, _ y: Int32, _ z: Int32) {
                     let i = (Int(x) * Int(size.y) + Int(y)) * Int(size.z) + Int(z), from = Int(starts[i]), to = Int(starts[i + 1])
                     guard from < to else { return }
-                    // Una celda más lejos que lo ya encontrado no puede mejorar nada.
+                    // A cell farther than what has already been found cannot improve anything.
                     let low = SIMD3<Double>(Double(x), Double(y), Double(z))
                     let gap = simd_max(simd_max(low - local, local - low - 1), .zero)
                     guard simd_length_squared(gap) * cell * cell <= best * best * (1 + 1e-9) + 1e-18 else { return }
@@ -85,7 +84,7 @@ public struct ClosestPointGrid: Sendable {
                     }
                 }
                 for r in 0...rings {
-                    // Con un punto ya encontrado más cerca que lo que queda por mirar, no hace falta seguir.
+                    // With a point already found closer than what is left to check, there is no need to go on.
                     if bestTriangle >= 0, best < Double(r - 1) * cell { break }
                     let lo = center &- r, hi = center &+ r
                     let (x0, x1) = (max(lo.x, 0), min(hi.x, last.x)), (y0, y1) = (max(lo.y, 0), min(hi.y, last.y)), (z0, z1) = (max(lo.z, 0), min(hi.z, last.z))
@@ -99,7 +98,7 @@ public struct ClosestPointGrid: Sendable {
                             }
                         } }
                     }
-                    // Ya se ha mirado toda la rejilla.
+                    // The whole grid has already been checked.
                     if lo.x <= 0, lo.y <= 0, lo.z <= 0, hi.x >= last.x, hi.y >= last.y, hi.z >= last.z { break }
                 }
                 return bestTriangle < 0 ? nil : Hit(point: bestPoint, distance: best, triangle: bestTriangle)
@@ -107,7 +106,7 @@ public struct ClosestPointGrid: Sendable {
         } }
     }
 
-    /// Punto más cercano de un triángulo (Ericson, «Real-Time Collision Detection», 5.1.5).
+    /// Closest point of a triangle (Ericson, "Real-Time Collision Detection", 5.1.5).
     public static func closestOnTriangle(_ p: SIMD3<Double>, _ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>) -> SIMD3<Double> {
         let ab = b - a, ac = c - a, ap = p - a
         let d1 = simd_dot(ab, ap), d2 = simd_dot(ac, ap)

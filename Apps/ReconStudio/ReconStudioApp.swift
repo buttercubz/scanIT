@@ -4,7 +4,7 @@ import SwiftUI
 @main
 enum Main {
     static func main() {
-        // Conectada a una IA, la app se arranca como servidor MCP («ReconStudio mcp») y no abre ventanas.
+        // Connected to an AI, the app is launched as an MCP server ("ReconStudio mcp") and opens no windows.
         ReconStudioMain.serveMCPIfAsked()
         ReconStudioApp.main()
     }

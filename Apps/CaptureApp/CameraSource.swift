@@ -3,7 +3,7 @@ import CoreGraphics
 import CoreVideo
 import ScanCore
 
-/// Profundidad LiDAR de una toma, lista para escribir en `depth/NNNN_depth.tif` (float32 en metros, vertical).
+/// LiDAR depth of one shot, ready to write to `depth/NNNN_depth.tif` (float32 in meters, portrait).
 struct CapturedDepth: @unchecked Sendable {
     enum Storage {
         case buffer(CVPixelBuffer)
@@ -11,9 +11,9 @@ struct CapturedDepth: @unchecked Sendable {
     }
 
     var storage: Storage
-    /// Intrínsecos referidos a la imagen vertical.
+    /// Intrinsics referred to the portrait image.
     var intrinsics: CameraIntrinsics?
-    /// `absolute` o `relative`, como la da la cámara.
+    /// `absolute` or `relative`, as the camera reports it.
     var accuracy: String? = nil
 
     func write(to url: URL) throws {
@@ -25,27 +25,27 @@ struct CapturedDepth: @unchecked Sendable {
     }
 }
 
-/// Foto capturada lista para guardar.
+/// Captured photo ready to save.
 struct CapturedPhoto: @unchecked Sendable {
     var fileData: Data
     /// `heic`, `dng` o `jpg`.
     var fileExtension: String
-    /// BGRA reducido (~1024 px) para la puntuación de nitidez en vivo.
+    /// Downscaled BGRA (~1024 px) for the live sharpness score.
     var preview: CVPixelBuffer?
-    /// Alternativa a `preview` cuando la foto ya existe como imagen (cámara simulada).
+    /// Alternative to `preview` when the photo already exists as an image (simulated camera).
     var previewImage: CGImage? = nil
     var depth: CapturedDepth?
-    /// Tamaño de la foto ya girada a vertical.
+    /// Size of the photo already rotated to portrait.
     var uprightSize: PixelSize
-    /// Intrínsecos conocidos aunque no haya profundidad (cámara simulada).
+    /// Known intrinsics even without depth (simulated camera).
     var intrinsics: CameraIntrinsics?
-    /// Exposición real de la foto (s), de sus metadatos: para saber si el bloqueo se respetó.
+    /// Actual exposure of the photo (s), from its metadata: to know whether the lock was honored.
     var exposureSeconds: Double? = nil
 }
 
 extension CapturedDepth {
-    /// Distancia a la pieza (m) en una foto de la frontal. Según el iPhone el mapa viene en metros o en disparidad: a
-    /// menos de 80 cm los metros son < 0,8 y la disparidad > 1,4.
+    /// Distance to the part (m) in a front-camera photo. Depending on the iPhone the map comes in meters or in disparity:
+    /// closer than 80 cm, meters are < 0.8 and disparity > 1.4.
     func partDistance() -> Double? {
         let values: [Float], width: Int, height: Int
         switch storage {
@@ -81,19 +81,19 @@ enum CameraError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .noCamera: "No hay cámara trasera disponible"
-        case .notAuthorized: "Sin permiso de cámara: actívalo en Ajustes"
-        case .configuration(let m): "No se pudo configurar la cámara: \(m)"
-        case .captureFailed(let m): "La captura falló: \(m)"
+        case .noCamera: "No rear camera available"
+        case .notAuthorized: "No camera permission: turn it on in Settings"
+        case .configuration(let m): "Couldn't configure the camera: \(m)"
+        case .captureFailed(let m): "Capture failed: \(m)"
         }
     }
 }
 
 enum DepthSupport: Sendable, Equatable {
     case none
-    /// Cada foto de 48 MP trae su profundidad.
+    /// Every 48 MP photo carries its depth.
     case perPhoto
-    /// La profundidad solo sale a menor resolución: se intercalan tomas con LiDAR.
+    /// Depth only comes out at a lower resolution: LiDAR shots are interleaved.
     case alternating
 }
 
@@ -108,21 +108,21 @@ struct CameraConfiguration: Sendable {
     var isSimulated = false
 }
 
-/// Gravedad, rumbo y quietud del teléfono en un instante.
+/// Gravity, heading and stillness of the phone at one instant.
 struct MotionSnapshot: Sendable, Equatable {
     var gravity: Vector3
-    /// Rumbo de la cámara sobre el plano horizontal, [0, 360).
+    /// Camera heading on the horizontal plane, [0, 360).
     var headingDegrees: Double
-    /// Elevación de la cámara trasera sobre el horizonte (negativo = picado).
+    /// Elevation of the rear camera above the horizon (negative = looking down).
     var elevationDegrees: Double
-    /// Módulo de la velocidad angular (rad/s).
+    /// Magnitude of the angular velocity (rad/s).
     var rotationRate: Double
-    /// Módulo de la aceleración del usuario (g).
+    /// Magnitude of the user acceleration (g).
     var acceleration: Double
 }
 
-/// Origen de las fotos: la cámara real (`CameraController`) o la simulada del simulador de iOS.
-/// Lo que le pasa a la cámara por su cuenta (otra app la usa, el iPhone se calienta).
+/// Source of the photos: the real camera (`CameraController`) or the simulated one of the iOS simulator. What happens to
+/// the camera on its own (another app uses it, the iPhone heats up).
 enum CameraStatus: Sendable, Equatable {
     case interrupted(String)
     case resumed
@@ -130,35 +130,35 @@ enum CameraStatus: Sendable, Equatable {
 }
 
 protocol CameraSource: AnyObject, Sendable {
-    /// Sesión de AVFoundation para la capa de vista previa; `nil` si la vista previa llega como imágenes.
+    /// AVFoundation session for the preview layer; `nil` if the preview arrives as images.
     var captureSession: AVCaptureSession? { get }
     var hasLiDAR: Bool { get }
 
-    /// `useStereo`: sin LiDAR, la cámara doble (principal + gran angular) con profundidad por disparidad.
-    /// `useTrueDepth`: la cámara frontal de Face ID con su profundidad infrarroja (gana a las otras dos).
+    /// `useStereo`: without LiDAR, the dual camera (main + wide-angle) with depth from disparity. `useTrueDepth`: the Face
+    /// ID front camera with its infrared depth (takes precedence over the other two).
     func configure(useLiDAR: Bool, useStereo: Bool, useTrueDepth: Bool) async throws -> CameraConfiguration
-    /// La cámara frontal de Face ID (TrueDepth) existe.
+    /// The Face ID front camera (TrueDepth) exists.
     var hasTrueDepth: Bool { get }
-    /// El iPhone tiene dos cámaras traseras que dan profundidad juntas (y no tiene LiDAR).
+    /// The iPhone has two rear cameras that give depth together (and has no LiDAR).
     var hasStereo: Bool { get }
     func start()
     func stop()
     func focus(at devicePoint: CGPoint)
-    /// Mide exposición y foco en el centro de la imagen (la pieza) y espera a que se asienten, antes de bloquear.
+    /// Meters exposure and focus at the center of the image (the part) and waits for them to settle, before locking.
     func meterCenter() async
     func lockOptics() async throws -> LockedCameraParameters
     func unlockOptics()
     func capture(mode: CaptureMode, depthShot: Bool) async throws -> CapturedPhoto
 
-    /// Fotogramas pequeños (≤ 640 px, ya en vertical) para el enlace en vivo con el Mac.
-    /// `nil` desactiva la entrega; la cámara real solo añade la salida de vídeo cuando hay alguien escuchando.
+    /// Small frames (≤ 640 px, already in portrait) for the live link with the Mac. `nil` turns delivery off; the real
+    /// camera only adds the video output when someone is listening.
     func setPreviewHandler(_ handler: (@Sendable (CGImage) -> Void)?)
 
-    /// Movimiento sintético (cámara simulada). La cámara real devuelve `nil` y se usa CoreMotion.
+    /// Synthetic motion (simulated camera). The real camera returns `nil` and CoreMotion is used.
     func simulatedMotion() -> MotionSnapshot?
-    /// Anillo elegido en la interfaz (la cámara simulada orbita a esa altura).
+    /// Ring chosen in the interface (the simulated camera orbits at that height).
     func setRing(_ ring: CaptureRing)
-    /// Avisos de interrupción y de calor.
+    /// Interruption and heat notices.
     func setStatusHandler(_ handler: (@Sendable (CameraStatus) -> Void)?)
 }
 

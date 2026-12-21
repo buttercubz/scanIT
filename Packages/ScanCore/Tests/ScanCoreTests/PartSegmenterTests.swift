@@ -5,9 +5,9 @@ import simd
 import Testing
 @testable import ScanCore
 
-@Suite("Silueta de la pieza (no de la hoja)")
+@Suite("Silhouette of the part (not of the sheet)")
 struct PartSegmenterTests {
-    /// Máscara de 100 × 100 a partir de una condición sobre (x, y) normalizados.
+    /// 100 × 100 mask from a condition on normalized (x, y).
     func mask(_ inside: (Double, Double) -> Bool) -> LiveObjectMask {
         var v = [UInt8](repeating: 0, count: 100 * 100)
         for y in 0..<100 { for x in 0..<100 where inside((Double(x) + 0.5) / 100, (Double(y) + 0.5) / 100) { v[y * 100 + x] = 255 } }
@@ -20,43 +20,43 @@ struct PartSegmenterTests {
 
     @Test func cropOrder() {
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
-        // Con región: holgado, ajustado y, si no, la foto entera.
+        // With a region: loose, tight and, failing that, the whole photo.
         let region = CGRect(x: 0.4, y: 0.3, width: 0.1, height: 0.2)
         let c = PartSegmenter.candidates(for: .init(region: region))
         #expect(c.map(\.method) == [.region, .region, .whole])
         #expect(c[0].crop.contains(region) && c[1].crop.contains(region))
         #expect(c[0].crop.width > c[1].crop.width)
         #expect(c[2].crop == unit)
-        // Con punto de enfoque: la foto entera primero (sin hoja es lo mejor) y luego dos cuadrados a su alrededor.
+        // With a focus point: the whole photo first (without a sheet it is best) and then two squares around it.
         let f = PartSegmenter.candidates(for: .init(focus: CGPoint(x: 0.5, y: 0.5)))
         #expect(f.map(\.method) == [.whole, .focus, .focus])
         #expect(f[1].crop.contains(CGPoint(x: 0.5, y: 0.5)) && f[1].crop.width > f[2].crop.width)
         #expect(PartSegmenter.candidates(for: .init()).map(\.method) == [.whole])
-        // Junto al borde, el recorte se desplaza hacia dentro sin encogerse ni salirse.
+        // Next to the edge, the crop shifts inward without shrinking or going out.
         let edge = PartSegmenter.expand(CGRect(x: 0.95, y: 0.0, width: 0.04, height: 0.1), factor: 1.6, minSide: 0.3)
         #expect(abs(edge.width - 0.3) < 1e-9 && abs(edge.maxX - 1) < 1e-9 && edge.minY == 0)
     }
 
     @Test func sheetInACropIsBackground() {
-        // Dentro de un recorte, la hoja se sale por los cuatro lados; la pieza es una mancha en el centro.
+        // Inside a crop, the sheet runs off all four sides; the part is a blob in the center.
         let sheet = PartSegmenter.InstanceStats(mask: mask { x, y in !(x > 0.4 && x < 0.6 && y > 0.3 && y < 0.7) },
                                                 instance: 1, hint: .init())
         let part = PartSegmenter.InstanceStats(mask: box(0.42, 0.32, 0.58, 0.68), instance: 2, hint: .init())
         #expect(sheet.isSupport(cropped: true))
         #expect(!part.isSupport(cropped: true))
         #expect(PartSegmenter.select([sheet, part], cropped: true, hint: .init()) == [1])
-        // Solo la hoja: no hay pieza (se prueba el siguiente recorte).
+        // Only the sheet: there is no part (the next crop is tried).
         #expect(PartSegmenter.select([sheet], cropped: true, hint: .init()) == nil)
     }
 
     @Test func sheetCodesRejectTheWholeImageSilhouette() {
-        // Foto entera: hoja y pieza son una sola instancia; contiene los códigos de la hoja, así que es la hoja.
+        // Whole photo: sheet and part are a single instance; it contains the sheet codes, so it is the sheet.
         let codes = [CGPoint(x: 0.2, y: 0.6), CGPoint(x: 0.8, y: 0.6), CGPoint(x: 0.5, y: 0.9)]
         let hint = PartSegmenter.Hint(focus: CGPoint(x: 0.5, y: 0.5), background: codes)
         let sheetAndPart = PartSegmenter.InstanceStats(mask: box(0.1, 0.4, 0.9, 0.95), instance: 1, hint: hint)
         #expect(sheetAndPart.backgroundHits == 3)
         #expect(PartSegmenter.select([sheetAndPart], cropped: false, hint: hint) == nil)
-        // Sin códigos a la vista (y en la foto entera) se acepta: es lo que había antes.
+        // With no codes in view (and in the whole photo) it is accepted: it is what there was before.
         let plain = PartSegmenter.InstanceStats(mask: box(0.1, 0.4, 0.9, 0.95), instance: 1, hint: .init(focus: hint.focus))
         #expect(PartSegmenter.select([plain], cropped: false, hint: .init(focus: hint.focus)) == [0])
     }
@@ -65,7 +65,7 @@ struct PartSegmenterTests {
         let region = CGRect(x: 0.3, y: 0.3, width: 0.4, height: 0.4)
         let hint = PartSegmenter.Hint(region: region)
         let body = PartSegmenter.InstanceStats(mask: box(0.35, 0.35, 0.6, 0.65), instance: 1, hint: hint)
-        // Un cable que sale de la región sigue siendo de la pieza si buena parte queda dentro.
+        // A cable leaving the region still belongs to the part if a good portion stays inside.
         let cable = PartSegmenter.InstanceStats(mask: box(0.55, 0.2, 0.75, 0.4), instance: 2, hint: hint)
         let other = PartSegmenter.InstanceStats(mask: box(0.02, 0.02, 0.15, 0.15), instance: 3, hint: hint)
         #expect(body.insideRegion == 1)
@@ -84,7 +84,7 @@ struct PartSegmenterTests {
     }
 
     @Test func aPartLeavingTheCropIsCut() {
-        // Toca el borde izquierdo con un hilo (un cable): cuenta como cortada, no como apoyo.
+        // Touches the left edge with a thread (a cable): counts as cut off, not as a support.
         let thin = PartSegmenter.InstanceStats(mask: mask { x, y in (x > 0.4 && x < 0.6 && y > 0.4 && y < 0.6) || (y > 0.49 && y < 0.51 && x < 0.5) },
                                                instance: 1, hint: .init())
         #expect(thin.touched == [.left])
@@ -122,27 +122,27 @@ struct PartSegmenterTests {
     }
 
     @Test func shotCameraMatchesTheUprightPhoto() throws {
-        // Cámara en el origen mirando a −Z (ejes de ARKit del sensor). Foto vertical 300 × 400 girada a la derecha.
+        // Camera at the origin looking at −Z (ARKit axes of the sensor). 300 × 400 portrait photo rotated to the right.
         let k = CameraIntrinsics(fx: 300, fy: 300, cx: 150, cy: 200, referenceSize: PixelSize(width: 300, height: 400))
         let portrait = ShotCamera(cameraToWorld: matrix_identity_double4x4, intrinsics: k, size: PixelSize(width: 300, height: 400))
         let ahead = try #require(portrait.project([0, 0, -1]))
         #expect(abs(ahead.x - 150) < 1e-9 && abs(ahead.y - 200) < 1e-9)
-        // +Y del sensor (arriba en horizontal) es +u (derecha) en la foto vertical; +X del sensor es +v (abajo).
+        // Sensor +Y (up in landscape) is +u (right) in the portrait photo; sensor +X is +v (down).
         let up = try #require(portrait.project([0, 0.1, -1]))
         #expect(up.x > 150 && abs(up.y - 200) < 1e-9)
         let right = try #require(portrait.project([0.1, 0, -1]))
         #expect(right.y > 200 && abs(right.x - 150) < 1e-9)
         #expect(portrait.project([0, 0, 1]) == nil)
-        // Foto horizontal (sin girar): la convención de siempre.
+        // Landscape photo (not rotated): the usual convention.
         let kl = CameraIntrinsics(fx: 300, fy: 300, cx: 200, cy: 150, referenceSize: PixelSize(width: 400, height: 300))
         let landscape = ShotCamera(cameraToWorld: matrix_identity_double4x4, intrinsics: kl, size: PixelSize(width: 400, height: 300))
         let l = try #require(landscape.project([0.1, 0.1, -1]))
         #expect(l.x > 200 && l.y < 150)
-        // El cilindro de la pieza delante de la cámara: su caja contiene el centro de la foto y no se sale.
+        // The part cylinder in front of the camera: its box contains the center of the photo and does not go outside it.
         let region = try #require(portrait.region(center: [0, 0, -0.5], radius: 0.03, bottom: -0.05, top: 0.05))
         #expect(region.contains(CGPoint(x: 0.5, y: 0.5)))
         #expect(region.width < 0.5 && region.height < 0.5)
-        // Detrás de la cámara: no hay región.
+        // Behind the camera: there is no region.
         #expect(portrait.region(center: [0, 0, 0.5], radius: 0.03, bottom: -0.05, top: 0.05) == nil)
     }
 }

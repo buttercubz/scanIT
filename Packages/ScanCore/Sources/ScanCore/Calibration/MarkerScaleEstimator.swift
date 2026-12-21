@@ -1,46 +1,47 @@
 import Foundation
 import simd
 
-/// Escala métrica a partir de la hoja de calibración: guardada en `session.json`.
+/// Metric scale from the calibration sheet: saved in `session.json`.
 public struct MarkerScaleEstimate: Codable, Sendable, Equatable {
-    /// Mismo significado que en el resto del proyecto: mm = coordenada_modelo_m × 1000 × factor.
+    /// Same meaning as in the rest of the project: mm = model_coordinate_m × 1000 × factor.
     public var factor: Double
-    /// Dispersión de los cocientes por pares de marcadores (0.001 = 0,1 %).
+    /// Spread of the ratios over marker pairs (0.001 = 0.1%).
     public var relativeMAD: Double
     public var markersUsed: Int
     public var sightingsUsed: Int
     public var shotsUsed: Int
     public var reprojectionRMSPixels: Double
-    /// Error de los centros triangulados frente a la hoja, tras alinear (mm).
+    /// Error of the triangulated centers against the sheet, after aligning (mm).
     public var residualRMSMillimeters: Double
     public var residualMaxMillimeters: Double
-    /// Escala de la hoja vista en horizontal frente a vertical, − 1 (−0,007 = el eje horizontal mide un 0,7 % menos).
-    /// Si no es ≈ 0 delata una impresión no medida (impresoras que escalan cada eje distinto) o una hoja doblada.
+    /// Scale of the sheet seen horizontally versus vertically, − 1 (−0.007 = the horizontal axis measures 0.7% less). If it
+    /// is not ≈ 0 it betrays an unmeasured print (printers that scale each axis differently) or a bent sheet.
     public var anisotropy: Double?
-    /// Focal / lado largo de la imagen.
+    /// Focal length / long side of the image.
     public var focalNormalized: Double
-    /// "known" si todas las tomas traían intrínsecos (p. ej. las de LiDAR), "estimated" si se estimó.
+    /// "known" if all shots carried intrinsics (e.g. LiDAR ones), "estimated" if it was estimated.
     public var focalSource: String
     public var convention: CameraAxisConvention
     public var sheet: CalibrationSheetInfo
-    /// Similitud modelo → hoja: p_hoja(mm) = R · (1000 · factor · p_modelo) + t.
+    /// Similarity model → sheet: p_sheet(mm) = R · (1000 · factor · p_model) + t.
     public var sheetRotation: [Double]
     public var sheetTranslationMillimeters: [Double]
     public var estimatedAt: Date
-    /// Puntos de chequeo: la escala calculada apartando marcadores y medida con ellos (error real, no supuesto).
+    /// Check points: the scale computed with markers held out and measured with them (real error, not assumed).
     public var checks: CheckPoints?
 
     public struct CheckPoints: Codable, Sendable, Equatable {
-        /// Pares de marcadores opuestos apartados y comprobados.
+        /// Pairs of opposite markers held out and checked.
         public var pairs: Int
-        /// Error relativo de la distancia entre los dos apartados de cada par (medida / real − 1), en el orden de `pairIDs`.
+        /// Relative error of the distance between the two held-out markers of each pair (measured / real − 1), in `pairIDs`
+        /// order.
         public var scaleErrors: [Double]
         public var pairIDs: [[Int]]
-        /// Error de posición de cada marcador apartado frente a su sitio en la hoja (mm).
+        /// Position error of each held-out marker against its place on the sheet (mm).
         public var positionRMSMillimeters: Double
         public var positionMaxMillimeters: Double
 
-        /// Error de escala típico comprobado (RMS de los pares).
+        /// Typical checked scale error (RMS of the pairs).
         public var scaleRMS: Double { scaleErrors.isEmpty ? 0 : (scaleErrors.map { $0 * $0 }.reduce(0, +) / Double(scaleErrors.count)).squareRoot() }
         public var scaleMax: Double { scaleErrors.map(abs).max() ?? 0 }
     }
@@ -50,17 +51,17 @@ public struct MarkerScaleEstimate: Codable, Sendable, Equatable {
     }
 }
 
-/// Lo que se vio de la hoja en una toma.
+/// What was seen of the sheet in a shot.
 public struct MarkerObservation: Sendable {
     public var shotIndex: Int
     public var pose: CameraPose
-    /// Tamaño de la imagen vertical en la que se detectó.
+    /// Size of the upright image in which it was detected.
     public var imageSize: PixelSize
-    /// Intrínsecos conocidos (tomas con LiDAR); `nil` = se estiman.
+    /// Known intrinsics (shots with LiDAR); `nil` = they are estimated.
     public var intrinsics: CameraIntrinsics?
-    /// Centro de cada marcador en píxeles.
+    /// Center of each marker in pixels.
     public var centers: [Int: SIMD2<Double>]
-    /// Esquinas de cada marcador en píxeles (arriba izquierda, arriba derecha, abajo derecha, abajo izquierda del código).
+    /// Corners of each marker in pixels (top left, top right, bottom right, bottom left of the code).
     public var corners: [Int: [SIMD2<Double>]]
 
     public init(shotIndex: Int, pose: CameraPose, imageSize: PixelSize, intrinsics: CameraIntrinsics?, centers: [Int: SIMD2<Double>],
@@ -74,29 +75,30 @@ public struct MarkerObservation: Sendable {
     }
 }
 
-/// Triangula los centros de los marcadores con las poses de RealityKit y los alinea con su posición conocida en la hoja.
+/// Triangulates the marker centers with the RealityKit poses and aligns them with their known position on the sheet.
 ///
-/// 1. Para cada convención de ejes y focal candidata se triangula cada marcador (mínimos cuadrados de rayos)
-///    con rechazo de vistas atípicas, y se mide el error de reproyección.
-/// 2. La focal se estima por búsqueda áurea si no hay intrínsecos (iPhone sin LiDAR).
-/// 3. Similitud de Horn (rotación + escala + traslación) entre centros triangulados y la hoja, con rechazo de atípicos.
-/// 4. Ajuste conjunto (Levenberg–Marquardt) que impone la geometría exacta de la hoja: pose y escala de la hoja y focal
-///    a la vez, minimizando la reproyección en todas las vistas. Triangular cada marcador suelto deja la focal casi
-///    indeterminada (y un 1 % de focal es ~1 % de escala); con la hoja como cuerpo rígido queda bien fijada.
+/// 1. For each candidate axis convention and focal length, each marker is triangulated (least squares of rays) with
+///    rejection of outlier views, and the reprojection error is measured.
+/// 2. The focal length is estimated by golden-section search if there are no intrinsics (iPhone without LiDAR).
+/// 3. Horn similarity (rotation + scale + translation) between the triangulated centers and the sheet, with outlier
+///    rejection.
+/// 4. Joint fit (Levenberg–Marquardt) that enforces the exact geometry of the sheet: sheet pose and scale and focal length
+///    at once, minimizing reprojection across all views. Triangulating each marker on its own leaves the focal length
+///    almost undetermined (and 1% of focal length is ~1% of scale); with the sheet as a rigid body it is well pinned down.
 ///
-/// Da la escala, el error residual en mm y el plano de la hoja (para apoyar el STL como en la captura).
+/// Gives the scale, the residual error in mm and the sheet plane (to rest the STL as in the capture).
 public enum MarkerScaleEstimator {
     public struct Options: Sendable {
         public var minViewsPerMarker = 2
         public var minMarkers = 3
-        /// Ángulo mínimo entre rayos de un marcador para triangular con fiabilidad.
+        /// Minimum angle between the rays of a marker to triangulate reliably.
         public var minRayAngleDegrees = 4.0
         public var outlierPixels = 4.0
-        /// Intervalo de búsqueda de la focal normalizada (focal / lado largo).
+        /// Search interval for the normalized focal length (focal length / long side).
         public var focalRange: ClosedRange<Double> = 0.4...1.6
         public var initialFocal: Double?
-        /// Peso de las esquinas de cada QR en el ajuste conjunto (0 = solo los centros). Las de Vision no tienen sesgo pero
-        /// son más ruidosas que el centro (que es el cruce de sus diagonales).
+        /// Weight of each QR's corners in the joint fit (0 = centers only). Vision's corners have no bias but are noisier
+        /// than the center (which is the intersection of their diagonals).
         public var cornerWeight = 0.5
 
         public init() {}
@@ -110,18 +112,18 @@ public enum MarkerScaleEstimator {
         public var errorDescription: String? {
             switch self {
             case .collinearMarkers:
-                "Los marcadores localizados están en línea recta: no definen el plano de la hoja. Añade fotos en las que se vean marcadores de otro lado de la hoja."
+                "The located markers are in a straight line: they do not define the plane of the sheet. Add photos that show markers from another side of the sheet."
             case .notEnoughMarkers(let n):
-                "Solo se pudieron situar \(n) marcadores de la hoja (hacen falta 3, vistos en al menos 2 fotos cada uno)."
+                "Only \(n) sheet markers could be located (3 are needed, each seen in at least 2 photos)."
             case .camerasBelowSheet:
-                "La geometría de la hoja sale invertida: revisa que la hoja estuviera plana y quieta."
+                "The sheet geometry comes out mirrored: check that the sheet was flat and still."
             }
         }
     }
 
     public struct Result: Sendable {
         public var estimate: MarkerScaleEstimate
-        /// Centros triangulados (coordenadas del modelo) y su error frente a la hoja (mm).
+        /// Triangulated centers (model coordinates) and their error against the sheet (mm).
         public var markerPositions: [Int: SIMD3<Double>]
         public var markerResidualsMillimeters: [Int: Double]
     }
@@ -130,7 +132,8 @@ public enum MarkerScaleEstimator {
                                 options: Options = Options()) throws -> Result {
         try sheet.validate()
         let allHaveIntrinsics = !observations.isEmpty && observations.allSatisfy { $0.intrinsics != nil }
-        // En modo LiDAR alterno solo algunas tomas traen intrínsecos: su focal es mejor punto de partida que el EXIF.
+        // In alternating LiDAR mode only some shots carry intrinsics: their focal length is a better starting point than
+        // EXIF.
         let knownFocals = observations.compactMap { o -> Double? in
             guard let k = o.intrinsics?.scaled(to: o.imageSize) else { return nil }
             return k.fx / Double(max(o.imageSize.width, o.imageSize.height))
@@ -140,7 +143,7 @@ public enum MarkerScaleEstimator {
         for convention in CameraAxisConvention.allCases {
             let fn: Double
             if allHaveIntrinsics {
-                // Focal conocida: solo se informa (normalizada por el lado largo).
+                // Known focal length: it is only reported (normalized by the long side).
                 fn = median(observations.map { o -> Double in
                     let k = o.intrinsics!.scaled(to: o.imageSize)
                     return k.fx / Double(max(o.imageSize.width, o.imageSize.height))
@@ -148,7 +151,7 @@ public enum MarkerScaleEstimator {
             } else {
                 var range = options.focalRange
                 if let f0 = seedFocal, f0.isFinite, f0 > 0 {
-                    // Un teleobjetivo o un macro quedan fuera del intervalo por defecto: entonces manda la focal de partida.
+                    // A telephoto or a macro falls outside the default interval: then the starting focal length wins.
                     let lo = max(range.lowerBound, f0 * 0.7), hi = min(range.upperBound, f0 * 1.3)
                     range = lo <= hi ? lo...hi : (f0 * 0.7)...(f0 * 1.3)
                 }
@@ -166,7 +169,7 @@ public enum MarkerScaleEstimator {
             throw EstimationError.notEnoughMarkers(found: n)
         }
 
-        // Alineación con la hoja, quitando marcadores atípicos (p. ej. una detección mal emparejada).
+        // Alignment with the sheet, removing outlier markers (e.g. a mismatched detection).
         let centers = sheet.centers
         var ids = best.solution.positions.keys.filter { centers[$0] != nil }.sorted()
         guard ids.count >= options.minMarkers else { throw EstimationError.notEnoughMarkers(found: ids.count) }
@@ -180,10 +183,10 @@ public enum MarkerScaleEstimator {
             ids.remove(at: worst)
             fit = similarity(ids: ids, model: best.solution.positions, sheet: centers)
         }
-        // Tres marcadores en fila fijan la escala pero no el plano: la pieza saldría inclinada sin ningún aviso.
+        // Three markers in a row fix the scale but not the plane: the part would come out tilted with no warning at all.
         guard spansPlane(ids.compactMap { centers[$0] }) else { throw EstimationError.collinearMarkers }
 
-        // Ajuste conjunto con la hoja como cuerpo rígido (y la focal si no se conoce).
+        // Joint fit with the sheet as a rigid body (and the focal length if unknown).
         let refined = refine(observations: observations, ids: Set(ids), inlierViews: best.solution.inlierViews,
                              initial: fit, fn: best.fn, estimateFocal: !allHaveIntrinsics,
                              convention: best.convention, sheet: centers, corners: sheet.corners, cornerWeight: options.cornerWeight)
@@ -191,7 +194,7 @@ public enum MarkerScaleEstimator {
         let fn = refined.fn
         let solution = triangulate(observations, fn: fn, convention: best.convention, options: options)
 
-        // Las cámaras deben quedar del lado de la pieza (z > 0 en la hoja).
+        // The cameras must end up on the part side (z > 0 on the sheet).
         let cameraHeights = observations.map { fit.apply(SIMD3<Double>($0.pose.translation)).z }.sorted()
         if let m = cameraHeights.dropFirst(cameraHeights.count / 2).first, m < 0 { throw EstimationError.camerasBelowSheet }
 
@@ -213,7 +216,7 @@ public enum MarkerScaleEstimator {
         }
         let medRatio = median(ratios.isEmpty ? [fit.scale / 1000] : ratios)
         let relMAD = median(ratios.map { abs($0 - medRatio) }) / medRatio
-        // Los cocientes son mm de la hoja por mm medidos en el modelo: un eje impreso más corto da cocientes mayores.
+        // The ratios are sheet mm per mm measured on the model: a shorter printed axis gives larger ratios.
         let anisotropy = horizontal.isEmpty || vertical.isEmpty ? nil : median(vertical) / median(horizontal) - 1
         let usedViews = best.solution.inlierViews.filter { ids.contains($0.key) }
         let reprojection = refined.rmsPixels
@@ -242,14 +245,15 @@ public enum MarkerScaleEstimator {
         return Result(estimate: estimate, markerPositions: positions, markerResidualsMillimeters: residuals)
     }
 
-    // MARK: - Puntos de chequeo
+    // MARK: - Check points
 
-    /// Pares de marcadores opuestos de la hoja (en diagonal o de lado a lado): lo más separado posible.
+    /// Pairs of opposite markers on the sheet (diagonally or side to side): as far apart as possible.
     static let checkPairs: [(Int, Int)] = [(0, 4), (2, 6), (1, 5), (3, 7)]
 
-    /// Para cada par opuesto: escala, plano y focal SIN esos dos marcadores (con los demás), y luego se mide con ellos. La
-    /// distancia entre los dos frente a la real dice cuánto se equivoca la escala en una medida independiente; su posición
-    /// frente a la hoja, cuánto el conjunto. `nil` si no hay ningún par con bastantes marcadores para calcular sin él.
+    /// For each opposite pair: scale, plane and focal length WITHOUT those two markers (with the others), and then they are
+    /// measured with them. The distance between the two against the real one says how far off the scale is in an
+    /// independent measurement; their position against the sheet, how far off the whole is. `nil` if there is no pair with
+    /// enough markers to compute without it.
     static func checkPoints(observations: [MarkerObservation], ids: [Int], positions: [Int: SIMD3<Double>], inlierViews: [Int: [Int]],
                             fn: Double, estimateFocal: Bool, convention: CameraAxisConvention, sheet: [Int: SIMD2<Double>],
                             corners: [Int: [SIMD2<Double>]] = [:], options: Options) -> MarkerScaleEstimate.CheckPoints? {
@@ -263,7 +267,7 @@ public enum MarkerScaleEstimator {
             let refined = refine(observations: observations, ids: Set(training), inlierViews: inlierViews, initial: initial,
                                  fn: fn, estimateFocal: estimateFocal, convention: convention, sheet: sheet,
                                  corners: corners, cornerWeight: options.cornerWeight)
-            // Los dos apartados, triangulados con la focal que salió sin ellos.
+            // The two held-out ones, triangulated with the focal length obtained without them.
             let tri = triangulate(observations, fn: refined.fn, convention: convention, options: options)
             guard let pa = tri.positions[a], let pb = tri.positions[b] else { continue }
             let ma = refined.fit.apply(pa), mb = refined.fit.apply(pb)
@@ -279,11 +283,11 @@ public enum MarkerScaleEstimator {
                      positionMaxMillimeters: positionErrors.max() ?? 0)
     }
 
-    // MARK: - Triangulación
+    // MARK: - Triangulation
 
     struct Triangulation {
         var positions: [Int: SIMD3<Double>] = [:]
-        /// Tomas (índice) que quedaron como inliers para cada marcador.
+        /// Shots (index) that remained as inliers for each marker.
         var inlierViews: [Int: [Int]] = [:]
         var cost = Double.infinity
         var rmsPixels = Double.infinity
@@ -323,7 +327,7 @@ public enum MarkerScaleEstimator {
             var views = allViews
             var position: SIMD3<Double>?
             var viewErrors: [Double] = []
-            // Hasta 3 rondas de rechazo; la posición y los errores finales siempre corresponden a las vistas que quedan.
+            // Up to 3 rounds of rejection; the final position and errors always correspond to the views that remain.
             for round in 0..<4 {
                 guard views.count >= options.minViewsPerMarker,
                       let x = intersect(views, convention: convention, minAngle: options.minRayAngleDegrees) else { position = nil; break }
@@ -342,8 +346,8 @@ public enum MarkerScaleEstimator {
             errors += viewErrors.filter(\.isFinite)
         }
         guard !errors.isEmpty else { return result }
-        // Coste: RMS del 80 % de errores más bajos (robusto y suave para la búsqueda de la focal),
-        // penalizando marcadores perdidos para no favorecer focales que "tiran" vistas.
+        // Cost: RMS of the lowest 80% of errors (robust and smooth for the focal length search), penalizing lost markers so
+        // as not to favor focal lengths that "throw away" views.
         let sorted = errors.sorted()
         let kept = sorted.prefix(max(1, Int(Double(sorted.count) * 0.8)))
         let trimmed = sqrt(kept.reduce(0) { $0 + $1 * $1 } / Double(kept.count))
@@ -359,10 +363,10 @@ public enum MarkerScaleEstimator {
         return simd_normalize(v.rotation * cam)
     }
 
-    /// Punto más cercano a todos los rayos (mínimos cuadrados).
+    /// Point closest to all the rays (least squares).
     private static func intersect(_ views: [View], convention: CameraAxisConvention, minAngle: Double) -> SIMD3<Double>? {
         let dirs = views.map { direction($0, convention) }
-        // Basta un par de rayos con ángulo suficiente (se compara el coseno y se sale al primero que cumple).
+        // One pair of rays with enough angle is enough (the cosine is compared and it exits at the first that passes).
         let cosLimit = cos(minAngle * .pi / 180)
         var wideEnough = false
         search: for i in dirs.indices {
@@ -399,7 +403,7 @@ public enum MarkerScaleEstimator {
         return simd_distance(SIMD2(px, py), v.pixel)
     }
 
-    // MARK: - Ajuste conjunto (Levenberg–Marquardt)
+    // MARK: - Joint fit (Levenberg–Marquardt)
 
     struct Refinement {
         var fit: Similarity
@@ -407,8 +411,8 @@ public enum MarkerScaleEstimator {
         var rmsPixels: Double
     }
 
-    /// Parámetros: giro incremental ω (3), origen de la hoja en el modelo c (3), log(modelo por mm) (1) y log(focal) (1).
-    /// Punto del marcador i en el modelo: X_i = c + λ · R_m · Q_i, con R_m = exp(ω) · R_m0 (hoja → modelo).
+    /// Parameters: incremental turn ω (3), sheet origin in the model c (3), log(model per mm) (1) and log(focal) (1). Point
+    /// of marker i in the model: X_i = c + λ · R_m · Q_i, with R_m = exp(ω) · R_m0 (sheet → model).
     static func refine(observations: [MarkerObservation], ids: Set<Int>, inlierViews: [Int: [Int]], initial: Similarity,
                        fn: Double, estimateFocal: Bool, convention: CameraAxisConvention,
                        sheet: [Int: SIMD2<Double>], corners: [Int: [SIMD2<Double>]] = [:], cornerWeight: Double = 0) -> Refinement {
@@ -430,7 +434,7 @@ public enum MarkerScaleEstimator {
                                  cy: k?.cy ?? Double(o.imageSize.height) / 2,
                                  longSide: Double(max(o.imageSize.width, o.imageSize.height)), pixel: px, q: SIMD3(q.x, q.y, 0))
                 sights.append(base)
-                // Las cuatro esquinas del QR: más puntos de la hoja en cada vista para fijar plano, escala y focal.
+                // The four corners of the QR: more sheet points in each view to fix plane, scale and focal length.
                 if cornerWeight > 0, let seen = o.corners[id], let known = corners[id], seen.count == 4, known.count == 4 {
                     for (pixel, q) in zip(seen, known) {
                         var corner = base
@@ -442,7 +446,7 @@ public enum MarkerScaleEstimator {
                 }
             }
         }
-        // Inicial: modelo = (Rᵀ(hoja − t)) / s  →  R_m0 = Rᵀ, λ = 1/s, c = −Rᵀ t / s.
+        // Initial: model = (Rᵀ(sheet − t)) / s  →  R_m0 = Rᵀ, λ = 1/s, c = −Rᵀ t / s.
         let rm0 = initial.rotation.inverse
         let c0 = rm0.act(-initial.translation) / initial.scale
         var p: [Double] = [0, 0, 0, c0.x, c0.y, c0.z, log(1 / initial.scale), log(fn)]
@@ -480,7 +484,7 @@ public enum MarkerScaleEstimator {
 
         var mu = 1e-3
         for _ in 0..<40 {
-            // Pesos de Huber (k = 2 px): atenúan avistamientos dudosos sin descartarlos.
+            // Huber weights (k = 2 px): they damp doubtful sightings without discarding them.
             let raw = residuals(p, weights: nil)
             let weights = (0..<sights.count).map { k -> Double in
                 let e = hypot(raw[2 * k], raw[2 * k + 1])
@@ -534,7 +538,7 @@ public enum MarkerScaleEstimator {
         return Refinement(fit: Similarity(rotation: rotation, scale: scale, translation: translation), fn: exp(p[7]), rmsPixels: rms)
     }
 
-    /// Eliminación gaussiana con pivoteo parcial (sistemas pequeños).
+    /// Gaussian elimination with partial pivoting (small systems).
     static func solve(_ matrix: [[Double]], _ rhs: [Double]) -> [Double]? {
         var a = matrix, b = rhs
         let n = b.count
@@ -557,7 +561,7 @@ public enum MarkerScaleEstimator {
         return x
     }
 
-    // MARK: - Similitud (Horn, cuaterniones)
+    // MARK: - Similarity (Horn, quaternions)
 
     struct Similarity {
         var rotation: simd_quatd
@@ -577,7 +581,7 @@ public enum MarkerScaleEstimator {
         let q = ids.map { SIMD3(sheet[$0]!.x, sheet[$0]!.y, 0) }
         let mp = p.reduce(.zero, +) / Double(p.count)
         let mq = q.reduce(.zero, +) / Double(q.count)
-        var s = simd_double3x3(0) // s[a][b] = Σ p'_a q'_b  (columna a, fila b)
+        var s = simd_double3x3(0) // s[a][b] = Σ p'_a q'_b  (column a, row b)
         for (pi, qi) in zip(p, q) {
             let a = pi - mp, b = qi - mq
             s += simd_double3x3(columns: (a.x * b, a.y * b, a.z * b))
@@ -603,7 +607,7 @@ public enum MarkerScaleEstimator {
         return Similarity(rotation: rotation, scale: scale, translation: mq - rotation.act(scale * mp))
     }
 
-    /// Autovalores y autovectores de una matriz simétrica pequeña (Jacobi cíclico).
+    /// Eigenvalues and eigenvectors of a small symmetric matrix (cyclic Jacobi).
     static func jacobiEigen(_ input: [[Double]]) -> (values: [Double], vectors: [[Double]]) {
         var a = input
         let n = a.count
@@ -635,11 +639,11 @@ public enum MarkerScaleEstimator {
                 }
             }
         }
-        // Autovector i = columna i de v.
+        // Eigenvector i = column i of v.
         return ((0..<n).map { a[$0][$0] }, (0..<n).map { i in (0..<n).map { v[$0][i] } })
     }
 
-    // MARK: - Utilidades
+    // MARK: - Utilities
 
     static func goldenSection(_ range: ClosedRange<Double>, iterations: Int = 48, _ f: (Double) -> Double) -> Double {
         let g = (sqrt(5.0) - 1) / 2
@@ -653,7 +657,7 @@ public enum MarkerScaleEstimator {
         return (a + b) / 2
     }
 
-    /// Hay tres puntos de la hoja que forman un triángulo con área apreciable (los marcadores no están en fila).
+    /// There are three sheet points forming a triangle of appreciable area (the markers are not in a row).
     static func spansPlane(_ points: [SIMD2<Double>], minimumArea: Double = 500) -> Bool {
         guard points.count >= 3 else { return false }
         for i in points.indices {

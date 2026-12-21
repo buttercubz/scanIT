@@ -2,12 +2,13 @@ import CryptoKit
 import Foundation
 
 public enum FileHasher {
-    /// SHA-256 por bloques: no carga en memoria fotos de 5–25 MB ni mallas grandes.
+    /// SHA-256 in blocks: does not load 5–25 MB photos or large meshes into memory.
     public static func sha256Hex(of url: URL, chunkSize: Int = 1 << 20) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        // Cada bloque leído queda autoliberado: sin vaciar el pool en cada vuelta, un archivo de 1 GB ocupa 1 GB de RAM.
+        // Each block read ends up autoreleased: without draining the pool on each iteration, a 1 GB file takes up 1 GB of
+        // RAM.
         while try autoreleasepool(invoking: { () throws -> Bool in
             guard let chunk = try handle.read(upToCount: chunkSize), !chunk.isEmpty else { return false }
             hasher.update(data: chunk)
@@ -21,7 +22,7 @@ public enum FileHasher {
     }
 }
 
-/// SHA-256 incremental para verificar archivos mientras llegan por la red.
+/// Incremental SHA-256 to verify files as they arrive over the network.
 public struct StreamingSHA256: Sendable {
     private var hasher = SHA256()
 

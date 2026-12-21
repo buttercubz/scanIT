@@ -3,14 +3,14 @@ import Foundation
 import RealityKit
 import ScanCore
 
-/// Evento del monitor en vivo de una reconstrucción.
+/// Event from the live monitor of a reconstruction.
 public enum ReconEvent: Sendable {
     case started(sampleCount: Int, settings: ReconSettings)
     case progress(fraction: Double, stage: String?, remaining: TimeInterval?)
     case invalidSample(id: Int, reason: String)
     case skippedSample(id: Int)
     case sampleLoadFailed(id: Int, reason: String)
-    /// RealityKit redujo las fotos por presión de memoria: se pierde la ventaja de los 48 MP.
+    /// RealityKit downscaled the photos due to memory pressure: the advantage of 48 MP is lost.
     case automaticDownsampling
     case stitchingIncomplete
     case outputWritten(URL)
@@ -19,7 +19,7 @@ public enum ReconEvent: Sendable {
     case finished(BenchRecord)
 }
 
-/// Registro de una ejecución (`exports/bench.json`), base de los benchmarks del MVP.
+/// Record of a run (`exports/bench.json`), basis of the MVP benchmarks.
 public struct BenchRecord: Codable, Sendable, Equatable {
     public var label: String
     public var sessionName: String
@@ -63,7 +63,7 @@ public struct BenchRecord: Codable, Sendable, Equatable {
     }
 }
 
-/// Muestrea la huella física del proceso (incluye a RealityKit, que corre en el mismo proceso).
+/// Samples the process's physical footprint (includes RealityKit, which runs in the same process).
 final class MemoryProbe: @unchecked Sendable {
     private let lock = NSLock()
     private var peak: UInt64 = 0
@@ -101,8 +101,8 @@ final class MemoryProbe: @unchecked Sendable {
     }
 }
 
-/// Ejecuta `PhotogrammetrySession` sobre una carpeta de sesión y escribe todas las salidas de una pasada:
-/// `.modelFile` (USDZ y carpeta OBJ), `.pointCloud` → PLY y `.poses` → JSON.
+/// Runs `PhotogrammetrySession` on a session folder and writes all the outputs in one pass: `.modelFile` (USDZ and OBJ
+/// folder), `.pointCloud` → PLY and `.poses` → JSON.
 public final class ReconRunner: @unchecked Sendable {
     public let folder: SessionFolder
     public let settings: ReconSettings
@@ -110,17 +110,16 @@ public final class ReconRunner: @unchecked Sendable {
     public let label: String
     private var session: PhotogrammetrySession?
     private let lock = NSLock()
-    /// Volumen de la pieza en el sistema del modelo a partir de las poses (p. ej. con la alineación de ARKit). Si se da,
-    /// la reconstrucción va en dos fases dentro de la misma sesión: primero las poses y, con ellas, la malla solo dentro
-    /// de ese volumen. Así, sin el recorte automático de RealityKit (que infla la superficie), los polígonos no se
-    /// gastan en la mesa y la habitación.
-    /// Recibe las poses recién calculadas (archivo provisional) y la nube de puntos dispersa de RealityKit.
+    /// Part volume in the model frame from the poses (e.g. with the ARKit alignment). If given, the reconstruction runs in
+    /// two phases within the same session: first the poses and, with them, the mesh only inside that volume. That way,
+    /// without RealityKit's automatic crop (which inflates the surface), polygons are not spent on the table and the room.
+    /// Receives the freshly computed poses (temporary file) and RealityKit's sparse point cloud.
     public var partVolume: (@Sendable (_ posesURL: URL, _ sparsePoints: [SIMD3<Float>]) async -> PartVolume?)?
 
-    /// Volumen a reconstruir, en el sistema del modelo: las esquinas de una caja (orientada como sea).
+    /// Volume to reconstruct, in the model frame: the corners of a box (oriented in any way).
     public struct PartVolume: Sendable, Equatable {
         public var corners: [SIMD3<Float>]
-        /// "hoja" (pieza medida en la nube de puntos sobre el papel) o "arkit" (cilindro de la captura guiada).
+        /// "sheet" (part measured in the point cloud over the paper) or "arkit" (guided capture cylinder).
         public var source: String
 
         public init(corners: [SIMD3<Float>], source: String) {
@@ -128,7 +127,7 @@ public final class ReconRunner: @unchecked Sendable {
             self.source = source
         }
 
-        /// Caja orientada: centro, eje vertical y medidas (ancho, alto, fondo).
+        /// Oriented box: center, vertical axis and measurements (width, height, depth).
         public init(center: SIMD3<Float>, up: SIMD3<Float>, extents: SIMD3<Float>, source: String = "arkit") {
             let rotation = simd_quatf(from: [0, 1, 0], to: simd_normalize(up))
             var corners: [SIMD3<Float>] = []
@@ -143,8 +142,8 @@ public final class ReconRunner: @unchecked Sendable {
             corners.reduce(SIMD3(repeating: -Float.infinity), simd_max) - corners.reduce(SIMD3(repeating: Float.infinity), simd_min)
         }
 
-        /// Caja alineada con los ejes del modelo que contiene las esquinas. Sin `transform`: en `Geometry` esa
-        /// transformación mueve el modelo de salida (y dejaría de casar con las poses), no la caja.
+        /// Box aligned with the model axes that contains the corners. Without `transform`: in `Geometry` that transform
+        /// moves the output model (and it would no longer match the poses), not the box.
         var geometry: PhotogrammetrySession.Request.Geometry {
             var lo = SIMD3<Float>(repeating: .infinity), hi = -lo
             for c in corners {
@@ -155,7 +154,7 @@ public final class ReconRunner: @unchecked Sendable {
         }
     }
 
-    /// Si no es `nil`, solo se usan estas fotos (la vista previa en vivo reconstruye un subconjunto).
+    /// If not `nil`, only these photos are used (the live preview reconstructs a subset).
     public let shotIndices: Set<Int>?
 
     public init(folder: SessionFolder, settings: ReconSettings, outputDirectory: URL? = nil, label: String = "default",
@@ -175,7 +174,8 @@ public final class ReconRunner: @unchecked Sendable {
 
     private var cancelRequested = false
 
-    /// Cancela la reconstrucción. Vale aunque aún no haya empezado: se recuerda y se aplica en cuanto exista la sesión.
+    /// Cancels the reconstruction. Works even if it has not started yet: it is remembered and applied as soon as the
+    /// session exists.
     public func cancel() {
         let current: PhotogrammetrySession? = lock.withLock {
             cancelRequested = true
@@ -203,10 +203,10 @@ public final class ReconRunner: @unchecked Sendable {
         }
     }
 
-    // MARK: - Carpeta de trabajo de RealityKit
+    // MARK: - RealityKit working folder
 
-    /// RealityKit trabaja en `$TMPDIR/com.apple.coreoc.Photogrammetry/<UUID>/` y no la borra nunca: cada reconstrucción
-    /// dejaba ahí de cientos de MB a varios GB (y con la vista previa en vivo, una carpeta por pasada).
+    /// RealityKit works in `$TMPDIR/com.apple.coreoc.Photogrammetry/<UUID>/` and never deletes it: each reconstruction left
+    /// from hundreds of MB to several GB there (and with the live preview, one folder per run).
     static var workRoot: URL {
         FileManager.default.temporaryDirectory.appending(path: "com.apple.coreoc.Photogrammetry", directoryHint: .isDirectory)
     }
@@ -226,8 +226,9 @@ public final class ReconRunner: @unchecked Sendable {
         }
     }
 
-    /// Al terminar la última reconstrucción en marcha de este proceso se borran las carpetas creadas desde que empezó
-    /// la primera. (Otro proceso reconstruyendo a la vez podría perder la suya: es un caso que no se da en uso normal.)
+    /// When the last running reconstruction of this process finishes, the folders created since the first one started are
+    /// deleted. (Another process reconstructing at the same time could lose its own: that case does not happen in normal
+    /// use.)
     private static func runEnded() {
         workLock.withLock {
             activeRuns -= 1
@@ -238,7 +239,7 @@ public final class ReconRunner: @unchecked Sendable {
         }
     }
 
-    /// Borra carpetas de trabajo abandonadas (de ejecuciones que se cerraron a medias). Llamar al arrancar.
+    /// Deletes abandoned working folders (from runs that closed midway). Call at launch.
     public static func sweepStaleWorkFolders(olderThan age: TimeInterval = 6 * 3600) {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(at: workRoot, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
@@ -249,7 +250,7 @@ public final class ReconRunner: @unchecked Sendable {
         }
     }
 
-    // MARK: - Ejecución
+    // MARK: - Execution
 
     private final class Counter: @unchecked Sendable {
         private let lock = NSLock()
@@ -271,13 +272,13 @@ public final class ReconRunner: @unchecked Sendable {
         try Task.checkCancellation()
         if wasCancelRequested { throw CancellationError() }
 
-        // Todo se escribe primero en una carpeta provisional. El modelo, las poses y las escalas anteriores solo se
-        // sustituyen si esta ejecución termina bien: cancelar o fallar no destruye nada.
+        // Everything is first written to a temporary folder. The previous model, poses and scales are only replaced if this
+        // run finishes successfully: canceling or failing destroys nothing.
         let fm = FileManager.default
         try fm.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         for stale in (try? fm.contentsOfDirectory(at: outputDirectory, includingPropertiesForKeys: nil,
                                                   options: [])) ?? [] where stale.lastPathComponent.hasPrefix(".run-") {
-            try? fm.removeItem(at: stale) // restos de una ejecución que se cerró a medias
+            try? fm.removeItem(at: stale) // leftovers of a run that closed midway
         }
         let staging = outputDirectory.appending(path: ".run-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
         let stagedOBJ = staging.appending(path: "obj", directoryHint: .isDirectory)
@@ -287,24 +288,24 @@ public final class ReconRunner: @unchecked Sendable {
 
         var options = SampleFactory.Options(settings: settings)
         options.useDepth = settings.useLiDARDepth && manifest.hasDepth
-        // Solo la profundidad en metros (LiDAR, TrueDepth): la estéreo o relativa no entra en la reconstrucción.
+        // Only depth in meters (LiDAR, TrueDepth): stereo or relative depth does not go into the reconstruction.
         options.depthShots = Set(manifest.shots.filter { manifest.hasMetricDepth($0) }.map(\.index))
         if manifest.shots.contains(where: { $0.depthSource == .truedepth }) {
             options.trueDepthEncoding = DepthEncodingCheck.trueDepthEncoding(folder: folder, manifest: manifest).encoding
             if options.trueDepthEncoding == .inverseMeters {
-                emit(.log("Profundidad TrueDepth guardada como disparidad (1/m): se pasa a metros"))
+                emit(.log("TrueDepth depth stored as disparity (1/m): converted to meters"))
             }
         }
         let factory = try SampleFactory(folder: folder, options: options)
-        factory.onAuxiliaryFailure = { id, reason in emit(.log("Foto #\(id): \(reason); se usa sin ese dato")) }
+        factory.onAuxiliaryFailure = { id, reason in emit(.log("Photo #\(id): \(reason); used without that data")) }
         let loaded = Counter()
         let samples = LazySampleSequence(factory: factory, shots: shots, onLoaded: { _ in loaded.increment() }) { id, error in
             emit(.sampleLoadFailed(id: id, reason: error.localizedDescription))
         }
 
-        // El Mac no entra en reposo a mitad de una reconstrucción de una hora.
+        // The Mac does not go to sleep in the middle of an hour-long reconstruction.
         let activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled],
-                                                             reason: "Reconstrucción de scanIT")
+                                                             reason: "scanIT reconstruction")
         defer { ProcessInfo.processInfo.endActivity(activity) }
         Self.runStarted()
         defer {
@@ -314,7 +315,7 @@ public final class ReconRunner: @unchecked Sendable {
 
         let session: PhotogrammetrySession
         do {
-            // Con una secuencia de muestras como entrada RealityKit no usa `checkpointDirectory` (comprobado): no se pasa.
+            // With a sample sequence as input RealityKit does not use `checkpointDirectory` (verified): it is not passed.
             session = try PhotogrammetrySession(input: samples, configuration: settings.configuration(checkpointDirectory: nil))
         } catch let e as PhotogrammetrySession.Error {
             throw ReconError.photogrammetry(Self.describe(e))
@@ -342,7 +343,7 @@ public final class ReconRunner: @unchecked Sendable {
             if settings.outputs.obj { out.append(.modelFile(url: stagedOBJ, detail: settings.requestDetail, geometry: geometry)) }
             return out
         }
-        // Dos fases si hay que acotar la malla al volumen de la pieza (hace falta conocer antes las poses).
+        // Two phases if the mesh has to be bounded to the part volume (the poses need to be known first).
         let volumeProvider = settings.outputs.poses ? partVolume : nil
         var deferredModels = volumeProvider != nil
         let firstModels = modelRequests(nil)
@@ -357,7 +358,7 @@ public final class ReconRunner: @unchecked Sendable {
             guard deferredModels else { return }
             deferredModels = false
             if let volume {
-                emit(.log(String(format: "Malla acotada a la pieza (%@): %.3f × %.3f × %.3f", volume.source,
+                emit(.log(String(format: "Mesh bounded to the part (%@): %.3f × %.3f × %.3f", volume.source,
                                  volume.extents.x, volume.extents.y, volume.extents.z)))
                 log.write("partVolume", ["source": volume.source,
                                          "extents": [volume.extents.x, volume.extents.y, volume.extents.z].map(Double.init)])
@@ -368,9 +369,9 @@ public final class ReconRunner: @unchecked Sendable {
         var invalid = 0, skipped = 0, downsampled = false, stitching = false, cancelled = false
         var errors: [String] = []
         var fractions: [String: Double] = [:]
-        var staged: [String] = [] // nombres de salida ya escritos en la carpeta provisional
-        /// El primer modelo hace casi todo el trabajo (alineación y malla); los demás reutilizan lo ya calculado.
-        /// Con la media simple de todas las peticiones la barra marcaba un 13 % a dos tercios del tiempo real.
+        var staged: [String] = [] // output names already written in the temporary folder
+        /// The first model does almost all the work (alignment and mesh); the others reuse what is already computed. With a
+        /// plain average of all requests the bar showed 13% at two thirds of the actual time.
         func overall() -> Double {
             guard let first = modelKeys.first else {
                 return fractions.values.reduce(0, +) / Double(max(1, requests.count))
@@ -423,44 +424,45 @@ public final class ReconRunner: @unchecked Sendable {
                 }
                 if case .pointCloud(let cloud) = result { sparsePoints = cloud.points.map(\.position) }
                 if case .poses = result { posesDone = true }
-                // Con las poses (y la nube de puntos, si se pidió) se sabe dónde está la pieza: se pide la malla acotada.
+                // With the poses (and the point cloud, if requested) the location of the part is known: the bounded mesh is
+                // requested.
                 if deferredModels, posesDone, sparsePoints != nil || !settings.outputs.pointCloud, let volumeProvider {
-                    emit(.progress(fraction: overall(), stage: "Localizando la pieza", remaining: nil))
+                    emit(.progress(fraction: overall(), stage: "Locating the part", remaining: nil))
                     let volume = await volumeProvider(staging.appending(path: "poses.json"), sparsePoints ?? [])
                     do { try issueModels(volume) } catch let e as PhotogrammetrySession.Error {
                         throw ReconError.photogrammetry(Self.describe(e))
                     }
                 }
             case .requestError(let request, let error):
-                // Tras una cancelación RealityKit informa un error por petición: no son fallos.
+                // After a cancellation RealityKit reports one error per request: they are not failures.
                 if wasCancelRequested || Task.isCancelled { break }
                 let msg = "\(Self.key(request)): \(Self.describe(error))"
                 errors.append(msg)
                 emit(.requestFailed(msg))
                 log.write("requestError", ["message": msg])
             case .inputComplete:
-                emit(.log("Entrada completa: RealityKit ya tiene todas las fotos"))
+                emit(.log("Input complete: RealityKit now has all the photos"))
             case .processingCancelled:
                 cancelled = true
-                emit(.log("Cancelado"))
+                emit(.log("Cancelled"))
             case .processingComplete:
-                emit(.log("Procesamiento completo"))
+                emit(.log("Processing complete"))
             @unknown default:
-                emit(.log("Salida desconocida: \(output)"))
+                emit(.log("Unknown output: \(output)"))
             }
             if case .processingCancelled = output { break }
             if case .processingComplete = output {
-                // Primera fase terminada sin poses (o sin volumen): la malla, sin acotar.
+                // First phase finished without poses (or without a volume): the mesh, unbounded.
                 if deferredModels, !cancelled, !wasCancelRequested {
                     do { try issueModels(nil) } catch let e as PhotogrammetrySession.Error { throw ReconError.photogrammetry(Self.describe(e)) }
                     continue
                 }
-                // Con la malla pedida en una segunda fase, RealityKit puede avisar de «completo» entre las dos.
+                // With the mesh requested in a second phase, RealityKit may report "complete" between the two.
                 if modelsDone < modelKeys.count, errors.isEmpty, !cancelled { continue }
                 break
             }
         }
-        // Si la tarea que consume los eventos se canceló, el bucle anterior termina sin avisar: hay que parar a RealityKit.
+        // If the task consuming the events was canceled, the loop above ends without notice: RealityKit has to be stopped.
         if !cancelled, Task.isCancelled || wasCancelRequested {
             session.cancel()
             cancelled = true
@@ -493,21 +495,23 @@ public final class ReconRunner: @unchecked Sendable {
         }
         if !modelKeys.isEmpty, !hasModel {
             let reason = loaded.count < 3
-                ? "solo se pudieron leer \(loaded.count) de \(shots.count) fotos"
-                : (errors.first ?? "RealityKit no produjo ningún modelo")
-            throw ReconError.photogrammetry("No se pudo reconstruir: \(reason). Se conserva lo que había antes.")
+                ? "only \(loaded.count) of \(shots.count) photos could be read"
+                : (errors.first ?? "RealityKit produced no model")
+            throw ReconError.photogrammetry("Could not reconstruct: \(reason). What was there before is kept.")
         }
 
-        // Éxito: se sustituyen las salidas anteriores por las nuevas, todas a la vez.
+        // Success: the previous outputs are replaced by the new ones, all at once.
         let isMainOutput = outputDirectory.standardizedFileURL == folder.exportsDirectory.standardizedFileURL
         var stale = ["model.usdz", "obj", "poses.json", "sparse_cloud.ply"]
         let readPoses = { (dir: URL) in (try? Data(contentsOf: dir.appending(path: "poses.json"))).flatMap { try? ScanJSON.decoder().decode(PoseFile.self, from: $0) } }
         let posesBefore = readPoses(outputDirectory)
         if isMainOutput {
-            // Lo que hizo la IA (o se corrigió a mano) no se pierde: la pieza de antes sigue siendo la que se imprime.
+            // What the AI did (or what was corrected by hand) is not lost: the previous part is still the one that is
+            // printed.
             let kept = try AssistantEditLog.keepPiece(folder)
             if let kept { emit(.log(kept)) }
-            // El diagnóstico y el STL describen la malla anterior; las notas de la IA, la pieza: se van solo si cambia.
+            // The diagnosis and the STL describe the previous mesh; the AI notes, the part: they are only removed if it
+            // changes.
             stale += ["diagnostics.json", "diagnostics", "part_scaled_mm.stl"] + (kept == nil ? ["assistant_report.json"] : [])
         }
         for name in stale { try? fm.removeItem(at: outputDirectory.appending(path: name)) }
@@ -521,7 +525,7 @@ public final class ReconRunner: @unchecked Sendable {
         emit(.finished(record))
     }
 
-    /// Escribe una salida en la carpeta provisional y devuelve su nombre (relativo a la carpeta de salidas).
+    /// Writes an output into the temporary folder and returns its name (relative to the outputs folder).
     private func write(_ result: PhotogrammetrySession.Result, into staging: URL) throws -> [String] {
         switch result {
         case .modelFile(let url):
@@ -544,23 +548,23 @@ public final class ReconRunner: @unchecked Sendable {
         }
     }
 
-    /// Los errores de una petición llegan como un tipo interno de RealityKit cuya descripción localizada no dice nada
-    /// ("The operation couldn't be completed… error 6"): se muestra el caso y una pista.
+    /// A request's errors arrive as an internal RealityKit type whose localized description says nothing ("The operation
+    /// couldn't be completed… error 6"): the case and a hint are shown.
     static func describe(_ error: any Error) -> String {
         if let e = error as? PhotogrammetrySession.Error { return describe(e) }
         let name = String(describing: error)
         let hint = name.contains("processError")
-            ? " (RealityKit no pudo reconstruir: suele ser por pocas fotos válidas o por falta de solapamiento entre ellas)" : ""
+            ? " (RealityKit could not reconstruct: usually due to too few valid photos or a lack of overlap between them)" : ""
         return name + hint
     }
 
     static func describe(_ e: PhotogrammetrySession.Error) -> String {
         switch e {
-        case .invalidImages(let url): "RealityKit no acepta las imágenes de \(url.lastPathComponent)"
-        case .invalidOutput(let url): "RealityKit no puede escribir en \(url.path) (¿ya existe o no hay permiso?)"
+        case .invalidImages(let url): "RealityKit does not accept the images in \(url.lastPathComponent)"
+        case .invalidOutput(let url): "RealityKit cannot write to \(url.path) (does it already exist or is permission missing?)"
         case .insufficientStorage(let bytes):
-            "Falta espacio en disco: RealityKit necesita \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
-        @unknown default: "Error de RealityKit: \(e)"
+            "Not enough disk space: RealityKit needs \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))"
+        @unknown default: "RealityKit error: \(e)"
         }
     }
 
@@ -577,13 +581,13 @@ public final class ReconRunner: @unchecked Sendable {
 
     static func stageName(_ stage: PhotogrammetrySession.Output.ProcessingStage) -> String {
         switch stage {
-        case .preProcessing: "Preprocesado"
-        case .imageAlignment: "Alineación de imágenes"
-        case .pointCloudGeneration: "Nube de puntos"
-        case .meshGeneration: "Malla"
-        case .textureMapping: "Texturas"
-        case .optimization: "Optimización"
-        @unknown default: "Procesando"
+        case .preProcessing: "Preprocessing"
+        case .imageAlignment: "Image alignment"
+        case .pointCloudGeneration: "Point cloud"
+        case .meshGeneration: "Mesh"
+        case .textureMapping: "Textures"
+        case .optimization: "Optimization"
+        @unknown default: "Processing"
         }
     }
 
@@ -608,17 +612,17 @@ public enum ReconError: Error, LocalizedError {
 
     public var errorDescription: String? {
         switch self {
-        case .unsupported: "PhotogrammetrySession no es compatible con este equipo"
-        case .notEnoughPhotos(let n): "Solo hay \(n) fotos activas; hacen falta al menos 3 (recomendado 60 o más, bien repartidas)"
-        case .noOutputs: "No se pidió ninguna salida"
-        case .missingModel: "No hay modelo OBJ reconstruido en exports/obj"
-        case .missingPoses: "No hay poses (exports/poses.json): reconstruye con la salida de poses activada"
+        case .unsupported: "PhotogrammetrySession is not supported on this computer"
+        case .notEnoughPhotos(let n): "There are only \(n) active photos; at least 3 are required (60 or more recommended, well spread)"
+        case .noOutputs: "No output was requested"
+        case .missingModel: "There is no reconstructed OBJ model in exports/obj"
+        case .missingPoses: "There are no poses (exports/poses.json): reconstruct with the poses output enabled"
         case .photogrammetry(let m): m
         }
     }
 }
 
-/// Registro JSON por líneas para auditar sesiones largas.
+/// Line-delimited JSON log for auditing long sessions.
 final class ReconLog: @unchecked Sendable {
     private let url: URL
     private let lock = NSLock()
@@ -642,7 +646,7 @@ final class ReconLog: @unchecked Sendable {
     }
 }
 
-/// PLY binario little-endian con color.
+/// Little-endian binary PLY with color.
 public enum PLYWriter {
     public static func write(points: [(SIMD3<Float>, SIMD4<UInt8>)], to url: URL) throws {
         var data = Data("""

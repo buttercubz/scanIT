@@ -2,8 +2,8 @@ import ScanCore
 import SwiftUI
 import UIKit
 
-/// Asistente de la hoja de calibración: imprimirla a tamaño real, medir A–B y C–D con el calibre y guardarla.
-/// Se hace una vez por hoja impresa; las medidas viajan con cada escaneo y el Mac las usa para la escala (±0,2 %).
+/// Calibration sheet assistant: print it at actual size, measure A–B and C–D with calipers and save it. This is done once
+/// per printed sheet; the measurements travel with each scan and the Mac uses them for the scale (±0.2%).
 struct SheetWizardView: View {
     @Environment(CaptureModel.self) private var model
     @Environment(\.dismiss) private var dismiss
@@ -28,11 +28,11 @@ struct SheetWizardView: View {
                 measureStep.tag(1)
                 doneStep.tag(2)
             }
-            // «Paso N de 3» y los botones de abajo ya dicen dónde estás: sin puntos que tapen el texto.
+            // "Step N of 3" and the buttons below already say where you are: no dots covering the text.
             .tabViewStyle(.page(indexDisplayMode: .never))
-            // Mientras se teclea manda la barra del teclado («Siguiente campo» / «OK»); la de pasos taparía su «OK».
+            // While typing, the keyboard bar is in charge ("Next field" / "OK"); the step bar would cover its "OK".
             .safeAreaInset(edge: .bottom) { if focused == nil { navigation } }
-            .navigationTitle("Hoja de calibración")
+            .navigationTitle("Calibration sheet")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(role: .close) { dismiss() } }
             .onAppear {
@@ -46,35 +46,35 @@ struct SheetWizardView: View {
         }
     }
 
-    // MARK: Pasos
+    // MARK: Steps
 
     private var printStep: some View {
         @Bindable var model = model
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                StepHeader(number: 1, title: "Imprímela a tamaño real", symbol: "printer")
-                Picker("Papel", selection: $model.sheetPaper) {
+                StepHeader(number: 1, title: "Print it at actual size", symbol: "printer")
+                Picker("Paper", selection: $model.sheetPaper) {
                     ForEach(CalibrationSheet.Paper.allCases, id: \.self) { Text($0.displayName).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 SheetIllustration(paper: model.sheetPaper, highlight: false)
                     .frame(maxHeight: 280)
                     .frame(maxWidth: .infinity)
-                Tip(symbol: "1.magnifyingglass", text: "En el diálogo de impresión elige **tamaño real** o **100 %**. Nunca «ajustar a la página».")
-                Tip(symbol: "doc.plaintext", text: "Papel normal y mate; pégala plana a la mesa, sin arrugas.")
+                Tip(symbol: "1.magnifyingglass", text: "In the print dialog choose **actual size** or **100%**. Never “fit to page”.")
+                Tip(symbol: "doc.plaintext", text: "Plain matte paper; tape it flat to the table, without creases.")
                 GlassEffectContainer(spacing: 12) {
                     HStack(spacing: 12) {
-                        Button { printSheet() } label: { Label("Imprimir…", systemImage: "printer").lineLimit(1).frame(maxWidth: .infinity) }
+                        Button { printSheet() } label: { Label("Print…", systemImage: "printer").lineLimit(1).frame(maxWidth: .infinity) }
                             .buttonStyle(.glassProminent)
                         if let pdfURL {
-                            ShareLink(item: pdfURL) { Label("Compartir", systemImage: "square.and.arrow.up").lineLimit(1).frame(maxWidth: .infinity) }
+                            ShareLink(item: pdfURL) { Label("Share", systemImage: "square.and.arrow.up").lineLimit(1).frame(maxWidth: .infinity) }
                                 .buttonStyle(.glass)
                         }
                     }
                     .controlSize(.large)
                 }
                 if let printError { Text(printError).font(.footnote).foregroundStyle(.red) }
-                Text("También desde el Mac: ReconStudio › Archivo › Guardar hoja de calibración.")
+                Text("Also from the Mac: ReconStudio › File › Save calibration sheet.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 24)
@@ -85,8 +85,8 @@ struct SheetWizardView: View {
     private var measureStep: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                StepHeader(number: 2, title: "Mide A–B y C–D", symbol: "ruler")
-                Text("Con el calibre, de centro a centro de las cruces. Las dos deberían dar unos 140 mm; lo que se desvíen es lo que tu impresora estira o encoge el papel.")
+                StepHeader(number: 2, title: "Measure A–B and C–D", symbol: "ruler")
+                Text("With the calipers, from center to center of the crosses. Both should read about 140 mm; whatever they are off by is how much your printer stretches or shrinks the paper.")
                     .font(.callout).foregroundStyle(.secondary)
                 VStack(spacing: 10) {
                     MeasureField(label: "A–B (horizontal)", text: $horizontal, focused: $focused, field: .horizontal)
@@ -99,7 +99,7 @@ struct SheetWizardView: View {
                         .font(.callout)
                         .foregroundStyle(Self.color(check))
                 }
-                // Debajo de los campos: con el teclado abierto lo que importa es ver lo que escribes.
+                // Below the fields: with the keyboard open, what matters is seeing what you type.
                 SheetIllustration(paper: model.sheetPaper, highlight: true)
                     .frame(maxHeight: 260)
                     .frame(maxWidth: .infinity)
@@ -111,7 +111,7 @@ struct SheetWizardView: View {
         .toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 if focused == .horizontal {
-                    Button("Siguiente campo") { focused = .vertical }
+                    Button("Next field") { focused = .vertical }
                 }
                 Spacer()
                 Button("OK") { focused = nil }.bold()
@@ -122,22 +122,22 @@ struct SheetWizardView: View {
     private var doneStep: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                StepHeader(number: 3, title: "Listo para escanear", symbol: "checkmark.seal")
+                StepHeader(number: 3, title: "Ready to scan", symbol: "checkmark.seal")
                 if let check = info.printCheck, check.isUsable {
                     VStack(alignment: .leading, spacing: 8) {
-                        LabeledContent("Papel", value: model.sheetPaper.displayName)
+                        LabeledContent("Paper", value: model.sheetPaper.displayName)
                         LabeledContent("A–B", value: horizontal + " mm")
                         LabeledContent("C–D", value: vertical + " mm")
-                        LabeledContent("Precisión de la escala", value: "±0,2 %")
+                        LabeledContent("Scale accuracy", value: "±0.2%")
                     }
                     .padding(14)
                     .glassEffect(in: RoundedRectangle(cornerRadius: 20))
-                    Tip(symbol: "rectangle.dashed", text: "Pon la pieza **dentro del recuadro punteado**, sin tapar los códigos de las esquinas.")
-                    Tip(symbol: "viewfinder", text: "Al apuntar, la app reconoce la hoja y te lo confirma antes de empezar.")
-                    Tip(symbol: "arrow.trianglehead.2.clockwise.rotate.90", text: "Si volteas la pieza para la base, retira la hoja: ya no estaría fija respecto a la pieza.")
+                    Tip(symbol: "rectangle.dashed", text: "Put the part **inside the dotted box**, without covering the codes in the corners.")
+                    Tip(symbol: "viewfinder", text: "When you aim, the app recognizes the sheet and confirms it before starting.")
+                    Tip(symbol: "arrow.trianglehead.2.clockwise.rotate.90", text: "If you flip the part to get the base, remove the sheet: it would no longer be fixed relative to the part.")
                 } else {
-                    ContentUnavailableView("Faltan las medidas", systemImage: "ruler",
-                                           description: Text("Vuelve al paso anterior y escribe A–B y C–D en milímetros."))
+                    ContentUnavailableView("Measurements missing", systemImage: "ruler",
+                                           description: Text("Go back to the previous step and enter A–B and C–D in millimeters."))
                 }
             }
             .padding(.horizontal, 24)
@@ -147,16 +147,16 @@ struct SheetWizardView: View {
 
     private var navigation: some View {
         HStack {
-            if step > 0 { Button("Anterior") { withAnimation { step -= 1 } } }
+            if step > 0 { Button("Back") { withAnimation { step -= 1 } } }
             Spacer()
             switch step {
-            case 0: Button("Ya la tengo impresa") { withAnimation { step = 1 } }.buttonStyle(.borderedProminent)
+            case 0: Button("I've already printed it") { withAnimation { step = 1 } }.buttonStyle(.borderedProminent)
             case 1:
-                Button("Siguiente") { focused = nil; withAnimation { step = 2 } }
+                Button("Next") { focused = nil; withAnimation { step = 2 } }
                     .buttonStyle(.borderedProminent)
                     .disabled(info.printCheck?.isUsable != true)
             default:
-                Button("Guardar hoja") {
+                Button("Save sheet") {
                     model.sheetProfile = info
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                     dismiss()
@@ -170,16 +170,16 @@ struct SheetWizardView: View {
         .background(.bar)
     }
 
-    // MARK: Impresión
+    // MARK: Printing
 
     private func makePDF() {
-        let url = FileManager.default.temporaryDirectory.appending(path: "scanIT-hoja-calibracion-\(model.sheetPaper.rawValue).pdf")
+        let url = FileManager.default.temporaryDirectory.appending(path: "scanIT-calibration-sheet-\(model.sheetPaper.rawValue).pdf")
         do {
             try CalibrationSheet.writePDF(to: url, paper: model.sheetPaper)
             pdfURL = url
         } catch {
             pdfURL = nil
-            printError = "No se pudo crear el PDF: \(error.localizedDescription)"
+            printError = "Couldn't create the PDF: \(error.localizedDescription)"
         }
     }
 
@@ -187,10 +187,10 @@ struct SheetWizardView: View {
         guard let pdfURL else { makePDF(); return }
         let controller = UIPrintInteractionController.shared
         let info = UIPrintInfo.printInfo()
-        info.jobName = "scanIT · hoja de calibración"
+        info.jobName = "scanIT · calibration sheet"
         info.outputType = .grayscale
         controller.printInfo = info
-        // Un PDF del tamaño del papel sale a tamaño real; no se ofrece «ajustar» para no escalarlo.
+        // A PDF the size of the paper prints at actual size; "fit" is not offered so it doesn't get scaled.
         controller.printingItem = pdfURL
         controller.present(animated: true) { _, completed, error in
             if let error { printError = error.localizedDescription }
@@ -198,9 +198,9 @@ struct SheetWizardView: View {
         }
     }
 
-    // MARK: Formato
+    // MARK: Format
 
-    /// Con el separador decimal del teclado del dispositivo («,» o «.»); al leer se aceptan los dos.
+    /// With the decimal separator of the device's keyboard ("," or "."); both are accepted when reading.
     static func format(_ v: Double) -> String { v.formatted(.number.precision(.fractionLength(2)).grouping(.never)) }
 
     static func symbol(_ c: SheetPrintCheck) -> String {
@@ -220,7 +220,7 @@ struct SheetWizardView: View {
     }
 }
 
-/// La hoja dibujada, con A–B y C–D marcados cuando toca medir.
+/// The drawn sheet, with A–B and C–D marked when it is time to measure.
 struct SheetIllustration: View {
     let paper: CalibrationSheet.Paper
     var highlight: Bool
@@ -234,11 +234,11 @@ struct SheetIllustration: View {
             .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isImage)
-            .accessibilityLabel(highlight ? "Hoja con las cruces A, B, C y D: A–B horizontal abajo, C–D vertical a la izquierda" : "Hoja de calibración")
+            .accessibilityLabel(highlight ? "Sheet with crosses A, B, C and D: A–B horizontal at the bottom, C–D vertical on the left" : "Calibration sheet")
     }
 }
 
-/// Las cruces de control A, B, C y D y las dos distancias a medir.
+/// The control crosses A, B, C and D and the two distances to measure.
 private struct CheckMarks: View {
     let paper: CalibrationSheet.Paper
 
@@ -289,7 +289,7 @@ private struct StepHeader: View {
         HStack(spacing: 12) {
             Image(systemName: symbol).font(.title2).foregroundStyle(.tint).frame(width: 34)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Paso \(number) de 3").font(.caption).foregroundStyle(.secondary)
+                Text("Step \(number) of 3").font(.caption).foregroundStyle(.secondary)
                 Text(title).font(.title2.bold())
             }
         }

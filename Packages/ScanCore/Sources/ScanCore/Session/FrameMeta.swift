@@ -1,18 +1,18 @@
 import Foundation
 
-/// Métricas de calidad calculadas en GPU (MPS) sobre una versión reducida de la foto.
+/// Quality metrics computed on the GPU (MPS) on a downscaled version of the photo.
 public struct FrameQuality: Codable, Sendable, Equatable {
-    /// Varianza de la respuesta laplaciana (promedio RGB). Mayor = más nítida.
+    /// Variance of the Laplacian response (RGB average). Higher = sharper.
     public var laplacianVariance: Double
-    /// Media de luminancia normalizada [0, 1].
+    /// Mean normalized luminance [0, 1].
     public var lumaMean: Double
-    /// Varianza de luminancia (contraste global).
+    /// Luminance variance (global contrast).
     public var lumaVariance: Double
-    /// Fracción de píxeles con algún canal ≥ 0.98 (quemados).
+    /// Fraction of pixels with any channel ≥ 0.98 (burned out).
     public var clippedHighFraction: Double
-    /// Fracción de píxeles con todos los canales ≤ 0.02 (negros).
+    /// Fraction of pixels with all channels ≤ 0.02 (black).
     public var clippedLowFraction: Double
-    /// Tamaño del búfer de análisis; las puntuaciones solo son comparables a igual tamaño.
+    /// Size of the analysis buffer; scores are only comparable at the same size.
     public var analysisSize: PixelSize
 
     public init(
@@ -31,7 +31,7 @@ public struct FrameQuality: Codable, Sendable, Equatable {
         self.analysisSize = analysisSize
     }
 
-    /// Puntuación de nitidez legible (×10⁴ de la varianza laplaciana).
+    /// Readable sharpness score (×10⁴ of the Laplacian variance).
     public var sharpnessScore: Double { laplacianVariance * 10_000 }
 }
 
@@ -39,13 +39,13 @@ public struct FrameQuality: Codable, Sendable, Equatable {
 public struct FrameMeta: Codable, Sendable, Equatable {
     public var index: Int
     public var quality: FrameQuality?
-    /// Elevación estimada de la toma a partir de la gravedad (grados sobre el horizonte; negativo = picado).
+    /// Estimated elevation of the shot from gravity (degrees above the horizon; negative = looking down).
     public var estimatedPitchDegrees: Double?
-    /// Versión del algoritmo de puntuación, para invalidar cachés.
+    /// Version of the scoring algorithm, to invalidate caches.
     public var scorerVersion: Int
-    /// SHA-256 de la foto sobre la que se calculó (para invalidar si cambia).
+    /// SHA-256 of the photo it was computed on (to invalidate if it changes).
     public var frameSHA256: String?
-    /// Lado largo de análisis pedido: las puntuaciones solo se comparan entre fotos analizadas al mismo tamaño.
+    /// Requested analysis long side: scores are only compared between photos analyzed at the same size.
     public var analysisLongSide: Int?
 
     public init(index: Int, quality: FrameQuality?, estimatedPitchDegrees: Double? = nil, scorerVersion: Int, frameSHA256: String? = nil,

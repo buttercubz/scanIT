@@ -7,22 +7,22 @@ import RealityKit
 import ReconEngine
 import ScanCore
 
-/// Vídeo de demostración: la pieza girando como en un plato, dibujada fuera de pantalla fotograma a fotograma. No graba la
-/// ventana: sale igual de fluido y nítido aunque el Mac vaya justo o el visor sea pequeño.
+/// Demo video: the part turning as on a turntable, drawn off screen frame by frame. It does not record the window: it comes
+/// out just as smooth and sharp even if the Mac is struggling or the viewer is small.
 struct DemoVideoOptions: Equatable, Sendable {
     enum Length: Int, CaseIterable, Sendable { case ten = 10, twenty = 20, thirty = 30 }
     enum Content: String, CaseIterable, Sendable { case turn, evolution }
     enum Backdrop: String, CaseIterable, Sendable { case dark, light }
     enum Shape: String, CaseIterable, Sendable {
         case landscape, portrait, square
-        var title: String { switch self { case .landscape: "Horizontal"; case .portrait: "Vertical"; case .square: "Cuadrado" } }
+        var title: String { switch self { case .landscape: "Horizontal"; case .portrait: "Vertical"; case .square: "Square" } }
         var size: (width: Int, height: Int) { switch self { case .landscape: (1920, 1080); case .portrait: (1080, 1920); case .square: (1080, 1080) } }
     }
 
     var length = Length.ten
     var content = Content.turn
     var shape = Shape.landscape
-    /// Claro de partida: muchas piezas son oscuras y sobre negro se pierden.
+    /// Light by default: many parts are dark and get lost on black.
     var backdrop = Backdrop.light
     var textured = true
     var caption = true
@@ -32,13 +32,13 @@ struct DemoVideoOptions: Equatable, Sendable {
     var frames: Int { length.rawValue * Self.framesPerSecond }
 }
 
-/// Cómo se mueve la pieza. Acaba justo donde empieza: el vídeo se puede poner en bucle sin que se note el corte.
+/// How the part moves. It ends exactly where it starts: the video can be looped without the cut being noticeable.
 struct DemoMotion: Sendable {
     let seconds: Double
 
     struct Pose: Equatable, Sendable { var yaw: Double, pitch: Double, zoom: Double }
 
-    /// Una vuelta cada 10 s. Con más tiempo, además, la cámara sube a enseñar la parte de arriba, y en el de 30 s se acerca.
+    /// One turn every 10 s. With more time, the camera also rises to show the top, and in the 30 s one it moves closer.
     func pose(at t: Double) -> Pose {
         let u = t / seconds
         func swell(_ center: Double, _ half: Double) -> Double { abs(u - center) < half ? pow(cos(.pi * (u - center) / (2 * half)), 2) : 0 }
@@ -51,22 +51,23 @@ struct DemoMotion: Sendable {
 
     var steepest: Double { seconds <= 10 ? 0.32 : seconds <= 20 ? 0.86 : 0.96 }
 
-    /// Distancia (en radios) para que un cilindro de radio `r` y media altura `h` quepa entero en cualquier postura sin acercar.
+    /// Distance (in radii) so that a cylinder of radius `r` and half height `h` fits entirely in any pose without moving
+    /// closer.
     static func distance(r: Double, h: Double, pitches: ClosedRange<Double>, tanX: Double, tanY: Double) -> Double {
         var out = 0.0
         for k in 0...8 {
             let pitch = pitches.lowerBound + (pitches.upperBound - pitches.lowerBound) * Double(k) / 8, c = cos(pitch), s = sin(pitch)
             for i in 0..<36 { for y in [-h, h] {
                 let a = Double(i) / 36 * 2 * .pi, x = r * cos(a), z = r * sin(a)
-                let up = y * c - z * s, depth = y * s + z * c // hacia la cámara
+                let up = y * c - z * s, depth = y * s + z * c // toward the camera
                 out = max(out, depth + abs(x) / tanX, depth + abs(up) / tanY)
             } }
         }
         return out
     }
 
-    /// Qué momentos caben en `seconds` y cuándo entra cada uno: siempre el primero y el último, antes los cambios que los
-    /// borradores, y el último se queda más rato.
+    /// Which moments fit in `seconds` and when each one comes in: always the first and the last, changes before drafts, and
+    /// the last one stays longer.
     static func schedule(_ steps: [EvolutionStep], seconds: Double, each: Double = 1.2) -> [(step: EvolutionStep, start: Double)] {
         guard let last = steps.indices.last else { return [] }
         let room = max(2, Int(seconds / each) - 2)
@@ -81,7 +82,7 @@ struct DemoMotion: Sendable {
     }
 }
 
-/// Lo que se graba: una o varias mallas (con su momento de entrada y su texto) y dónde está el eje.
+/// What gets recorded: one or several meshes (with their entry moment and text) and where the axis is.
 @MainActor
 struct DemoScene {
     struct Part {
@@ -91,18 +92,18 @@ struct DemoScene {
         var subtitle: String
     }
     var parts: [Part]
-    /// Centro de la pieza en su sistema, vertical, y radio y media altura alrededor de ella.
+    /// Center of the part in its own system, vertical axis, and radius and half height around it.
     var center: SIMD3<Float>
     var up: SIMD3<Float>
     var radius: Float
     var halfHeight: Float
-    /// Giro con el que empieza: el lado largo casi de frente. El primer fotograma es la miniatura del vídeo.
+    /// Starting rotation: the long side almost face-on. The first frame is the video's thumbnail.
     var heading: Float = 0
 
     init(parts: [Part], points: [SIMD3<Float>], up: SIMD3<Float>) {
         self.parts = parts
         self.up = simd_normalize(up)
-        // Alrededor del centro de la caja, no de la base: con una pieza con voladizo, el giro queda centrado en la imagen.
+        // Around the center of the box, not of the base: with an overhanging part, the turn stays centered in the image.
         let q = simd_quatf(from: self.up, to: [0, 1, 0])
         var lo = SIMD3<Float>(repeating: .infinity), hi = -lo
         for p in points { let r = q.act(p); lo = simd_min(lo, r); hi = simd_max(hi, r) }
@@ -121,7 +122,7 @@ struct DemoScene {
 final class DemoRecorder {
     enum Failure: LocalizedError {
         case noGPU, encoder(String)
-        var errorDescription: String? { switch self { case .noGPU: "este Mac no puede dibujar el vídeo"; case .encoder(let m): "no se pudo crear el vídeo: \(m)" } }
+        var errorDescription: String? { switch self { case .noGPU: "this Mac can't draw the video"; case .encoder(let m): "couldn't create the video: \(m)" } }
     }
 
     private let scene: DemoScene, options: DemoVideoOptions, motion: DemoMotion
@@ -136,7 +137,7 @@ final class DemoRecorder {
     private var captions: [CGImage?] = []
     private var shown = -1
 
-    /// - Parameter scale: tamaño de la imagen respecto al del vídeo (la muestra de la ventana va más pequeña).
+    /// - Parameter scale: image size relative to that of the video (the preview in the window is smaller).
     init(scene: DemoScene, options: DemoVideoOptions, scale: Double = 1) async throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { throw Failure.noGPU }
         (self.scene, self.options, self.queue) = (scene, options, queue)
@@ -144,7 +145,7 @@ final class DemoRecorder {
         height = Int(Double(options.shape.size.height) * scale / 2) * 2
         motion = DemoMotion(seconds: Double(options.length.rawValue))
         renderer = try RealityRenderer()
-        // El doble de tamaño y luego se reduce: aristas limpias, sin dientes que tiemblen al girar.
+        // Twice the size and then scaled down: clean edges, with no jaggies shimmering as it turns.
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb, width: 2 * width, height: 2 * height, mipmapped: false)
         d.usage = [.renderTarget, .shaderRead]
         d.storageMode = .private
@@ -152,7 +153,7 @@ final class DemoRecorder {
         self.large = large
         scaler = MPSImageBilinearScale(device: device)
 
-        // Todo a escala 1 = lo mayor de la pieza: las luces y la cámara no dependen de su tamaño.
+        // Everything at scale 1 = the largest of the part: the lights and the camera don't depend on its size.
         let unit = max(scene.radius, scene.halfHeight), aspect = Double(width) / Double(height)
         let fov = 30.0, tanLong = tan(fov / 2 * .pi / 180), tanY = aspect >= 1 ? tanLong : tanLong * 1.35, tanX = tanY * aspect
         camera.camera.fieldOfViewInDegrees = Float(2 * atan(tanY) * 180 / .pi)
@@ -191,11 +192,11 @@ final class DemoRecorder {
         captions = options.caption ? scene.parts.map { Self.caption($0.title, $0.subtitle, width: width, height: height, dark: options.backdrop == .dark) } : scene.parts.map { _ in nil }
     }
 
-    // MARK: Dibujar
+    // MARK: Draw
 
     private func index(at t: Double) -> Int { max(0, (scene.parts.lastIndex { $0.start <= t + 1e-6 }) ?? 0) }
 
-    /// Al acercarse, la pieza ocupa toda la imagen: el texto se aparta.
+    /// As it moves closer, the part fills the whole image: the text moves out of the way.
     private func captionOpacity(at t: Double) -> Double { max(0, 1 - (motion.pose(at: t).zoom - 1) / 0.15) }
 
     private func pose(at t: Double) {
@@ -206,7 +207,7 @@ final class DemoRecorder {
         }
         table.orientation = simd_quatf(angle: scene.heading + Float(p.yaw), axis: [0, 1, 0])
         let r = distance / p.zoom, eye = SIMD3<Float>(0, Float(r * sin(p.pitch)), Float(r * cos(p.pitch)))
-        // Con texto debajo, la pieza un poco más arriba.
+        // With text below, the part sits a little higher.
         let drop: Float = options.caption ? -0.075 * Float(r) * tan(camera.camera.fieldOfViewInDegrees * .pi / 360) * 2 * Float(captionOpacity(at: t)) : 0
         let screenUp = SIMD3<Float>(0, Float(cos(p.pitch)), -Float(sin(p.pitch)))
         camera.look(at: screenUp * drop, from: eye + screenUp * drop, upVector: [0, 1, 0], relativeTo: nil)
@@ -256,10 +257,10 @@ final class DemoRecorder {
          kCVPixelBufferMetalCompatibilityKey as String: true, kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()]
     }
 
-    /// Un fotograma suelto.
+    /// A single frame.
     func still(at t: Double) async throws -> CGImage {
         let b = try Self.buffer(width, height), target = try texture(b)
-        // Las texturas llegan a la GPU un par de fotogramas después de crear la escena.
+        // Textures reach the GPU a couple of frames after the scene is created.
         for _ in 0..<3 { try await render(at: t, delta: 0, to: target) }
         writeCaption(at: t, on: b)
         CVPixelBufferLockBaseAddress(b, .readOnly)
@@ -270,7 +271,7 @@ final class DemoRecorder {
         return image
     }
 
-    /// Graba el vídeo entero en `url` (MP4, H.264: se abre en cualquier sitio). Si se cancela, no deja nada.
+    /// Records the whole video to `url` (MP4, H.264: it opens anywhere). If cancelled, it leaves nothing behind.
     func record(to url: URL, progress: (Double) -> Void) async throws {
         try? FileManager.default.removeItem(at: url)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
@@ -282,7 +283,7 @@ final class DemoRecorder {
         ])
         input.expectsMediaDataInRealTime = false
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: Self.attributes(width, height))
-        guard writer.canAdd(input) else { throw Failure.encoder("formato no admitido") }
+        guard writer.canAdd(input) else { throw Failure.encoder("unsupported format") }
         writer.add(input)
         guard writer.startWriting() else { throw Failure.encoder(writer.error?.localizedDescription ?? "?") }
         writer.startSession(atSourceTime: .zero)
@@ -294,7 +295,7 @@ final class DemoRecorder {
                 while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
                 var next: CVPixelBuffer?
                 if let pool = adaptor.pixelBufferPool { CVPixelBufferPoolCreatePixelBuffer(nil, pool, &next) }
-                guard let next else { throw Failure.encoder(writer.error?.localizedDescription ?? "sin memoria") }
+                guard let next else { throw Failure.encoder(writer.error?.localizedDescription ?? "out of memory") }
                 let t = Double(f) / Double(fps)
                 try await render(at: t, delta: 1 / Double(fps), to: texture(next))
                 writeCaption(at: t, on: next)
@@ -313,9 +314,9 @@ final class DemoRecorder {
         }
     }
 
-    // MARK: Adornos
+    // MARK: Decorations
 
-    /// Sombra suave en el suelo: sin ella la pieza flota.
+    /// Soft shadow on the floor: without it the part floats.
     private static func shadow(_ backdrop: DemoVideoOptions.Backdrop) async throws -> ModelEntity {
         let n = 256, dark: CGFloat = backdrop == .dark ? 0.55 : 0.32
         guard let context = CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
@@ -330,7 +331,7 @@ final class DemoRecorder {
         return ModelEntity(mesh: .generatePlane(width: 1, depth: 1), materials: [m])
     }
 
-    /// Texto al pie, dibujado una vez.
+    /// Caption text, drawn once.
     static func caption(_ title: String, _ subtitle: String, width: Int, height: Int, dark: Bool) -> CGImage? {
         guard !title.isEmpty || !subtitle.isEmpty else { return nil }
         let base = CGFloat(min(width, height)), center = NSMutableParagraphStyle()
@@ -351,7 +352,7 @@ final class DemoRecorder {
     }
 }
 
-/// Prepara las mallas de un escaneo para el vídeo (tarda unos segundos; se guardan para probar opciones sin esperar).
+/// Prepares the meshes of a scan for the video (takes a few seconds; they are kept so you can try options without waiting).
 @MainActor
 final class DemoLoader {
     let item: StudioModel.SessionItem
@@ -363,7 +364,7 @@ final class DemoLoader {
 
     init(item: StudioModel.SessionItem, steps: [EvolutionStep]) { (self.item, self.steps) = (item, steps) }
 
-    /// El texto de debajo si el usuario no pone otro.
+    /// The caption if the user doesn't enter another.
     var defaultTitle: String {
         if let id = item.manifest.printPrep?.exactModel, let name = ExactModel.load(item.folder, id: id)?.model?.name, !name.isEmpty { return name }
         return item.manifest.name
@@ -386,7 +387,7 @@ final class DemoLoader {
             }
             (shape, points, up) = (isolated, views.mesh.positions, views.guides.orbit.up)
         } else {
-            // Sin recorte: la reconstrucción tal como salió.
+            // No crop: the reconstruction as it came out.
             guard let url = ReconOutputs.objURL(for: folder) else { throw ReconError.missingModel }
             let model = try await MeshEntityBuilder.load(url), built = try await MeshEntityBuilder.entities(for: model)
             (shape, textured, points) = (try await MeshEntityBuilder.shaded(built.render), built.textured, model.obj.mesh.positions)

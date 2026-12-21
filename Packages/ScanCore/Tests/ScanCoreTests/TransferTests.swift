@@ -3,7 +3,7 @@ import Network
 import Testing
 @testable import ScanCore
 
-@Suite("Transferencia Wi‑Fi")
+@Suite("Wi‑Fi transfer")
 struct TransferTests {
     @Test func framingSurvivesArbitraryChunking() throws {
         let messages: [(TransferMessage, Data)] = [
@@ -39,13 +39,13 @@ struct TransferTests {
     @Test func receiverRejectsOldPeersAndTraversal() throws {
         let root = try TestSupport.temporaryDirectory()
         let r = TransferReceiver(sessionsRoot: root, serverName: "Mac")
-        // Un iPhone v2 no llegaría a saludar (sin TLS falla el handshake), pero si lo hiciera se le pide actualizar.
+        // A v2 iPhone would not get to say hello (without TLS the handshake fails), but if it did it is asked to update.
         var hello = TransferHello(protocolVersion: 2, sessionID: UUID(), sessionName: "s", deviceName: "iPhone",
                                   fileCount: 1, totalBytes: 1)
         guard case .welcome(false, let reason?, _, _, _)? = try r.handle(.hello(hello), payload: Data()).first else {
-            Issue.record("se esperaba un rechazo"); return
+            Issue.record("expected a rejection"); return
         }
-        #expect(reason.contains("actualiza scanIT en el iPhone"))
+        #expect(reason.contains("update scanIT on the iPhone"))
         hello.protocolVersion = TransferProtocol.version
         #expect(try r.handle(.hello(hello), payload: Data()) == [.welcome(accepted: true, reason: nil, serverName: "Mac", features: LinkFeature.all)])
         #expect(throws: ScanCoreError.self) { try r.handle(.offer(path: "../../evil", size: 1, sha256: "x"), payload: Data()) }
@@ -68,12 +68,12 @@ struct TransferTests {
         let shot = manifest.shots[0]
         let bytes = try Data(contentsOf: try folder.resolve(shot.frameFile))
 
-        // Primer intento: llega la mitad y se corta.
+        // First attempt: half arrives and it is cut.
         #expect(try r.handle(.offer(path: shot.frameFile, size: shot.byteCount, sha256: shot.sha256), payload: Data())
                 == [.offerReply(path: shot.frameFile, resumeFrom: 0)])
         _ = try r.handle(.chunk(path: shot.frameFile, offset: 0), payload: bytes.prefix(1000))
 
-        // Reconexión: un receptor nuevo reanuda desde 1000.
+        // Reconnection: a new receiver resumes from 1000.
         let r2 = TransferReceiver(sessionsRoot: root, serverName: "Mac")
         _ = try r2.handle(.hello(r.hello!), payload: Data())
         #expect(try r2.handle(.offer(path: shot.frameFile, size: shot.byteCount, sha256: shot.sha256), payload: Data())
@@ -82,13 +82,13 @@ struct TransferTests {
         _ = try r2.handle(.chunk(path: shot.frameFile, offset: 1000), payload: bytes.suffix(from: 1000))
         #expect(try r2.handle(.complete(path: shot.frameFile), payload: Data()) == [.fileResult(path: shot.frameFile, ok: true, error: nil)])
 
-        // Un archivo corrupto se rechaza.
+        // A corrupt file is rejected.
         let s2 = manifest.shots[1]
         _ = try r2.handle(.offer(path: s2.frameFile, size: s2.byteCount, sha256: s2.sha256), payload: Data())
         _ = try r2.handle(.chunk(path: s2.frameFile, offset: 0), payload: Data(repeating: 0, count: Int(s2.byteCount)))
-        #expect(try r2.handle(.complete(path: s2.frameFile), payload: Data()) == [.fileResult(path: s2.frameFile, ok: false, error: "SHA-256 distinto")])
+        #expect(try r2.handle(.complete(path: s2.frameFile), payload: Data()) == [.fileResult(path: s2.frameFile, ok: false, error: "SHA-256 mismatch")])
 
-        // Sin manifest la sesión no está completa.
+        // Without a manifest the session is not complete.
         #expect(try r2.handle(.finish, payload: Data()) == [.finished(ok: false, missing: ["session.json"])])
     }
 
@@ -96,7 +96,7 @@ struct TransferTests {
     func endToEndOverLoopback() async throws {
         let src = try TestSupport.temporaryDirectory()
         var (folder, manifest) = try TestSupport.makeSession(at: src, count: 7, bytesPerFrame: 2_500_000)
-        // Una toma con profundidad LiDAR para comprobar que depth/ también viaja.
+        // A shot with LiDAR depth to check that depth/ also travels.
         let depthPath = SessionFolder.depthFileName(index: 1)
         try AuxiliaryImageIO.writeDepthTIFF(values: [Float](repeating: 0.4, count: 64 * 48), width: 64, height: 48,
                                             to: try folder.resolve(depthPath))
@@ -128,25 +128,25 @@ struct TransferTests {
         #expect(last.value?.bytesSent == last.value?.totalBytes)
         #expect(last.value?.filesDone == last.value?.totalFiles)
 
-        // Reenvío: todo ya está, no se transfiere de nuevo (resumeFrom == size).
+        // Resend: everything is already there, nothing is transferred again (resumeFrom == size).
         try await TransferClient.send(folder: folder, to: .hostPort(host: "127.0.0.1", port: .init(rawValue: port)!),
                                       pairingCode: "424242", deviceName: "test") { _ in }
 
-        // Con otro código el handshake TLS falla y el iPhone lo explica tal cual (no como un fallo de red).
+        // With another code the TLS handshake fails and the iPhone explains it as is (not as a network failure).
         let error = await #expect(throws: TransferClientError.self) {
             try await TransferClient.send(folder: folder, to: .hostPort(host: "127.0.0.1", port: .init(rawValue: port)!),
-                                          pairingCode: "999999", deviceName: "intruso") { _ in }
+                                          pairingCode: "999999", deviceName: "intruder") { _ in }
         }
-        guard case .wrongPairingCode? = error else { Issue.record("se esperaba código incorrecto: \(String(describing: error))"); return }
-        #expect(error?.localizedDescription.hasPrefix("Código de emparejamiento incorrecto") == true)
+        guard case .wrongPairingCode? = error else { Issue.record("expected wrong code: \(String(describing: error))"); return }
+        #expect(error?.localizedDescription.hasPrefix("Wrong pairing code") == true)
     }
 
-    /// Lo que vería alguien en la misma Wi‑Fi: ni el nombre de la sesión, ni las rutas, ni el contenido de las fotos.
+    /// What someone on the same Wi‑Fi would see: neither the session name, nor the paths, nor the content of the photos.
     @Test(.timeLimit(.minutes(1)))
     func nothingTravelsInClearText() async throws {
         let src = try TestSupport.temporaryDirectory()
         let (folder, manifest) = try TestSupport.makeSession(at: src, count: 3, bytesPerFrame: 400_000)
-        try folder.updateManifest { $0.name = "Pieza secreta 7Q" }
+        try folder.updateManifest { $0.name = "Secret part 7Q" }
         let root = try TestSupport.temporaryDirectory()
         let server = TransferServer(sessionsRoot: root, serviceName: "scanIT tests", pairingCode: "424242")
         let port: UInt16 = try await withCheckedThrowingContinuation { cont in
@@ -162,21 +162,21 @@ struct TransferTests {
         let relayed = try await tap.start()
         defer { tap.stop() }
 
-        try await TransferClient.send(folder: folder, to: relayed, pairingCode: "424242", deviceName: "iPhone de Ana") { _ in }
+        try await TransferClient.send(folder: folder, to: relayed, pairingCode: "424242", deviceName: "Ana's iPhone") { _ in }
         let received = SessionFolder(root: root.appending(path: manifest.sessionID.uuidString))
-        #expect(try received.readManifest().name == "Pieza secreta 7Q")
+        #expect(try received.readManifest().name == "Secret part 7Q")
 
         let wire = tap.captured
-        #expect(wire.count > 3 * 400_000) // todo pasó por el relé
-        for secret in ["Pieza secreta", "iPhone de Ana", manifest.shots[0].frameFile, manifest.shots[0].sha256, "424242", "offer"] {
-            #expect(wire.range(of: Data(secret.utf8)) == nil, "«\(secret)» viaja sin cifrar")
+        #expect(wire.count > 3 * 400_000) // everything went through the relay
+        for secret in ["Secret part", "Ana's iPhone", manifest.shots[0].frameFile, manifest.shots[0].sha256, "424242", "offer"] {
+            #expect(wire.range(of: Data(secret.utf8)) == nil, "“\(secret)” travels unencrypted")
         }
         let photo = try Data(contentsOf: try folder.resolve(manifest.shots[1].frameFile))
-        #expect(wire.range(of: photo.subdata(in: 1000..<1064)) == nil, "los bytes de una foto viajan sin cifrar")
+        #expect(wire.range(of: photo.subdata(in: 1000..<1064)) == nil, "the bytes of a photo travel unencrypted")
     }
 }
 
-/// Relé TCP que copia todo lo que pasa entre los dos extremos.
+/// TCP relay that copies everything passing between the two ends.
 private final class TapRelay: @unchecked Sendable {
     private let target: NWEndpoint
     private let queue = DispatchQueue(label: "scanit.tests.tap")
@@ -250,7 +250,7 @@ private final class ProgressBox: @unchecked Sendable {
         set { lock.lock(); _value = newValue; lock.unlock() }
     }
 
-    /// El Mac rehace las máscaras: al volver a mandar el escaneo, el iPhone no pisa las suyas.
+    /// The Mac redoes the masks: when the scan is sent again, the iPhone does not overwrite the Mac's ones.
     @Test func theMacKeepsItsOwnMasks() throws {
         let root = try TestSupport.temporaryDirectory(), id = UUID()
         var manifest = SessionManifest(name: "P", captureMode: .heif48)
@@ -270,7 +270,7 @@ private final class ProgressBox: @unchecked Sendable {
         #expect(try r.handle(offer, payload: Data()) == [.offerReply(path: path, resumeFrom: 3)])
         #expect(try r.handle(.complete(path: path), payload: Data()) == [.fileResult(path: path, ok: true, error: nil)])
         #expect(try Data(contentsOf: folder.resolve(path)) == mine)
-        // Si la foto es otra (se repitió), su máscara sí se cambia.
+        // If the photo is a different one (it was retaken), its mask is replaced.
         try Data([4, 5, 6]).write(to: folder.resolve("frames/0001.heic"))
         #expect(try r.handle(offer, payload: Data()) == [.offerReply(path: path, resumeFrom: 0)])
     }

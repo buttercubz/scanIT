@@ -1,20 +1,20 @@
 import Foundation
 
-/// Protocolo iPhone ↔ Mac sobre TCP (Wi‑Fi), anunciado por Bonjour.
+/// iPhone ↔ Mac protocol over TCP (Wi‑Fi), advertised over Bonjour.
 ///
-/// Trama: `[UInt32 BE longitud cabecera][UInt64 BE longitud carga][cabecera JSON][carga]`.
+/// Frame: `[UInt32 BE header length][UInt64 BE payload length][JSON header][payload]`.
 ///
-/// Dos tipos de conexión, según `TransferHello.role`:
-/// - `files`: hello → welcome, y por archivo: offer → offerReply(resumeFrom) → chunk… → complete → fileResult.
-///   Tras cada tanda: `session.json` (offer/chunk/complete) → finish → finished. Sirve tanto para enviar una
-///   sesión entera como para sincronizarla foto a foto mientras se captura.
-/// - `live`: hello → welcome, y después, sin turnos: el iPhone manda `liveState` y `livePreview` (JPEG en la
-///   carga) y el Mac responde cuando quiere con `liveFeedback` (JPEG opcional en la carga).
+/// Two kinds of connection, according to `TransferHello.role`:
+/// - `files`: hello → welcome, and per file: offer → offerReply(resumeFrom) → chunk… → complete → fileResult.
+///   After each batch: `session.json` (offer/chunk/complete) → finish → finished. It serves both to send a whole
+///   session and to sync it photo by photo while capturing.
+/// - `live`: hello → welcome, and then, without taking turns: the iPhone sends `liveState` and `livePreview` (JPEG in the
+///   payload) and the Mac replies whenever it wants with `liveFeedback` (optional JPEG in the payload).
 public enum TransferProtocol {
     public static let serviceType = "_scanit._tcp"
-    /// v2: enlace en vivo y sincronización incremental. La v1 nunca llegó a publicarse.
-    /// v3: todo va cifrado con TLS-PSK derivado del código (`PairingTLS`); el código ya no viaja en el saludo.
-    /// Un equipo v2 y uno v3 no llegan a saludarse: falla el handshake TLS.
+    /// v2: live link and incremental sync. v1 was never released.
+    /// v3: everything is encrypted with TLS-PSK derived from the code (`PairingTLS`); the code no longer travels in the
+    /// greeting. A v2 device and a v3 one never get to greet each other: the TLS handshake fails.
     public static let version = 3
     public static let minimumPeerVersion = 3
     public static let chunkSize = 1 << 20
@@ -23,12 +23,13 @@ public enum TransferProtocol {
     public static let maxFileBytes: Int64 = 1 << 30
 }
 
-/// Novedades del enlace que no rompen con la versión anterior: cada equipo dice cuáles entiende al saludar y el otro solo usa esas.
-/// Un mensaje desconocido corta la conexión, así que sin esto habría que actualizar las dos apps a la vez.
+/// New link features that do not break with the previous version: each device says which ones it understands when greeting
+/// and the other uses only those. An unknown message cuts the connection, so without this both apps would have to be
+/// updated at once.
 public enum LinkFeature: String, Sendable, CaseIterable {
-    /// El Mac puede pedir fotos (`photoRequest`).
+    /// The Mac can request photos (`photoRequest`).
     case photos
-    /// Señal de vida cada pocos segundos (`ping`/`pong`), para notar un corte enseguida.
+    /// Sign of life every few seconds (`ping`/`pong`), to notice a dropout right away.
     case heartbeat
 
     public static var all: [String] { allCases.map(\.rawValue) }
@@ -41,17 +42,17 @@ public struct TransferHello: Codable, Sendable, Equatable {
     public var deviceName: String
     public var fileCount: Int
     public var totalBytes: Int64
-    /// `nil` equivale a `.files`.
+    /// `nil` is equivalent to `.files`.
     public var role: Role?
-    /// Lo que este equipo sabe hacer además de lo básico (`LinkFeature`); `nil` en versiones anteriores.
+    /// What this device can do besides the basics (`LinkFeature`); `nil` in earlier versions.
     public var features: [String]?
-    /// Se ha conectado con el código y quiere una clave propia para las siguientes veces.
+    /// It has connected with the code and wants an own key for next times.
     public var wantsKey: Bool?
 
     public enum Role: String, Codable, Sendable {
-        /// Envío o sincronización de archivos de la sesión `sessionID`.
+        /// Sending or syncing files of the session `sessionID`.
         case files
-        /// Canal en vivo (vista previa y estado); `sessionID` identifica el enlace, no una sesión.
+        /// Live channel (preview and state); `sessionID` identifies the link, not a session.
         case live
     }
 
@@ -73,15 +74,15 @@ public struct TransferHello: Codable, Sendable, Equatable {
     public var isLive: Bool { role == .live }
 }
 
-/// Lo que el iPhone le cuenta al Mac mientras se captura (canal en vivo).
+/// What the iPhone tells the Mac while capturing (live channel).
 public struct LiveCaptureState: Codable, Sendable, Equatable {
     public var sessionID: UUID?
     public var sessionName: String?
     public var shotCount: Int
     public var ring: CaptureRing
-    /// Fotos por anillo (clave: `CaptureRing.rawValue`).
+    /// Photos per ring (key: `CaptureRing.rawValue`).
     public var ringCounts: [String: Int]
-    /// Sectores de guiñada ya cubiertos por anillo.
+    /// Yaw sectors already covered per ring.
     public var coveredSectors: [String: [Int]]
     public var sectorsPerRing: Int
     public var currentSector: Int?
@@ -92,15 +93,16 @@ public struct LiveCaptureState: Codable, Sendable, Equatable {
     public var autoShutter: Bool
     public var message: String?
     public var messageIsWarning: Bool
-    /// Archivos que el iPhone aún no ha podido subir.
+    /// Files the iPhone has not been able to upload yet.
     public var pendingUploads: Int
-    /// Captura guiada: pasada en curso (1 normal, 2 volteada…), si la cúpula es de pieza volteada y puntos ya hechos.
+    /// Guided capture: pass in progress (1 normal, 2 flipped…), whether the dome is that of a flipped part, and points
+    /// already done.
     public var domePass: Int?
     public var domeFlipped: Bool?
     public var domeCaptured: [Int]?
-    /// El usuario descartó el escaneo en el iPhone: el Mac lo manda a la Papelera.
+    /// The user discarded the scan on the iPhone: the Mac moves it to the Trash.
     public var cancelled: Bool?
-    /// Fotos pedidas por el Mac: cuáles se están haciendo, cuántas van, y si se ha dicho que no a unas.
+    /// Photos requested by the Mac: which ones are being taken, how many are done, and whether some have been turned down.
     public var photoRequest: UUID?
     public var photoRequestShots: Int?
     public var photoRequestDeclined: UUID?
@@ -134,27 +136,27 @@ public struct LiveCaptureState: Codable, Sendable, Equatable {
     }
 }
 
-/// Lo que el Mac le devuelve al iPhone: qué ha recibido y qué ve en la reconstrucción previa.
+/// What the Mac sends back to the iPhone: what it has received and what it sees in the preview reconstruction.
 public struct LiveFeedback: Codable, Sendable, Equatable {
     public var sessionID: UUID?
-    /// Fotos de la sesión ya verificadas en el Mac.
+    /// Session photos already verified on the Mac.
     public var receivedShots: Int
-    /// Estado en una línea ("Vista previa 3D con 40 fotos…").
+    /// One-line status ("3D preview with 40 photos…").
     public var status: String?
-    /// Recomendaciones ordenadas por importancia ("Falta la zona trasera…").
+    /// Recommendations ordered by importance ("The back area is missing…").
     public var hints: [String]
-    /// Fotos usadas en la última reconstrucción previa.
+    /// Photos used in the last preview reconstruction.
     public var previewShots: Int?
-    /// Fracción de la superficie vista por ≥ 3 cámaras con buen ángulo.
+    /// Fraction of the surface seen by ≥ 3 cameras at a good angle.
     public var coverageWellSeen: Double?
-    /// Tamaño estimado de la pieza (mm) si ya hay escala métrica.
+    /// Estimated size of the part (mm) if there is already a metric scale.
     public var sizeMillimeters: [Double]?
-    /// Fotos que el Mac ve movidas o que no pudo alinear.
+    /// Photos the Mac sees as blurry or could not align.
     public var flaggedShots: [Int]
-    /// Progreso (0…1) de la reconstrucción previa en curso.
+    /// Progress (0…1) of the preview reconstruction in progress.
     public var previewProgress: Double?
-    /// La carga lleva varias imágenes seguidas (la pieza con sus colores y el mapa de cobertura): lo que ocupa cada una. Un
-    /// iPhone anterior lee solo la primera.
+    /// The payload carries several images back to back (the part with its colors and the coverage map): how much each one
+    /// takes. An earlier iPhone reads only the first.
     public var imageSizes: [Int]?
 
     public init(sessionID: UUID? = nil, receivedShots: Int = 0, status: String? = nil, hints: [String] = [],
@@ -173,7 +175,7 @@ public struct LiveFeedback: Codable, Sendable, Equatable {
 }
 
 extension LiveFeedback {
-    /// Las imágenes de la carga, por separado.
+    /// The payload images, separately.
     public func images(in payload: Data) -> [Data] {
         guard let sizes = imageSizes, !sizes.isEmpty, sizes.allSatisfy({ $0 > 0 }), sizes.reduce(0, { $0.addingReportingOverflow($1).partialValue }) == payload.count else {
             return payload.isEmpty ? [] : [payload]
@@ -185,31 +187,31 @@ extension LiveFeedback {
 
 public enum TransferMessage: Codable, Sendable, Equatable {
     case hello(TransferHello)
-    /// `features`: lo que sabe hacer el Mac (`LinkFeature`). `key`: la clave propia de este iPhone, si la pidió.
+    /// `features`: what the Mac can do (`LinkFeature`). `key`: this iPhone's own key, if it asked for it.
     case welcome(accepted: Bool, reason: String?, serverName: String, features: [String]? = nil, key: LinkKey? = nil)
     case offer(path: String, size: Int64, sha256: String)
-    /// `resumeFrom == size` significa que el Mac ya tiene el archivo verificado.
+    /// `resumeFrom == size` means the Mac already has the file verified.
     case offerReply(path: String, resumeFrom: Int64)
-    /// Seguido de `TransferProtocol.chunkSize` bytes de carga como máximo.
+    /// Followed by at most `TransferProtocol.chunkSize` bytes of payload.
     case chunk(path: String, offset: Int64)
     case complete(path: String)
     case fileResult(path: String, ok: Bool, error: String?)
     case finish
     case finished(ok: Bool, missing: [String])
-    /// Canal en vivo, iPhone → Mac.
+    /// Live channel, iPhone → Mac.
     case liveState(LiveCaptureState)
-    /// Canal en vivo, iPhone → Mac: fotograma JPEG de la vista previa en la carga.
+    /// Live channel, iPhone → Mac: JPEG preview frame in the payload.
     case livePreview(sequence: Int, width: Int, height: Int)
-    /// Canal en vivo, Mac → iPhone. La carga, si no está vacía, es un JPEG (render de la reconstrucción previa).
+    /// Live channel, Mac → iPhone. The payload, if not empty, is a JPEG (render of the preview reconstruction).
     case liveFeedback(LiveFeedback)
-    /// Canal en vivo, Mac → iPhone: fotos que faltan, con una imagen por vista en la carga.
+    /// Live channel, Mac → iPhone: missing photos, with one image per view in the payload.
     case photoRequest(PhotoRequest, imageSizes: [Int])
-    /// Canal en vivo, iPhone → Mac, y la respuesta con el mismo número.
+    /// Live channel, iPhone → Mac, and the reply with the same number.
     case ping(Int)
     case pong(Int)
 }
 
-// MARK: - Tramas
+// MARK: - Frames
 
 public enum TransferFraming {
     public static func encode(_ message: TransferMessage, payload: Data = Data()) throws -> Data {
@@ -225,7 +227,7 @@ public enum TransferFraming {
     }
 }
 
-/// Decodificador incremental: acepta bytes en cualquier troceado y devuelve mensajes completos.
+/// Incremental decoder: accepts bytes in any chunking and returns complete messages.
 public struct TransferFrameDecoder: Sendable {
     private var buffer = Data()
 
@@ -242,7 +244,7 @@ public struct TransferFrameDecoder: Sendable {
             let payloadLength = buffer.withUnsafeBytes { UInt64(bigEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt64.self)) }
             guard headerLength > 0, headerLength <= TransferProtocol.maxHeaderBytes,
                   payloadLength <= UInt64(TransferProtocol.maxPayloadBytes) else {
-                throw ScanCoreError.protocolViolation("trama con longitudes no válidas (\(headerLength), \(payloadLength))")
+                throw ScanCoreError.protocolViolation("frame with invalid lengths (\(headerLength), \(payloadLength))")
             }
             let total = 12 + headerLength + Int(payloadLength)
             guard buffer.count >= total else { break }
@@ -256,10 +258,10 @@ public struct TransferFrameDecoder: Sendable {
     }
 }
 
-// MARK: - Receptor (Mac)
+// MARK: - Receiver (Mac)
 
-/// Recuerda qué archivos ya se verificaron (tamaño, fecha y SHA-256) para no volver a leerlos enteros.
-/// Sin esto, sincronizar una sesión foto a foto obligaría a recalcular el SHA-256 de todas las fotos en cada tanda.
+/// Remembers which files have already been verified (size, date and SHA-256) so as not to read them whole again. Without
+/// this, syncing a session photo by photo would force recomputing the SHA-256 of all photos on every batch.
 public final class VerifiedFileCache: @unchecked Sendable {
     private struct Entry {
         var sha256: String
@@ -284,7 +286,8 @@ public final class VerifiedFileCache: @unchecked Sendable {
         lock.withLock { entries[url.path] = Entry(sha256: sha256, size: s.size, modified: s.modified) }
     }
 
-    /// SHA-256 del archivo: del caché si no ha cambiado desde que se verificó; si no, se calcula y se recuerda.
+    /// SHA-256 of the file: from the cache if it has not changed since it was verified; otherwise, it is computed and
+    /// remembered.
     public func sha256(of url: URL) throws -> String {
         if let s = Self.stamp(url), let e = lock.withLock({ entries[url.path] }), e.size == s.size, e.modified == s.modified {
             return e.sha256
@@ -299,9 +302,9 @@ public final class VerifiedFileCache: @unchecked Sendable {
     }
 }
 
-/// Frena los intentos de adivinar el código de emparejamiento en línea: tras varios handshakes TLS fallidos
-/// seguidos, `TransferServer` corta toda conexión nueva antes del handshake durante un rato (incluso con el
-/// código bueno, para no confirmar un acierto). Con 6 dígitos y sin freno, probarlos todos lleva minutos.
+/// Slows down online attempts at guessing the pairing code: after several failed TLS handshakes in a row, `TransferServer`
+/// cuts every new connection before the handshake for a while (even with the right code, so as not to confirm a hit). With
+/// 6 digits and no brake, trying them all takes minutes.
 public final class PairingGate: @unchecked Sendable {
     public static let maxFailures = 5
     public static let window: TimeInterval = 60
@@ -316,8 +319,8 @@ public final class PairingGate: @unchecked Sendable {
 
     public func isLocked(now: Date = Date()) -> Bool { lock.withLock { now < lockedUntil } }
 
-    /// `true` solo la primera vez que se pregunta en cada pausa: el iPhone reintenta cada pocos segundos y no hace
-    /// falta anotarlo cada vez.
+    /// `true` only the first time it is asked in each pause: the iPhone retries every few seconds and there is no need to
+    /// log it every time.
     public func shouldAnnounceLockout(now: Date = Date()) -> Bool {
         lock.withLock {
             guard now < lockedUntil, announcedLockout != lockedUntil else { return false }
@@ -337,8 +340,8 @@ public final class PairingGate: @unchecked Sendable {
     }
 }
 
-/// Máquina de estados del receptor para una conexión. No toca la red: recibe un mensaje y devuelve las respuestas.
-/// Escribe en `<sessionsRoot>/<sessionID>/` usando archivos `.part` reanudables y solo los publica tras verificar SHA-256.
+/// Receiver state machine for one connection. It does not touch the network: it takes a message and returns the replies. It
+/// writes to `<sessionsRoot>/<sessionID>/` using resumable `.part` files and only publishes them after verifying SHA-256.
 public final class TransferReceiver {
     public struct Event: Sendable {
         public enum Kind: Sendable {
@@ -347,11 +350,11 @@ public final class TransferReceiver {
             case fileStored(path: String, bytes: Int64)
             case fileFailed(path: String, reason: String)
             case chunk(bytes: Int)
-            /// La sesión está completa y verificada (al terminar un envío o una tanda de sincronización).
+            /// The session is complete and verified (at the end of a send or of a sync batch).
             case sessionCompleted(SessionFolder)
             case liveState(LiveCaptureState)
             case livePreview(jpeg: Data, width: Int, height: Int)
-            /// La conexión terminó (solo la emite `TransferServer`).
+            /// The connection ended (only `TransferServer` emits it).
             case disconnected(TransferHello?)
         }
 
@@ -363,22 +366,22 @@ public final class TransferReceiver {
     public private(set) var hello: TransferHello?
     private var offers: [String: (size: Int64, sha256: String)] = [:]
     private var openHandles: [String: FileHandle] = [:]
-    /// Archivos cuya escritura falló (p. ej. disco lleno) con el motivo que se devuelve en `fileResult`.
+    /// Files whose write failed (e.g. disk full) with the reason returned in `fileResult`.
     private var failedFiles: [String: String] = [:]
-    /// Ofrecidos que no hacen falta: se conserva la versión de este Mac.
+    /// Offered ones that are not needed: this Mac's version is kept.
     private var keptFiles: Set<String> = []
     private var directoriesReady = false
     private let verified: VerifiedFileCache
     private let issueKey: @Sendable () -> LinkKey?
     private let onEvent: @Sendable (Event) -> Void
 
-    /// Archivos abiertos a la vez por conexión (un cliente legítimo envía de uno en uno).
+    /// Files open at once per connection (a legitimate client sends one at a time).
     static let maxOpenFiles = 8
-    /// Margen que debe quedar libre en el disco del Mac tras recibir la sesión.
+    /// Margin that must remain free on the Mac's disk after receiving the session.
     static let freeSpaceReserve: Int64 = 500 * 1024 * 1024
 
-    /// El receptor no conoce el código: cuando le llega un mensaje, el handshake TLS ya demostró que el iPhone
-    /// lo tiene (ver `TransferServer`).
+    /// The receiver does not know the code: by the time a message reaches it, the TLS handshake has already proven that the
+    /// iPhone has it (see `TransferServer`).
     public init(sessionsRoot: URL, serverName: String, verified: VerifiedFileCache = VerifiedFileCache(),
                 issueKey: @escaping @Sendable () -> LinkKey? = { nil }, onEvent: @escaping @Sendable (Event) -> Void = { _ in }) {
         self.sessionsRoot = sessionsRoot
@@ -401,14 +404,14 @@ public final class TransferReceiver {
         switch message {
         case .hello(let h):
             guard (TransferProtocol.minimumPeerVersion...TransferProtocol.version).contains(h.protocolVersion) else {
-                onEvent(.init(kind: .rejected("versión de protocolo \(h.protocolVersion)")))
-                let which = h.protocolVersion > TransferProtocol.version ? "ReconStudio en el Mac" : "scanIT en el iPhone"
-                return [.welcome(accepted: false, reason: "Versiones incompatibles: actualiza \(which)", serverName: serverName)]
+                onEvent(.init(kind: .rejected("protocol version \(h.protocolVersion)")))
+                let which = h.protocolVersion > TransferProtocol.version ? "ReconStudio on the Mac" : "scanIT on the iPhone"
+                return [.welcome(accepted: false, reason: "Incompatible versions: update \(which)", serverName: serverName)]
             }
             if !h.isLive, h.totalBytes > 0, let shortfall = missingDiskSpace(for: h) {
                 let text = ByteCountFormatter.string(fromByteCount: shortfall, countStyle: .file)
-                onEvent(.init(kind: .rejected("no hay espacio para «\(h.sessionName)» (faltan \(text))")))
-                return [.welcome(accepted: false, reason: "No hay espacio en el Mac: faltan \(text)", serverName: serverName)]
+                onEvent(.init(kind: .rejected("there is no space for “\(h.sessionName)” (\(text) short)")))
+                return [.welcome(accepted: false, reason: "No space on the Mac: \(text) short", serverName: serverName)]
             }
             hello = h
             onEvent(.init(kind: .accepted(h)))
@@ -418,7 +421,7 @@ public final class TransferReceiver {
         case .offer(let path, let size, let sha):
             let folder = try requireSession()
             guard size >= 0, size <= TransferProtocol.maxFileBytes else {
-                throw ScanCoreError.protocolViolation("tamaño no permitido para \(path)")
+                throw ScanCoreError.protocolViolation("size not allowed for \(path)")
             }
             try SessionFolder.validateIncomingPath(path)
             let final = try folder.resolve(path)
@@ -427,11 +430,11 @@ public final class TransferReceiver {
                 throw ScanCoreError.invalidPath(path)
             }
             guard openHandles.count < Self.maxOpenFiles else {
-                throw ScanCoreError.protocolViolation("demasiados archivos abiertos a la vez")
+                throw ScanCoreError.protocolViolation("too many files open at once")
             }
             failedFiles[path] = nil
-            // La carpeta se crea con el primer archivo, no con el hello: una conexión que se corta
-            // nada más saludar no deja carpetas vacías.
+            // The folder is created with the first file, not with the hello: a connection that drops right after greeting
+            // leaves no empty folders.
             if !directoriesReady {
                 try folder.ensureDirectories()
                 directoriesReady = true
@@ -443,7 +446,8 @@ public final class TransferReceiver {
                 try? FileManager.default.removeItem(at: part)
                 return [.offerReply(path: path, resumeFrom: size)]
             }
-            // La máscara que rehízo el Mac vale más que la que llega (y sustituirla a mitad de una reconstrucción la estropea).
+            // The mask the Mac redid is worth more than the incoming one (and replacing it halfway through a reconstruction
+            // spoils it).
             if keepsOwnMask(path, in: folder) {
                 keptFiles.insert(path)
                 try? FileManager.default.removeItem(at: part)
@@ -460,27 +464,27 @@ public final class TransferReceiver {
 
         case .chunk(let path, let offset):
             let folder = try requireSession()
-            guard let offer = offers[path] else { throw ScanCoreError.protocolViolation("chunk sin offer: \(path)") }
-            if failedFiles[path] != nil { return [] } // ya falló: el motivo se da al llegar `complete`
+            guard let offer = offers[path] else { throw ScanCoreError.protocolViolation("chunk without offer: \(path)") }
+            if failedFiles[path] != nil { return [] } // already failed: the reason is given when `complete` arrives
             let part = partURL(for: try folder.resolve(path))
             let handle = try openHandle(for: path, part: part)
             let current = try handle.seekToEnd()
             guard offset >= 0, UInt64(offset) == current else {
-                throw ScanCoreError.protocolViolation("offset \(offset) ≠ \(current) en \(path)")
+                throw ScanCoreError.protocolViolation("offset \(offset) ≠ \(current) in \(path)")
             }
             guard offset + Int64(payload.count) <= offer.size else {
-                throw ScanCoreError.protocolViolation("\(path) excede el tamaño anunciado")
+                throw ScanCoreError.protocolViolation("\(path) exceeds the announced size")
             }
             do {
                 try handle.write(contentsOf: payload)
             } catch {
-                // Disco lleno o desaparecido: no se corta la conexión; el iPhone recibe el motivo en `fileResult`.
+                // Disk full or gone: the connection is not cut; the iPhone gets the reason in `fileResult`.
                 if let h = openHandles.removeValue(forKey: path) { try? h.close() }
                 try? FileManager.default.removeItem(at: part)
                 let nsError = error as NSError
                 let full = nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(ENOSPC)
                     || nsError.domain == NSCocoaErrorDomain && nsError.code == NSFileWriteOutOfSpaceError
-                failedFiles[path] = full ? "El Mac se quedó sin espacio en disco" : "El Mac no pudo escribir: \(error.localizedDescription)"
+                failedFiles[path] = full ? "The Mac ran out of disk space" : "The Mac could not write: \(error.localizedDescription)"
                 return []
             }
             onEvent(.init(kind: .chunk(bytes: payload.count)))
@@ -488,7 +492,7 @@ public final class TransferReceiver {
 
         case .complete(let path):
             let folder = try requireSession()
-            guard let offer = offers.removeValue(forKey: path) else { throw ScanCoreError.protocolViolation("complete sin offer: \(path)") }
+            guard let offer = offers.removeValue(forKey: path) else { throw ScanCoreError.protocolViolation("complete without offer: \(path)") }
             if let h = openHandles.removeValue(forKey: path) { try h.close() }
             let final = try folder.resolve(path)
             let part = partURL(for: final)
@@ -501,30 +505,30 @@ public final class TransferReceiver {
             if keptFiles.remove(path) != nil { return [.fileResult(path: path, ok: true, error: nil)] }
             if fm.fileExists(atPath: final.path), !fm.fileExists(atPath: part.path),
                (try? verified.sha256(of: final)) == offer.sha256 {
-                return [.fileResult(path: path, ok: true, error: nil)] // ya estaba (offerReply == size)
+                return [.fileResult(path: path, ok: true, error: nil)] // already there (offerReply == size)
             }
-            // Un archivo vacío no manda ningún chunk: su `.part` aún no existe.
+            // An empty file sends no chunk: its `.part` does not exist yet.
             if offer.size == 0, !fm.fileExists(atPath: part.path) { fm.createFile(atPath: part.path, contents: nil) }
             let actual = (try? FileHasher.sha256Hex(of: part)) ?? ""
             guard actual == offer.sha256 else {
                 try? fm.removeItem(at: part)
-                onEvent(.init(kind: .fileFailed(path: path, reason: "SHA-256 distinto")))
-                return [.fileResult(path: path, ok: false, error: "SHA-256 distinto")]
+                onEvent(.init(kind: .fileFailed(path: path, reason: "SHA-256 mismatch")))
+                return [.fileResult(path: path, ok: false, error: "SHA-256 mismatch")]
             }
             if path == SessionManifest.fileName {
-                // Se comprueba que este Mac sabe leerlo ANTES de publicarlo: un manifest de una versión más nueva
-                // dejaría la sesión invisible en la biblioteca con gigas de fotos ya subidas.
+                // Check that this Mac can read it BEFORE publishing it: a manifest from a newer version would leave the
+                // session invisible in the library with gigabytes of photos already uploaded.
                 let remote: SessionManifest
                 do {
                     remote = try ScanJSON.decoder().decode(SessionManifest.self, from: Data(contentsOf: part))
                 } catch {
                     try? fm.removeItem(at: part)
-                    let reason = "ReconStudio no puede leer session.json (\(error.localizedDescription)): actualiza la app del Mac"
+                    let reason = "ReconStudio cannot read session.json (\(error.localizedDescription)): update the Mac app"
                     onEvent(.init(kind: .fileFailed(path: path, reason: reason)))
                     return [.fileResult(path: path, ok: false, error: reason)]
                 }
                 if fm.fileExists(atPath: final.path), (try? folder.readManifest()) != nil {
-                    // El Mac ya tenía esta sesión: se conservan su calibración, cotas y fotos excluidas.
+                    // The Mac already had this session: its calibration, dimensions and excluded photos are kept.
                     try folder.updateManifest { $0 = $0.mergingCapture(from: remote) }
                     try? fm.removeItem(at: part)
                 } else {
@@ -549,26 +553,26 @@ public final class TransferReceiver {
             return [.finished(ok: missing.isEmpty, missing: missing)]
 
         case .liveState(let state):
-            guard hello?.isLive == true else { throw ScanCoreError.protocolViolation("liveState fuera del canal en vivo") }
+            guard hello?.isLive == true else { throw ScanCoreError.protocolViolation("liveState outside the live channel") }
             onEvent(.init(kind: .liveState(state)))
             return []
 
         case .livePreview(_, let width, let height):
-            guard hello?.isLive == true else { throw ScanCoreError.protocolViolation("livePreview fuera del canal en vivo") }
+            guard hello?.isLive == true else { throw ScanCoreError.protocolViolation("livePreview outside the live channel") }
             if !payload.isEmpty { onEvent(.init(kind: .livePreview(jpeg: payload, width: width, height: height))) }
             return []
 
         case .ping(let n):
-            guard hello?.isLive == true else { throw ScanCoreError.protocolViolation("ping fuera del canal en vivo") }
+            guard hello?.isLive == true else { throw ScanCoreError.protocolViolation("ping outside the live channel") }
             return [.pong(n)]
 
         case .welcome, .offerReply, .fileResult, .finished, .liveFeedback, .photoRequest, .pong:
-            throw ScanCoreError.protocolViolation("mensaje inesperado en el receptor")
+            throw ScanCoreError.protocolViolation("unexpected message at the receiver")
         }
     }
 
-    /// Bytes que faltan en el disco para recibir la sesión anunciada (descontando lo que ya esté recibido); `nil` si cabe.
-    /// `path` es la máscara de una foto que no ha cambiado, y la que hay aquí es la que dice el manifest del Mac.
+    /// Bytes missing on disk to receive the announced session (subtracting what has already been received); `nil` if it
+    /// fits. `path` is the mask of a photo that has not changed, and the one here is the one the Mac's manifest says.
     private func keepsOwnMask(_ path: String, in folder: SessionFolder) -> Bool {
         guard path.hasPrefix("masks/"), let shot = (try? folder.readManifest())?.shots.first(where: { $0.maskFile == path && $0.hasPartMask }),
               let sha = shot.maskSHA256, let mask = try? folder.resolve(path), (try? verified.sha256(of: mask)) == sha,
@@ -590,8 +594,8 @@ public final class TransferReceiver {
     }
 
     private func requireSession() throws -> SessionFolder {
-        guard hello != nil else { throw ScanCoreError.protocolViolation("falta hello") }
-        guard let folder = sessionFolder else { throw ScanCoreError.protocolViolation("el canal en vivo no admite archivos") }
+        guard hello != nil else { throw ScanCoreError.protocolViolation("missing hello") }
+        guard let folder = sessionFolder else { throw ScanCoreError.protocolViolation("the live channel does not accept files") }
         return folder
     }
 
@@ -610,7 +614,7 @@ public final class TransferReceiver {
     }
 }
 
-// MARK: - Lista de envío (iPhone)
+// MARK: - Send list (iPhone)
 
 public struct TransferFile: Sendable, Equatable {
     public var path: String
@@ -618,20 +622,20 @@ public struct TransferFile: Sendable, Equatable {
     public var sha256: String
 }
 
-/// Lo que hay que enviar de una sesión: la lista de archivos y los bytes exactos de `session.json`.
+/// What has to be sent from a session: the file list and the exact bytes of `session.json`.
 public struct PreparedSession: Sendable {
     public var manifest: SessionManifest
-    /// Contenido de `session.json` que se envía (leído una sola vez; coherente con `files`).
+    /// Content of `session.json` that is sent (read only once; consistent with `files`).
     public var manifestData: Data
     public var files: [TransferFile]
 }
 
 public enum TransferPlan {
-    /// Lee `session.json` una sola vez y prepara la lista de archivos (sin el manifest, que va al final).
+    /// Reads `session.json` only once and prepares the file list (without the manifest, which goes last).
     ///
-    /// Si una máscara, un mapa de profundidad o un meta figuran en el manifest pero ya no están en el iPhone, se
-    /// quita esa referencia del manifest que se envía: son opcionales, y dejarla haría que el Mac la echara en
-    /// falta para siempre. Una foto que falta sí es un error.
+    /// If a mask, a depth map or a meta appear in the manifest but are no longer on the iPhone, that reference is removed
+    /// from the manifest that is sent: they are optional, and leaving it would make the Mac find it missing forever. A
+    /// missing photo is indeed an error.
     public static func prepare(_ folder: SessionFolder) throws -> PreparedSession {
         var data = try Data(contentsOf: folder.manifestURL)
         var manifest = try ScanJSON.decoder().decode(SessionManifest.self, from: data)

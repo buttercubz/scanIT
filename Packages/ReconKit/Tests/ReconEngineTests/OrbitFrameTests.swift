@@ -4,9 +4,9 @@ import simd
 import Testing
 @testable import ReconEngine
 
-@Suite("Giro del visor")
+@Suite("Viewer turntable")
 struct OrbitFrameTests {
-    /// Mango de 20 × 20 × 100 mm con una cabeza en voladizo de 100 mm a un lado, en un modelo tumbado 90° y a escala.
+    /// Handle of 20 × 20 × 100 mm with a head overhanging 100 mm to one side, in a model laid over 90° and scaled.
     @Test func turnsAroundTheVerticalThroughTheBase() {
         func box(_ lo: SIMD3<Double>, _ hi: SIMD3<Double>) -> [SIMD3<Double>] {
             var out: [SIMD3<Double>] = []
@@ -20,13 +20,13 @@ struct OrbitFrameTests {
         let frame = PartFrame(rotation: rotation, scale: 1000, translation: [5, -7, 3], factor: 1, source: .markers, alignedToSheet: true)
         let model = bed.map { SIMD3<Float>(rotation.inverse.act($0 - frame.translation) / 1000) }
         let orbit = OrbitFrame(frame: frame, mesh: TriangleMesh(positions: model, indices: []))
-        // El eje es la vertical de la cama y pasa por el centro del mango, no por el de la caja (x = 40).
+        // The axis is the bed's vertical and goes through the center of the handle, not that of the box (x = 40).
         #expect(simd_distance(SIMD3<Double>(orbit.up), rotation.inverse.act([0, 0, 1])) < 1e-5)
         let center = frame.apply(orbit.center)
         #expect(simd_distance(center, [0, 0, 65]) < 0.6, "\(center)")
-        // Al girar, nada se sale del radio.
+        // While turning, nothing goes outside the radius.
         #expect(model.allSatisfy { simd_distance($0, orbit.center) <= orbit.radius * 1.0001 })
-        // Un retoque de décimas no mueve la cámara; otra vertical, sí.
+        // A touch-up of tenths does not move the camera; a different vertical does.
         var touched = orbit
         touched.center.x += orbit.radius * 0.01
         #expect(orbit.isClose(to: touched))

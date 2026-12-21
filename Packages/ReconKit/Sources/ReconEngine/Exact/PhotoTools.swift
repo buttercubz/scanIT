@@ -5,16 +5,16 @@ import ImageIO
 import ScanCore
 import simd
 
-/// Mirar y medir en las fotos con las cámaras calibradas: una cara de la pieza vista de frente con una regla encima, un
-/// detalle ampliado a la resolución de la foto, puntos localizados entre fotos y cortes de la pieza.
-/// Así un detalle grabado de medio milímetro, que la malla no recoge, se puede medir y dibujar en el modelo.
+/// Looking and measuring in the photos with calibrated cameras: a face of the part seen head-on with a ruler on top, a
+/// detail enlarged to photo resolution, points located across photos and sections of the part. This way an engraved detail
+/// of half a millimeter, which the mesh does not capture, can be measured and drawn into the model.
 public enum PhotoTools {
-    /// Cámaras y piezas en el sistema del STL (el que ve la IA).
+    /// Cameras and parts in the STL system (the one the AI sees).
     public struct Bench: @unchecked Sendable {
         public var folder: SessionFolder
         public var manifest: SessionManifest
         public var cameras: [PartCamera]
-        /// Lo que se está mirando: el borrador del modelo si se pide; si no, la pieza que se imprime.
+        /// What is being looked at: the model draft if requested; otherwise, the part being printed.
         public var mesh: TriangleMesh
         public var rays: RayMesh
         public var refined: Bool
@@ -29,7 +29,7 @@ public enum PhotoTools {
                 throw ReconError.missingPoses
             }
             let exact = draft ? ExactModel.load(folder, id: ExactModel.draftID) : nil
-            // Con un modelo ajustado, las cámaras recolocadas son las buenas; con la malla escaneada, las suyas.
+            // With a fitted model, the repositioned cameras are the good ones; with the scanned mesh, its own.
             refined = (exact != nil || prepared.report.exactModel != nil) && CameraRefinement.load(folder, poses: poses) != nil
             cameras = Diagnostics.cameras(folder: folder, manifest: manifest, poses: poses, frame: frame, refined: refined).0
             mesh = try exact.map { try $0.placed(folder, in: frame) } ?? prepared.part.mesh
@@ -37,11 +37,11 @@ public enum PhotoTools {
         }
 
         func camera(_ index: Int) throws -> PartCamera {
-            guard let c = cameras.first(where: { $0.shotIndex == index }) else { throw ShapeError("la foto #\(index) no existe o no está alineada") }
+            guard let c = cameras.first(where: { $0.shotIndex == index }) else { throw ShapeError("photo #\(index) does not exist or is not aligned") }
             return c
         }
 
-        /// ¿Se ve ese punto desde la cámara (sin nada de la pieza delante)?
+        /// Is that point visible from the camera (with nothing of the part in front)?
         func sees(_ camera: PartCamera, _ p: SIMD3<Double>, slack: Double = 2.5) -> Bool {
             let d = simd_distance(p, camera.center)
             return rays.intersect(origin: SIMD3<Float>(camera.center), direction: SIMD3<Float>((p - camera.center) / d), minDistance: 1,
@@ -49,7 +49,7 @@ public enum PhotoTools {
         }
     }
 
-    /// Foto en color, vertical, entera.
+    /// Color photo, portrait, whole.
     struct ColorPhoto {
         var width: Int, height: Int
         var pixels: [UInt8] // RGBX
@@ -69,7 +69,7 @@ public enum PhotoTools {
             guard ok else { return nil }
             width = w; height = h; pixels = v
         }
-        /// `nil` fuera de la foto.
+        /// `nil` outside the photo.
         func at(_ p: SIMD2<Double>) -> SIMD3<Float>? {
             let x = p.x - 0.5, y = p.y - 0.5
             guard x >= 0, y >= 0, x < Double(width - 1), y < Double(height - 1) else { return nil }
@@ -79,41 +79,42 @@ public enum PhotoTools {
         }
     }
 
-    // MARK: - Una cara, de frente y con regla
+    // MARK: - A face, head-on and with a ruler
 
     public struct FaceOptions: Sendable {
-        /// Sistema de la cara (el del modelo, si lo hay) y plano: u, v en el plano; `at`, su altura.
+        /// System of the face (the model's, if there is one) and plane: u, v in the plane; `at`, its height.
         public var place = try! ShapePlacement()
         public var plane = ShapeModel.Plane.xz
         public var at = 0.0
-        /// Desde dónde se mira: +1 desde el lado positivo de la normal, −1 desde el negativo.
+        /// Where to look from: +1 from the positive side of the normal, −1 from the negative side.
         public var side = 1.0
         public var lo = SIMD2<Double>(0, 0)
         public var hi = SIMD2<Double>(10, 10)
-        /// Foto concreta; `nil`: la que mejor la ve.
+        /// Specific photo; `nil`: the one that sees it best.
         public var photo: Int?
-        /// Realzar el contraste (piezas oscuras).
+        /// Boost the contrast (dark parts).
         public var enhance = true
-        /// Mapa de relieve: junta varias fotos y enseña en oscuro todo lo que resalta (líneas, letras, ranuras), brille o no.
-        /// Según le dé la luz, una misma línea sale clara en una foto y oscura en otra.
+        /// Relief map: combines several photos and shows in dark everything that stands out (lines, lettering, slots),
+        /// whether it is shiny or not. Depending on how the light hits it, the same line comes out light in one photo and
+        /// dark in another.
         public var relief = false
-        /// Dibujar encima las aristas del modelo o de la pieza.
+        /// Draw the edges of the model or of the part on top.
         public var edges = false
-        /// Poner cada píxel sobre la superficie de la pieza (no sobre un plano): lo que está más hundido o más saliente que el
-        /// plano también queda en su sitio. Necesita un modelo o una malla fiable.
+        /// Place each pixel on the surface of the part (not on a plane): what is more recessed or more protruding than the
+        /// plane also stays in place. Requires a reliable model or mesh.
         public var onSurface = true
         public init() {}
     }
 
-    /// Punto de la pieza que corresponde a (u, v) mirando una cara de frente: el de la superficie si hay una cerca del plano, y si no
-    /// el del plano.
+    /// Point of the part that corresponds to (u, v) looking at a face head-on: the one on the surface if there is one near
+    /// the plane, and otherwise the one on the plane.
     static func point(_ bench: Bench, _ place: ShapePlacement, _ plane: ShapeModel.Plane, _ at: Double, _ side: Double, _ q: SIMD2<Double>, onSurface: Bool,
                       reach: Double = 12) -> SIMD3<Double> {
         let p = place.world(plane.join(q, at))
         guard onSurface else { return p }
         let n = place.rotation * plane.join(.zero, 1) * (side < 0 ? -1 : 1), from = p + n * reach
         guard let hit = bench.rays.intersect(origin: SIMD3<Float>(from), direction: SIMD3<Float>(-n), minDistance: 0.01, maxDistance: Float(2 * reach)) else { return p }
-        // Si se empezó dentro de la pieza, lo primero que se cruza es la cara de atrás: no vale.
+        // If it started inside the part, the first thing crossed is the back face: it is not valid.
         let (a, b, c) = bench.mesh.triangle(hit.triangle), face = simd_cross(b - a, c - a)
         return simd_dot(SIMD3<Double>(face), n) > 0 ? SIMD3<Double>(hit.point) : p
     }
@@ -122,21 +123,21 @@ public enum PhotoTools {
         public var image: CGImage
         public var text: String
         public var photo: Int
-        /// Zona de la pieza que enseña (para que la app la señale).
+        /// Area of the part it shows (so the app can highlight it).
         public var center: SIMD3<Double>
         public var radius: Double
     }
 
     public static func face(_ bench: Bench, _ o: FaceOptions) throws -> Picture {
         let size = o.hi - o.lo
-        guard size.min() > 0.5, size.max() < 1000 else { throw ShapeError("el recuadro [u0, v0, u1, v1] tiene que medir entre 0,5 y 1000 mm") }
+        guard size.min() > 0.5, size.max() < 1000 else { throw ShapeError("the box [u0, v0, u1, v1] must measure between 0.5 and 1000 mm") }
         let rotation = o.place.rotation, k0 = o.place.scale
         func world(_ u: Double, _ v: Double) -> SIMD3<Double> { o.place.world(o.plane.join(SIMD2(u, v), o.at)) }
         let center = world((o.lo.x + o.hi.x) / 2, (o.lo.y + o.hi.y) / 2)
         let normal = rotation * o.plane.join(.zero, 1) * (o.side < 0 ? -1 : 1)
         let corners = [world(o.lo.x, o.lo.y), world(o.hi.x, o.lo.y), world(o.hi.x, o.hi.y), world(o.lo.x, o.hi.y)]
 
-        // Qué fotos la ven mejor: de frente, cerca, entera y sin nada delante.
+        // Which photos see it best: head-on, close, whole and with nothing in front.
         func resolution(_ c: PartCamera) -> Double {
             let view = simd_normalize(c.center - center), cosine = simd_dot(view, normal)
             guard cosine > 0.25 else { return 0 }
@@ -149,7 +150,7 @@ public enum PhotoTools {
         var ranked: [(camera: PartCamera, score: Double, resolution: Double)] = []
         if let wanted = o.photo {
             let c = try bench.camera(wanted), r = resolution(c)
-            guard r > 0 else { throw ShapeError("la foto #\(wanted) no ve esa cara (o la ve de canto): prueba con otra o cambia side") }
+            guard r > 0 else { throw ShapeError("photo #\(wanted) does not see that face (or sees it edge-on): try another one or change side") }
             ranked = [(c, r, r)]
         } else {
             ranked = bench.cameras.compactMap { c in
@@ -160,15 +161,15 @@ public enum PhotoTools {
         }
         guard let best = ranked.first else {
             let facing = bench.cameras.filter { resolution($0) > 0 }.count
-            throw ShapeError(facing > 0 ? "\(facing) fotos miran hacia ahí, pero la propia pieza tapa ese plano: at tiene que ser la superficie (p. ej. la cara, no el centro de la pieza)"
-                : "ninguna foto mira esa cara de frente: prueba el otro side, o revisa plane y rect")
+            throw ShapeError(facing > 0 ? "\(facing) photos point that way, but the part itself blocks that plane: at has to be the surface (e.g. the face, not the center of the part)"
+                : "no photo looks at that face head-on: try the other side, or check plane and rect")
         }
-        let scale = min(1200 / size.x, 1200 / size.y, 40) // px por mm
+        let scale = min(1200 / size.x, 1200 / size.y, 40) // px per mm
         let w = max(2, Int(size.x * scale)), h = max(2, Int(size.y * scale))
-        // Vista desde el lado de la normal: si no, la cara saldría en espejo.
+        // View from the side of the normal: otherwise the face would come out mirrored.
         let e1 = rotation * (o.plane.join([1, 0], 0)), e2 = rotation * (o.plane.join([0, 1], 0))
         let mirrored = simd_dot(simd_cross(e1, e2), normal) < 0
-        // Dónde está en la pieza cada píxel de la imagen (una vez, para todas las fotos).
+        // Where each pixel of the image is on the part (once, for all photos).
         let onSurface = o.onSurface && bench.refined
         let spots = UnsafeMutableBufferPointer<SIMD3<Double>>.allocate(capacity: w * h)
         _ = spots.initialize(from: repeatElement(.zero, count: w * h))
@@ -182,7 +183,7 @@ public enum PhotoTools {
         }
         func straight(_ camera: PartCamera) throws -> [SIMD3<Float>] {
             guard let shot = bench.manifest.shot(index: camera.shotIndex), let photo = ColorPhoto(try bench.folder.resolve(shot.frameFile)) else {
-                throw ShapeError("no se pudo leer la foto #\(camera.shotIndex)")
+                throw ShapeError("could not read photo #\(camera.shotIndex)")
             }
             let k = SIMD2(Double(photo.width) / camera.width, Double(photo.height) / camera.height)
             var pixels = [SIMD3<Float>](repeating: SIMD3(repeating: 128), count: w * h)
@@ -190,7 +191,7 @@ public enum PhotoTools {
             return pixels
         }
         let window = max(12, Int(6 * scale)), soft = 0.09 * scale
-        // Juntar fotos solo tiene sentido con las cámaras bien puestas.
+        // Combining photos only makes sense with the cameras well placed.
         let used = o.relief && bench.refined && o.photo == nil ? Array(ranked.filter { $0.resolution > best.resolution * 0.55 }.prefix(7)) : [best]
         var pixels: [SIMD3<Float>]
         if o.relief {
@@ -217,27 +218,27 @@ public enum PhotoTools {
             }
             ruler(c, lo: o.lo, hi: o.hi, scale: scale, width: Double(w), height: Double(h), names: names, place: place)
         }
-        // Cuánto engaña el ángulo de la foto.
+        // How misleading the photo's angle is.
         let look = simd_normalize(center - best.camera.center), along = simd_dot(look, normal)
         let drift = SIMD2(-simd_dot(look, simd_normalize(e1)) / along, -simd_dot(look, simd_normalize(e2)) / along)
         let others = ranked.dropFirst().prefix(4).map { "#\($0.camera.shotIndex)" }.joined(separator: ", ")
-        let text = String(format: "Foto #%d puesta de frente sobre el plano %@ = %.2f mm (%@ en horizontal, %@ en vertical%@). ", best.camera.shotIndex,
-                          o.plane == .xy ? "z" : o.plane == .xz ? "y" : "x", o.at, names.0, names.1, mirrored ? "; el eje horizontal crece hacia la izquierda" : "")
-            + String(format: "Resolución real: %.1f píxeles de foto por mm. ", best.resolution)
-            + (onSurface ? "Proyectada sobre la superficie de la pieza: lo que el modelo ya tiene bien queda en su sitio aunque no esté en ese plano; " : "Solo lo que está en ese plano queda en su sitio; ")
-            + String(format: "lo que en la realidad sobresale 1 mm más sale corrido (%+.2f, %+.2f) mm en (%@, %@), y lo hundido, al revés.", drift.x, drift.y, names.0, names.1)
-            + (o.relief ? " Mapa de relieve con \(used.count) foto(s) (\(used.map { "#\($0.camera.shotIndex)" }.joined(separator: ", "))): oscuro = línea, borde o letra; también sale lo que cambia de color." : "")
-            + (others.isEmpty ? "" : " Otras fotos que la ven bien: \(others).") + (bench.refined ? "" : " Cámaras sin recolocar: las posiciones pueden bailar ~1 mm hasta ajustar un modelo (fit_model).")
+        let text = String(format: "Photo #%d laid head-on over the plane %@ = %.2f mm (%@ horizontal, %@ vertical%@). ", best.camera.shotIndex,
+                          o.plane == .xy ? "z" : o.plane == .xz ? "y" : "x", o.at, names.0, names.1, mirrored ? "; the horizontal axis increases to the left" : "")
+            + String(format: "Actual resolution: %.1f photo pixels per mm. ", best.resolution)
+            + (onSurface ? "Projected onto the part's surface: what the model already has right stays in place even if it is not in that plane; " : "Only what is in that plane stays in place; ")
+            + String(format: "what in reality protrudes 1 mm more comes out shifted (%+.2f, %+.2f) mm in (%@, %@), and what is recessed, the other way round.", drift.x, drift.y, names.0, names.1)
+            + (o.relief ? " Relief map from \(used.count) photo(s) (\(used.map { "#\($0.camera.shotIndex)" }.joined(separator: ", "))): dark = line, edge or letter; color changes also show up." : "")
+            + (others.isEmpty ? "" : " Other photos that see it well: \(others).") + (bench.refined ? "" : " Cameras not repositioned: positions may jitter ~1 mm until a model is fitted (fit_model).")
         return Picture(image: image, text: text, photo: best.camera.shotIndex, center: center, radius: simd_length(size) * k0 / 2)
     }
 
-    // MARK: - Un detalle, ampliado
+    // MARK: - A detail, enlarged
 
     public static func zoom(_ bench: Bench, index: Int, center: SIMD3<Double>, radius: Double, enhance wanted: Bool, edges: Bool) throws -> Picture {
-        guard radius >= 1, radius <= 400 else { throw ShapeError("radius entre 1 y 400 mm") }
+        guard radius >= 1, radius <= 400 else { throw ShapeError("radius between 1 and 400 mm") }
         let camera = try bench.camera(index)
-        guard let q = camera.pixel(center) else { throw ShapeError("ese punto queda detrás de la foto #\(index)") }
-        guard let shot = bench.manifest.shot(index: index), let photo = ColorPhoto(try bench.folder.resolve(shot.frameFile)) else { throw ShapeError("no se pudo leer la foto #\(index)") }
+        guard let q = camera.pixel(center) else { throw ShapeError("that point is behind photo #\(index)") }
+        guard let shot = bench.manifest.shot(index: index), let photo = ColorPhoto(try bench.folder.resolve(shot.frameFile)) else { throw ShapeError("could not read photo #\(index)") }
         let perMM = camera.fx / simd_distance(camera.center, center), half = max(40, radius * perMM)
         let scale = min(6, 1100 / (2 * half)), n = max(2, Int(2 * half * scale))
         let k = Double(photo.width) / camera.width, corner = q - half
@@ -252,45 +253,45 @@ public enum PhotoTools {
                 guard let a = camera.pixel(s.0), let b = camera.pixel(s.1) else { continue }
                 line(c, (a - corner) * scale, (b - corner) * scale, CGColor(red: 1, green: 0.2, blue: 0.8, alpha: 0.9), 1.5)
             }
-            // Marcas con los píxeles de la foto entera: son las coordenadas que pide locate_points.
+            // Markers with the pixels of the whole photo: they are the coordinates that locate_points asks for.
             let step = nice(half * 2 / 6)
             var v = (corner.x / step).rounded(.up) * step
             while v < corner.x + 2 * half { tick(c, SIMD2((v - corner.x) * scale, 0), String(Int(v)), vertical: true); v += step }
             v = (corner.y / step).rounded(.up) * step
             while v < corner.y + 2 * half { tick(c, SIMD2(0, (v - corner.y) * scale), String(Int(v)), vertical: false); v += step }
         }
-        let text = String(format: "Foto #%d ampliada alrededor de (%.1f, %.1f, %.1f), %.1f mm de radio. Las marcas de los bordes son píxeles de la foto entera (x arriba, y a la izquierda): %.1f px = 1 mm aquí. Para situar un punto en 3D, dale sus píxeles en dos o más fotos a locate_points.",
-                          index, center.x, center.y, center.z, radius, perMM) + (bench.sees(camera, center) ? "" : " Desde esta foto ese punto queda TAPADO por la pieza.")
+        let text = String(format: "Photo #%d enlarged around (%.1f, %.1f, %.1f), %.1f mm radius. The edge markers are pixels of the whole photo (x on top, y on the left): %.1f px = 1 mm here. To locate a point in 3D, give its pixels in two or more photos to locate_points.",
+                          index, center.x, center.y, center.z, radius, perMM) + (bench.sees(camera, center) ? "" : " From this photo that point is HIDDEN by the part.")
         return Picture(image: image, text: text, photo: index, center: center, radius: radius)
     }
 
-    /// Fotos que mejor ven un punto, de mejor a peor.
+    /// Photos that best see a point, from best to worst.
     public static func bestPhotos(_ bench: Bench, for p: SIMD3<Double>, count: Int = 6) -> [Int] {
         bench.cameras.filter { $0.project(p) != nil && bench.sees($0, p) }
             .sorted { $0.fx / simd_distance($0.center, p) > $1.fx / simd_distance($1.center, p) }.prefix(count).map(\.shotIndex)
     }
 
-    // MARK: - Puntos entre fotos
+    // MARK: - Points across photos
 
     public struct Located: Sendable {
         public var name: String
         public var point: SIMD3<Double>
-        /// Lo que se separan los rayos del punto (mm); `nil` si salió de una sola foto sobre la superficie.
+        /// How far apart the point's rays are (mm); `nil` if it came from a single photo onto the surface.
         public var error: Double?
-        /// Ángulo entre las vistas más separadas: con poco, la profundidad es incierta.
+        /// Angle between the most separated views: with a small one, depth is uncertain.
         public var angle: Double
     }
 
     public static func locate(_ bench: Bench, name: String, views: [(photo: Int, pixel: SIMD2<Double>)]) throws -> Located {
-        guard !views.isEmpty else { throw ShapeError("\(name): hace falta al menos una foto") }
+        guard !views.isEmpty else { throw ShapeError("\(name): at least one photo is needed") }
         let rays = try views.map { try PhotoFit.ray(bench.camera($0.photo), $0.pixel) }
         if rays.count == 1 {
             guard let hit = bench.rays.intersect(origin: SIMD3<Float>(rays[0].origin), direction: SIMD3<Float>(rays[0].direction), minDistance: 1, maxDistance: 5000) else {
-                throw ShapeError("\(name): ese píxel no cae sobre la pieza; da otra foto más")
+                throw ShapeError("\(name): that pixel does not fall on the part; give one more photo")
             }
             return Located(name: name, point: SIMD3<Double>(hit.point), error: nil, angle: 0)
         }
-        // Punto más cercano a todos los rayos.
+        // Closest point to all the rays.
         var A = simd_double3x3(0), b = SIMD3<Double>.zero
         for r in rays {
             let d = r.direction, P = matrix_identity_double3x3 - simd_double3x3(columns: (d * d.x, d * d.y, d * d.z))
@@ -299,37 +300,37 @@ public enum PhotoTools {
         }
         var angle = 0.0
         for i in rays.indices { for j in 0..<i { angle = max(angle, acos(min(1, abs(simd_dot(rays[i].direction, rays[j].direction)))) * 180 / .pi) } }
-        guard angle > 2 else { throw ShapeError("\(name): esas fotos están casi en el mismo sitio (\(String(format: "%.1f", angle))°); usa vistas más separadas") }
+        guard angle > 2 else { throw ShapeError("\(name): those photos are almost in the same place (\(String(format: "%.1f", angle))°); use more widely separated views") }
         let p = A.inverse * b
         let e = rays.map { r in simd_length((p - r.origin) - r.direction * simd_dot(p - r.origin, r.direction)) }
         return Located(name: name, point: p, error: (e.map { $0 * $0 }.reduce(0, +) / Double(e.count)).squareRoot(), angle: angle)
     }
 
-    // MARK: - Cortes
+    // MARK: - Sections
 
     public struct Loop: Sendable {
         public var points: [SIMD2<Double>]
         public var closed: Bool
         public var area: Double
-        /// Si es un círculo: centro, radio y cuánto se aparta (mm).
+        /// If it is a circle: center, radius and how far it deviates (mm).
         public var circle: (center: SIMD2<Double>, radius: Double, error: Double)?
     }
 
-    /// Corte de una malla por el plano `at` del sistema `frame`, en ese plano.
+    /// Section of a mesh by the plane `at` of the `frame` system, in that plane.
     public static func section(_ mesh: TriangleMesh, place: ShapePlacement, plane: ShapeModel.Plane, at: Double,
                                tolerance: Double = 0.25) throws -> [Loop] {
         let local = mesh.positions.map { p -> (SIMD2<Double>, Double) in plane.split(place.local(SIMD3<Double>(p))) }
-        // Un pelo fuera del plano: un vértice justo en él partiría el contorno.
+        // A hair off the plane: a vertex exactly on it would split the outline.
         let h = at + 1.37e-5
-        // Vértices en el mismo sitio, uno solo: en una malla escaneada hay bordes dobles que cortarían el contorno.
+        // Vertices in the same spot become one: a scanned mesh has double edges that would cut the outline.
         var welded: [SIMD3<Float>: UInt32] = [:]
         let same = mesh.positions.enumerated().map { i, p -> UInt32 in
             if let j = welded[p] { return j }
             welded[p] = UInt32(i)
             return UInt32(i)
         }
-        // Cada triángulo cortado da un tramo entre dos de sus aristas. Se encadenan por las aristas que comparten, sin fiarse
-        // de hacia dónde mira cada triángulo.
+        // Each cut triangle gives a segment between two of its edges. They are chained by the edges they share, without
+        // trusting which way each triangle faces.
         func key(_ a: UInt32, _ b: UInt32) -> UInt64 { UInt64(min(a, b)) << 32 | UInt64(max(a, b)) }
         var point: [UInt64: SIMD2<Double>] = [:], links: [UInt64: [UInt64]] = [:]
         for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
@@ -347,7 +348,7 @@ public enum PhotoTools {
             links[ends[1], default: []].append(ends[0])
         }
         var loops: [Loop] = [], used: Set<UInt64> = []
-        // Primero los que tienen extremo (contornos abiertos), desde su punta; luego los cerrados.
+        // First those with an end (open outlines), from their tip; then the closed ones.
         for start in links.keys.sorted(by: { (links[$0]!.count == 1 ? 0 : 1, $0) < (links[$1]!.count == 1 ? 0 : 1, $1) }) where !used.contains(start) {
             var chain = [start]
             used.insert(start)
@@ -361,10 +362,10 @@ public enum PhotoTools {
         return loops.sorted { $0.area > $1.area }
     }
 
-    /// Dibujo de varios cortes superpuestos con regla (el primero en negro, el segundo en magenta).
+    /// Drawing of several overlaid sections with a ruler (the first in black, the second in magenta).
     public static func drawSections(_ sets: [[Loop]], plane: ShapeModel.Plane) throws -> CGImage {
         let all = sets.flatMap { $0.flatMap(\.points) }
-        guard !all.isEmpty else { throw ShapeError("el plano no corta la pieza") }
+        guard !all.isEmpty else { throw ShapeError("the plane does not cut the part") }
         let lo0 = all.reduce(SIMD2(repeating: Double.infinity), simd_min), hi0 = all.reduce(SIMD2(repeating: -Double.infinity), simd_max)
         let margin = max(3, (hi0 - lo0).max() * 0.06), lo = lo0 - margin, hi = hi0 + margin, size = hi - lo
         let scale = min(1100 / size.x, 1100 / size.y, 60), w = Int(size.x * scale), h = Int(size.y * scale)
@@ -379,13 +380,13 @@ public enum PhotoTools {
         }
     }
 
-    // MARK: - Dibujo
+    // MARK: - Drawing
 
-    /// Contraste de toda la imagen, abriendo las sombras (para mirar de cerca sin sacar a flote el ruido).
+    /// Contrast of the whole image, opening up the shadows (to look closely without bringing out the noise).
     static func stretch(_ p: inout [SIMD3<Float>]) {
         let gray = p.map { 0.3 * $0.x + 0.59 * $0.y + 0.11 * $0.z }.sorted()
         guard let lo = gray.isEmpty ? nil : gray[gray.count / 200], case let hi = gray[gray.count * 199 / 200], hi - lo > 1 else { return }
-        // Que la mitad oscura ocupe más: la gamma sale de dónde cae el tono medio.
+        // Let the dark half take up more: the gamma comes from where the midtone falls.
         let mid = max(0.02, (gray[gray.count / 3] - lo) / (hi - lo)), gamma = min(1, max(0.35, log(0.4) / log(min(0.95, mid))))
         for i in p.indices {
             let v = simd_clamp((p[i] - lo) / (hi - lo), SIMD3(repeating: 0), SIMD3(repeating: 1))
@@ -393,9 +394,9 @@ public enum PhotoTools {
         }
     }
 
-    /// Contraste local: cada zona a su media y su variación (una pieza negra enseña sus grabados).
-    /// `soft`: suavizado previo (px) para que el realce no saque a flote el ruido. El resultado es en gris: en una pieza
-    /// oscura el color realzado solo son manchas de la compresión.
+    /// Local contrast: each area to its mean and its variation (a black part shows its engravings).
+    /// `soft`: prior smoothing (px) so the boost does not bring out the noise. The result is in gray: on a dark part,
+    /// boosted color is just compression blotches.
     static func enhance(_ p: inout [SIMD3<Float>], _ w: Int, _ h: Int, window: Int, soft: Double) {
         var gray = p.map { 0.3 * $0.x + 0.59 * $0.y + 0.11 * $0.z }
         if soft > 0.4 {
@@ -435,13 +436,13 @@ public enum PhotoTools {
 
     static func draw(_ pixels: [SIMD3<Float>], _ w: Int, _ h: Int, _ overlay: (CGContext) -> Void) throws -> CGImage {
         guard w > 0, h > 0, let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue), let data = c.data else { throw ShapeError("no se pudo crear la imagen") }
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue), let data = c.data else { throw ShapeError("could not create the image") }
         let out = data.assumingMemoryBound(to: UInt8.self)
         for i in 0..<(w * h) { for k in 0..<3 { out[4 * i + k] = UInt8(max(0, min(255, pixels[i][k]))) }; out[4 * i + 3] = 255 }
         c.translateBy(x: 0, y: CGFloat(h))
         c.scaleBy(x: 1, y: -1)
         overlay(c)
-        guard let image = c.makeImage() else { throw ShapeError("no se pudo crear la imagen") }
+        guard let image = c.makeImage() else { throw ShapeError("could not create the image") }
         return image
     }
 
@@ -481,7 +482,7 @@ public enum PhotoTools {
         label(c, text, vertical ? p + SIMD2(3, 22) : p + SIMD2(12, 5))
     }
 
-    /// Rejilla en milímetros con sus números.
+    /// Millimeter grid with its numbers.
     static func ruler(_ c: CGContext, lo: SIMD2<Double>, hi: SIMD2<Double>, scale: Double, width: Double, height: Double, names: (String, String),
                       place: (SIMD2<Double>) -> SIMD2<Double>, onWhite: Bool = false) {
         let step = nice((hi - lo).max() / 10), color = onWhite ? CGColor(red: 0.4, green: 0.6, blue: 0.8, alpha: 0.45) : CGColor(red: 1, green: 0.95, blue: 0.2, alpha: 0.3)
@@ -502,7 +503,7 @@ public enum PhotoTools {
         }
     }
 
-    /// Aristas vivas de la pieza cerca de un punto y a la vista desde `eye`.
+    /// Sharp edges of the part near a point and visible from `eye`.
     static func edgeSegments(_ bench: Bench, near center: SIMD3<Double>, reach: Double, from eye: SIMD3<Double>, angle: Double = 22) -> [(SIMD3<Double>, SIMD3<Double>)] {
         let m = bench.mesh, p = m.positions
         var normals: [UInt64: SIMD3<Float>] = [:], out: [(SIMD3<Double>, SIMD3<Double>)] = []
@@ -528,13 +529,13 @@ public enum PhotoTools {
     }
 }
 
-/// Utilidades de contornos.
+/// Outline utilities.
 enum Polygon2 {
     static func area(_ p: [SIMD2<Double>]) -> Double {
         p.indices.reduce(0) { s, i in let b = p[(i + 1) % p.count]; return s + p[i].x * b.y - b.x * p[i].y } / 2
     }
 
-    /// Douglas-Peucker sobre un contorno cerrado.
+    /// Douglas-Peucker on a closed outline.
     static func simplify(_ p: [SIMD2<Double>], _ tolerance: Double) -> [SIMD2<Double>] {
         guard p.count > 4 else { return p }
         let far = p.indices.max { simd_distance(p[$0], p[0]) < simd_distance(p[$1], p[0]) }!
@@ -554,7 +555,7 @@ enum Polygon2 {
 
     static func circle(_ p: [SIMD2<Double>]) -> (center: SIMD2<Double>, radius: Double, error: Double)? {
         guard p.count >= 12 else { return nil }
-        // Mínimos cuadrados (Kåsa), con los puntos repartidos por longitud.
+        // Least squares (Kåsa), with the points distributed by length.
         var m = simd_double3x3(0), b = SIMD3<Double>.zero
         let c0 = p.reduce(.zero, +) / Double(p.count)
         for i in p.indices {
@@ -565,7 +566,7 @@ enum Polygon2 {
         guard abs(m.determinant) > 1e-12 else { return nil }
         let s = m.inverse * b, c = SIMD2(s.x, s.y) / 2, r = (max(0, s.z + simd_length_squared(c))).squareRoot()
         let e = p.map { abs(simd_distance($0 - c0, c) - r) }.sorted()
-        // Que dé (casi) la vuelta: una pared algo curva también «encaja» en un círculo enorme.
+        // It has to go (almost) all the way around: a slightly curved wall also "fits" a huge circle.
         var seen: Set<Int> = []
         for q in p { let v = q - c0 - c; seen.insert(Int((atan2(v.y, v.x) + .pi) / (2 * .pi) * 24) % 24) }
         guard seen.count >= 20 else { return nil }

@@ -1,13 +1,13 @@
 import ReconEngine
 import SwiftUI
 
-/// Recorrido por los momentos de la pieza, sobre el visor: del escaneo a la de ahora, borrador a borrador. Con «Qué cambió» se
-/// pinta lo añadido y lo quitado.
+/// Walk through the moments of the part, over the viewer: from the scan to the current one, draft by draft. With "What
+/// changed", additions and removals are painted.
 struct EvolutionBar: View {
     @Environment(StudioModel.self) private var model
-    /// El momento elegido ya se ve (mientras no, se está preparando).
+    /// The chosen moment is already visible (while it isn't, it is being prepared).
     let ready: Bool
-    /// Resumen del cambio que se está viendo.
+    /// Summary of the change being viewed.
     let change: Evolution.Difference?
 
     var body: some View {
@@ -17,10 +17,10 @@ struct EvolutionBar: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 12) {
                     HStack(spacing: 2) {
-                        button("Anterior", "backward.frame.fill", disabled: index == 0) { model.evolution?.playing = false; model.moveEvolution(-1) }
-                        button(view.playing ? "Parar" : "Ver cómo evoluciona", view.playing ? "pause.fill" : "play.fill", disabled: steps.count < 2) { togglePlay(index, steps) }
+                        button("Previous", "backward.frame.fill", disabled: index == 0) { model.evolution?.playing = false; model.moveEvolution(-1) }
+                        button(view.playing ? "Stop" : "See how it evolves", view.playing ? "pause.fill" : "play.fill", disabled: steps.count < 2) { togglePlay(index, steps) }
                             .font(.title3)
-                        button("Siguiente", "forward.frame.fill", disabled: index == steps.count - 1) { model.evolution?.playing = false; model.moveEvolution(1) }
+                        button("Next", "forward.frame.fill", disabled: index == steps.count - 1) { model.evolution?.playing = false; model.moveEvolution(1) }
                     }
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
@@ -31,22 +31,22 @@ struct EvolutionBar: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityElement(children: .combine)
-                    button("Volver a la pieza de ahora", "xmark", disabled: false) { model.evolution = nil }
+                    button("Return to the current part", "xmark", disabled: false) { model.evolution = nil }
                 }
                 EvolutionTrack(steps: steps, index: index) { i in
                     model.evolution?.playing = false
                     model.evolution?.step = steps[i].id
                 }
                 HStack(spacing: 12) {
-                    Picker("Qué se ve", selection: Binding(get: { view.mode }, set: { model.evolution?.mode = $0 })) {
-                        Text("Forma").tag(StudioModel.EvolutionView.Mode.shape)
-                        Text("Qué cambió").tag(StudioModel.EvolutionView.Mode.change)
-                        Text("Desde el inicio").tag(StudioModel.EvolutionView.Mode.total)
+                    Picker("What is shown", selection: Binding(get: { view.mode }, set: { model.evolution?.mode = $0 })) {
+                        Text("Shape").tag(StudioModel.EvolutionView.Mode.shape)
+                        Text("What changed").tag(StudioModel.EvolutionView.Mode.change)
+                        Text("Since the start").tag(StudioModel.EvolutionView.Mode.total)
                     }
                     .pickerStyle(.segmented).labelsHidden().controlSize(.small).fixedSize()
                     if view.mode != .shape { legend(index) }
                     Spacer(minLength: 0)
-                    Text("\(index + 1) de \(steps.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text("\(index + 1) of \(steps.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
             .padding(14)
@@ -68,12 +68,12 @@ struct EvolutionBar: View {
 
     @ViewBuilder private func legend(_ index: Int) -> some View {
         if index == 0 {
-            Text("Es el punto de partida").font(.caption).foregroundStyle(.secondary)
+            Text("This is the starting point").font(.caption).foregroundStyle(.secondary)
         } else {
             HStack(spacing: 8) {
-                swatch(.orange, "añadido"); swatch(.blue, "quitado")
+                swatch(.orange, "added"); swatch(.blue, "removed")
                 if let change, ready {
-                    Text(change.changedFraction < 0.002 ? "sin cambios" : String(format: "%.0f %% de la superficie", max(1, change.changedFraction * 100))).foregroundStyle(.secondary)
+                    Text(change.changedFraction < 0.002 ? "no changes" : String(format: "%.0f%% of the surface", max(1, change.changedFraction * 100))).foregroundStyle(.secondary)
                 }
             }
             .font(.caption).lineLimit(1)
@@ -83,29 +83,29 @@ struct EvolutionBar: View {
         HStack(spacing: 4) { Circle().fill(color).frame(width: 8, height: 8); Text(name) }
     }
 
-    /// Lo mismo para el vídeo de demostración: sin quién ni la hora.
+    /// The same for the demo video: without who or the time.
     static func demoDetail(_ steps: [EvolutionStep], _ step: EvolutionStep) -> String {
         var out: [String] = []
-        if let e = step.photoError { out.append(String(format: "a %.2f mm de las fotos", e)) }
+        if let e = step.photoError { out.append(String(format: "%.2f mm from the photos", e)) }
         if let m = step.sizeMillimeters, m.count == 3 { out.append(String(format: "%.1f × %.1f × %.1f mm", m[0], m[1], m[2])) }
         return out.joined(separator: " · ")
     }
 
-    /// Quién, cuánto se parece a las fotos (y si mejoró) y tamaño.
+    /// Who, how closely it matches the photos (and whether it improved) and size.
     static func detail(_ steps: [EvolutionStep], _ i: Int) -> String {
         let s = steps[i]
         var out: [String] = []
-        if s.id != "E0" { out.append("\(s.author ?? "La IA") · \(s.date.formatted(date: .omitted, time: .shortened))" + (s.isDraft ? " · borrador" : "")) }
+        if s.id != "E0" { out.append("\(s.author ?? "The AI") · \(s.date.formatted(date: .omitted, time: .shortened))" + (s.isDraft ? " · draft" : "")) }
         if let e = s.photoError {
             let before = steps[..<i].last { $0.photoError != nil }?.photoError
-            out.append(before.map { abs($0 - e) >= 0.005 ? String(format: "error en fotos %.2f → %.2f mm", $0, e) : nil }.flatMap { $0 } ?? String(format: "error en fotos %.2f mm", e))
+            out.append(before.map { abs($0 - e) >= 0.005 ? String(format: "photo error %.2f → %.2f mm", $0, e) : nil }.flatMap { $0 } ?? String(format: "photo error %.2f mm", e))
         }
         if let m = s.sizeMillimeters, m.count == 3 { out.append(String(format: "%.1f × %.1f × %.1f mm", m[0], m[1], m[2])) }
         return out.joined(separator: " · ")
     }
 }
 
-/// Los momentos en una línea: grandes los cambios que se imprimen, pequeños los borradores. Se puede arrastrar.
+/// The moments on one line: large for the changes that get printed, small for the drafts. It can be dragged.
 struct EvolutionTrack: View {
     let steps: [EvolutionStep]
     let index: Int
@@ -135,8 +135,8 @@ struct EvolutionTrack: View {
         }
         .frame(height: 24)
         .accessibilityElement()
-        .accessibilityLabel("Momentos de la pieza")
-        .accessibilityValue("\(index + 1) de \(steps.count): \(steps[index].title)")
+        .accessibilityLabel("Moments of the part")
+        .accessibilityValue("\(index + 1) of \(steps.count): \(steps[index].title)")
         .accessibilityAdjustableAction { d in
             let i = index + (d == .increment ? 1 : -1)
             if steps.indices.contains(i) { select(i) }

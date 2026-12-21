@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ScanCore
 
-@Suite("Lo que gasta el iPhone")
+@Suite("What the iPhone uses up")
 struct CaptureUsageTests {
     @Test func measuresThisProcessAndSurvivesTheTrip() throws {
         var meter = UsageMeter(), x = 0.0
@@ -19,7 +19,7 @@ struct CaptureUsageTests {
         m.usage = usage
         let back = try ScanJSON.decoder().decode(SessionManifest.self, from: ScanJSON.encoder().encode(m))
         #expect(back.usage == usage)
-        // Lo que ya tenía el Mac no lo tapa: lo manda el iPhone.
+        // What the Mac already had does not cover it: the iPhone sends it.
         #expect(SessionManifest(sessionID: m.sessionID, name: "P", captureMode: .heif48).mergingCapture(from: m).usage == usage)
     }
 }

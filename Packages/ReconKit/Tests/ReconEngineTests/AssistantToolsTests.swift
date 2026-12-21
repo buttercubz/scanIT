@@ -8,18 +8,18 @@ func call(_ id: String, _ name: String, _ args: JSONValue) -> ToolCall {
     ToolCall(id: id, name: name, argumentsJSON: (try? args.data()) ?? Data("{}".utf8))
 }
 
-@Suite("Herramientas de la IA y servidor MCP")
+@Suite("AI tools and MCP server")
 struct AssistantToolsTests {
-    /// Sesión con una caja de 40×30×20 mm con agujero Ø8 (modelo en metros, escala 1 → mm = modelo × 1000),
-    /// cámaras solo por encima y una cota "Agujero Ø8" sin referencias.
+    /// Session with a 40×30×20 mm box with a Ø8 hole (model in meters, scale 1 → mm = model × 1000), cameras only above it
+    /// and a "Hole Ø8" dimension with no references.
     static func makeSession() throws -> SessionFolder {
         let root = FileManager.default.temporaryDirectory.appending(path: "assistant-\(UUID().uuidString.prefix(6))", directoryHint: .isDirectory)
-        var manifest = SessionManifest(name: "caja", captureMode: .heif48)
-        manifest.knownDimensions = [KnownDimension(id: "D1", name: "Agujero de montaje", kind: .diameter, nominalMillimeters: 8, toleranceMillimeters: 0.1)]
+        var manifest = SessionManifest(name: "box", captureMode: .heif48)
+        manifest.knownDimensions = [KnownDimension(id: "D1", name: "Mounting hole", kind: .diameter, nominalMillimeters: 8, toleranceMillimeters: 0.1)]
         let folder = try SessionFolder.create(at: root, manifest: manifest)
         try FileManager.default.createDirectory(at: folder.modelOBJDirectory, withIntermediateDirectories: true)
 
-        // Malla en Y arriba (como RealityKit): caja + pared del agujero vertical (eje Y).
+        // Y-up mesh (like RealityKit): box + wall of the vertical hole (Y axis).
         var obj = "", vcount = 0
         func quad(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>, _ d: SIMD3<Double>) {
             for v in [a, b, c, d] { obj += "v \(v.x) \(v.y) \(v.z)\n" }
@@ -27,7 +27,7 @@ struct AssistantToolsTests {
             vcount += 4
         }
         let h = SIMD3<Double>(0.020, 0.010, 0.015), n = 10
-        // Caras subdivididas en n×n para que haya triángulos suficientes.
+        // Faces subdivided into n×n so there are enough triangles.
         func face(_ o: SIMD3<Double>, _ u: SIMD3<Double>, _ v: SIMD3<Double>) {
             for i in 0..<n { for j in 0..<n {
                 let a = o + u * Double(i) / Double(n) + v * Double(j) / Double(n)
@@ -42,13 +42,13 @@ struct AssistantToolsTests {
             let a0 = 2 * Double.pi * Double(s) / Double(seg), a1 = 2 * Double.pi * Double(s + 1) / Double(seg)
             for k in 0..<6 {
                 let y0 = -h.y + 2 * h.y * Double(k) / 6, y1 = -h.y + 2 * h.y * Double(k + 1) / 6
-                // Pared de un agujero: normales hacia el eje.
+                // Wall of a hole: normals toward the axis.
                 quad([r * cos(a0), y0, r * sin(a0)], [r * cos(a1), y0, r * sin(a1)], [r * cos(a1), y1, r * sin(a1)], [r * cos(a0), y1, r * sin(a0)])
             }
         }
         try obj.write(to: folder.modelOBJDirectory.appending(path: "baked_mesh.obj"), atomically: true, encoding: .utf8)
 
-        // Cámaras por encima (Y arriba), mirando al centro, convención OpenGL.
+        // Cameras above (Y up), looking at the center, OpenGL convention.
         var entries: [PoseFile.Entry] = []
         for i in 0..<16 {
             let az = Double(i) / 16 * 2 * .pi, el = (i % 2 == 0 ? 30.0 : 60.0) * .pi / 180
@@ -73,13 +73,14 @@ struct AssistantToolsTests {
         #expect(r.features.cylinders.count == 1)
         #expect(abs((r.features.cylinders.first?.diameter ?? 0) - 8) < 0.05)
         #expect(r.features.cylinders.first?.isHole == true)
-        #expect(r.coverage?.regions.first?.direction == "base (−Z)") // las cámaras solo miran desde arriba
+        #expect(r.coverage?.regions.first?.direction == "base (−Z)") // the cameras only look from above
         #expect(r.knownDimensions.first?.status == .unresolved)
         #expect(r.issues.contains { $0.category == "coverage" && $0.evidence.contains("Z1") })
-        #expect(r.issues.contains { $0.category == "scale" && $0.severity == .critical }) // sin escala métrica
+        #expect(r.issues.contains { $0.category == "scale" && $0.severity == .critical }) // no metric scale
     }
 
-    /// El asistente repara él mismo (con permiso): el cambio queda en la sesión con antes/después y se deshace.
+    /// The assistant repairs it itself (with permission): the change is kept in the session with before/after and can be
+    /// undone.
     @Test func assistantAppliesAFixAndUndoesIt() async throws {
         let folder = try Self.makeSession()
         let ctx = try Diagnostics.run(folder: folder, renderImages: false)
@@ -87,7 +88,7 @@ struct AssistantToolsTests {
         let inspect = await toolbox.execute(call("i1", "inspect_print_mesh", ["view": "none"]))
         #expect(!inspect.isError)
         let fix: JSONValue = ["repair": "keep", "surface": "0.2", "fit_to_dimensions": "keep", "straighten": "true",
-                                        "revolution": "off", "title": "Enderezar", "reason": "C1 y P1 detectados"]
+                                        "revolution": "off", "title": "Straighten", "reason": "C1 and P1 detected"]
         let applied = await toolbox.execute(call("a1", "apply_print_fix", fix))
         #expect(!applied.isError)
         var prep = try folder.readManifest().printPrep
@@ -102,21 +103,21 @@ struct AssistantToolsTests {
         log = AssistantEditLog.load(folder)
         #expect(log[0].undone)
 
-        // Sin permiso, no cambia nada.
+        // Without permission, nothing changes.
         toolbox.editsAllowed = false
         _ = await toolbox.execute(call("a2", "apply_print_fix", fix))
         #expect(try folder.readManifest().printPrep?.straighten == false)
         #expect(AssistantEditLog.load(folder).count == 1)
     }
 
-    /// Deshacer un cambio intermedio deshace antes los posteriores (cada uno guarda el estado de justo antes).
+    /// Undoing a change in the middle undoes the later ones first (each one saves the state from just before).
     @Test func undoingAnEarlierEditUndoesTheLaterOnesFirst() async throws {
         let folder = try Self.makeSession()
         let ctx = try Diagnostics.run(folder: folder, renderImages: false)
         let toolbox = AssistantToolbox(context: ctx, photosAllowed: false)
         func fix(_ key: String) -> JSONValue {
             var o: [String: JSONValue] = ["repair": "keep", "surface": "keep", "fit_to_dimensions": "keep", "straighten": "keep",
-                                          "revolution": "keep", "title": .string(key), "reason": "prueba"]
+                                          "revolution": "keep", "title": .string(key), "reason": "test"]
             o[key] = key == "revolution" ? "off" : "true"
             return .object(o)
         }
@@ -135,13 +136,13 @@ struct AssistantToolsTests {
         let folder = try Self.makeSession()
         let objURL = folder.modelOBJDirectory.appending(path: "baked_mesh.obj")
         var lines = try String(contentsOf: objURL, encoding: .utf8).components(separatedBy: "\n")
-        // Hueco: quitar 8 caras contiguas de la cara superior (las primeras de la malla).
+        // Hole: remove 8 contiguous faces of the top face (the first ones in the mesh).
         var removed = 0
         lines = lines.filter { line in
             if line.hasPrefix("f "), removed < 8 { removed += 1; return false }
             return true
         }
-        // Pieza suelta: un triángulo pequeño lejos de la caja.
+        // Loose piece: a small triangle far from the box.
         let nVerts = lines.filter { $0.hasPrefix("v ") }.count
         lines += ["v 0.05 0 0", "v 0.051 0 0", "v 0.05 0.001 0", "f \(nVerts + 1) \(nVerts + 2) \(nVerts + 3)"]
         try lines.joined(separator: "\n").write(to: objURL, atomically: true, encoding: .utf8)
@@ -160,15 +161,15 @@ struct AssistantToolsTests {
         #expect(out.parts.count == 1)
     }
 
-    // MARK: - Servidor MCP
+    // MARK: - MCP server
 
-    /// Biblioteca con una sola sesión, y un cliente que habla JSON-RPC con el servidor.
+    /// Library with a single session, and a client that speaks JSON-RPC with the server.
     struct Client {
         let root: URL, folder: SessionFolder, server: MCPServer
         init() throws {
             root = FileManager.default.temporaryDirectory.appending(path: "mcp-\(UUID().uuidString.prefix(6))", directoryHint: .isDirectory)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            let made = try AssistantToolsTests.makeSession(), home = root.appending(path: "sesion", directoryHint: .isDirectory)
+            let made = try AssistantToolsTests.makeSession(), home = root.appending(path: "session", directoryHint: .isDirectory)
             try FileManager.default.moveItem(at: made.root, to: home)
             folder = SessionFolder(root: home)
             server = MCPServer(root: root)
@@ -191,23 +192,23 @@ struct AssistantToolsTests {
         defer { try? FileManager.default.removeItem(at: c.root) }
         let hello = try await c.send("initialize", ["protocolVersion": "2025-06-18", "clientInfo": ["name": "codex-mcp-client", "version": "1"]])
         #expect(hello["instructions"]?.string?.contains("modeling_guide") == true)
-        #expect(hello["instructions"]?.string?.localizedCaseInsensitiveContains("claude") == false) // vale para cualquier LLM
+        #expect(hello["instructions"]?.string?.localizedCaseInsensitiveContains("claude") == false) // works for any LLM
         let names = Set(try await c.send("tools/list", [:])["tools"]?.array?.compactMap { $0["name"]?.string } ?? [])
         #expect(names.isSuperset(of: ["list_sessions", "get_part_photos", "face_photo", "zoom_photo", "locate_points", "section_part", "modeling_guide", "build_model",
                                       "edit_model", "fit_model", "apply_model", "use_model", "import_model", "set_scale", "export_part", "report_findings", "undo_edit"]))
 
-        let model: JSONValue = ["params": ["d": ["value": 12, "note": "diámetro"]], "parts": [["id": "c", "shape": "cylinder", "from": [0, 0, 0], "to": [0, 0, "d*2"], "r": "d/2"]]]
+        let model: JSONValue = ["params": ["d": ["value": 12, "note": "diameter"]], "parts": [["id": "c", "shape": "cylinder", "from": [0, 0, 0], "to": [0, 0, "d*2"], "r": "d/2"]]]
         #expect(try await !c.tool("build_model", ["model": model, "view": "none"]).isError)
-        let applied = try await c.tool("apply_model", ["title": "Cilindro", "reason": "es un cilindro"])
-        #expect(!applied.isError && applied.text.contains("versión M1"), "\(applied.text)")
-        _ = try await c.tool("no_existe")
-        _ = try await c.tool("report_findings", ["summary": "Listo.", "findings": [["severity": "warning", "title": "La base no se ve", "recommendation": "Mídela", "at": [0, 0, 1]]]])
+        let applied = try await c.tool("apply_model", ["title": "Cylinder", "reason": "it is a cylinder"])
+        #expect(!applied.isError && applied.text.contains("version M1"), "\(applied.text)")
+        _ = try await c.tool("no_such")
+        _ = try await c.tool("report_findings", ["summary": "Done.", "findings": [["severity": "warning", "title": "The base is not visible", "recommendation": "Measure it", "at": [0, 0, 1]]]])
 
-        // Lo que la app enseña en vivo: quién, qué y con qué resultado.
+        // What the app shows live: who, what and with what result.
         let activity = try #require(AIActivity.load(c.folder))
         #expect(activity.clientName == "Codex" && activity.isLive())
         #expect(activity.steps.map(\.tool) == ["build_model", "apply_model", "report_findings"])
-        #expect(activity.steps.allSatisfy { $0.finishedAt != nil && !$0.failed } && activity.steps[1].title == "Cilindro" && activity.steps[1].reason == "es un cilindro")
+        #expect(activity.steps.allSatisfy { $0.finishedAt != nil && !$0.failed } && activity.steps[1].title == "Cylinder" && activity.steps[1].reason == "it is a cylinder")
         let report = try #require(AIReport.load(c.folder))
         #expect(report.author == "Codex" && report.findings.first?.at == [0, 0, 1] && report.recapturePlan.isEmpty)
         #expect(AssistantEditLog.load(c.folder).last?.author == "Codex")
@@ -219,14 +220,14 @@ struct AssistantToolsTests {
         var allowed = AIPermissions()
         (allowed.edits, allowed.photos) = (false, false)
         try allowed.save(c.root)
-        #expect(try await c.tool("set_crop", ["enabled": false, "reason": "x"]).text.contains("no permite"))
-        #expect(try await c.tool("get_photos", ["indices": [1]]).text.contains("no permite"))
+        #expect(try await c.tool("set_crop", ["enabled": false, "reason": "x"]).text.contains("does not allow"))
+        #expect(try await c.tool("get_photos", ["indices": [1]]).text.contains("does not allow"))
         #expect(try await c.tool("request_processing", ["detail": "keep", "exclude_photos": [], "reason": "x"]).isError)
         #expect(ProcessingRequest.load(c.folder) == nil && AssistantEditLog.load(c.folder).isEmpty)
-        // Mirar sigue pudiendo; y al volver a dar permiso, no hay que reconectar.
+        // Looking still works; and when permission is given again, there is no need to reconnect.
         #expect(try await !c.tool("inspect_topology", ["view": "none"]).isError)
         allowed.edits = true
         try allowed.save(c.root)
-        #expect(try await !c.tool("request_processing", ["detail": "keep", "exclude_photos": [], "reason": "x"]).text.contains("no permite"))
+        #expect(try await !c.tool("request_processing", ["detail": "keep", "exclude_photos": [], "reason": "x"]).text.contains("does not allow"))
     }
 }

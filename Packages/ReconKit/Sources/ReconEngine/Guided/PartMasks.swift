@@ -4,53 +4,54 @@ import ImageIO
 import ScanCore
 import simd
 
-/// Máscaras de la pieza (no de la hoja) para cada foto, recalculadas en el Mac.
+/// Masks of the part (not of the sheet) for each photo, recomputed on the Mac.
 ///
-/// Vision, mirando la foto entera, toma la hoja de calibración con la pieza encima por un único objeto: las máscaras
-/// del iPhone anteriores a esta versión recortaban la hoja entera. Aquí se recorta cada foto alrededor de donde está la
-/// pieza (proyectando la malla ya reconstruida o, si no la hay, el cilindro que midió el iPhone) y se segmenta solo eso.
-/// Se guardan aparte (`masks/NNNN_part.tif`); las del iPhone no se borran.
+/// Vision, looking at the whole photo, takes the calibration sheet with the part on top as a single object: the iPhone
+/// masks from before this version cut out the whole sheet. Here each photo is cropped around where the part is (projecting
+/// the already reconstructed mesh or, if there is none, the cylinder measured by the iPhone) and only that is segmented.
+/// They are saved separately (`masks/NNNN_part.tif`); the iPhone ones are not deleted.
 ///
-/// Con la malla ya reconstruida la caja de la pieza en cada foto es exacta y las siluetas las hace `BoxSegmenter`, que no
-/// confunde la pieza con lo que tenga detrás. Sin malla, sin macOS 27 o si falla, `PartSegmenter`.
+/// With the mesh already reconstructed, the part's box in each photo is exact and the silhouettes are made by
+/// `BoxSegmenter`, which does not confuse the part with whatever is behind it. Without a mesh, without macOS 27 or if it
+/// fails, `PartSegmenter`.
 public enum PartMasks {
     public struct Report: Codable, Sendable, Equatable {
         public struct Shot: Codable, Sendable, Equatable {
             public var index: Int
-            /// `box` (recuadro de la malla), `region` (recorte alrededor de la pieza), `focus` o `whole` (foto entera).
+            /// `box` (mesh box), `region` (crop around the part), `focus` or `whole` (whole photo).
             public var method: String
-            /// Fracción de la foto que ocupa la máscara.
+            /// Fraction of the photo taken up by the mask.
             public var coverage: Double
         }
 
         public var generatedAt: Date
-        /// De dónde salió dónde está la pieza en cada foto: «malla», «captura guiada» o «ninguna».
+        /// Where the part's location in each photo came from: "mesh", "guided capture" or "none".
         public var regionSource: String
         public var shots: [Shot]
-        /// Fotos en las que no salió nada parecido a la pieza: conservan la máscara que tuvieran.
+        /// Photos in which nothing resembling the part came out: they keep whatever mask they had.
         public var failed: [Int]
         public var seconds: Double
-        /// Se hicieron con el recuadro de la malla (`BoxSegmenter`); `nil` en informes anteriores.
+        /// They were made with the mesh box (`BoxSegmenter`); `nil` in earlier reports.
         public var fromBox: Bool?
     }
 
     public static func path(index: Int) -> String { SessionFolder.partMaskFileName(index: index) }
 
-    /// Captura sobre la hoja o guiada a la que le faltan máscaras de la pieza (tiene las antiguas, de la hoja entera, o
-    /// ninguna): merece recalcularlas antes de reconstruir.
+    /// Capture on the sheet or guided capture that lacks part masks (it has the old ones, of the whole sheet, or none): it
+    /// is worth recomputing them before reconstructing.
     public static func shouldRegenerate(_ manifest: SessionManifest) -> Bool {
         guard manifest.guided != nil || manifest.calibrationSheet != nil else { return false }
         return manifest.activeShots.contains { !$0.hasPartMask }
     }
-    /// Las máscaras se hicieron con la foto entera, sin saber dónde estaba la pieza: el modo manual antes de tener malla
-    /// (las del iPhone, o las recalculadas aquí con la región «ninguna»).
+    /// The masks were made from the whole photo, without knowing where the part was: manual mode before there is a mesh
+    /// (the iPhone ones, or those recomputed here with region "none").
     public static func madeWithoutRegion(folder: SessionFolder, manifest: SessionManifest) -> Bool {
         guard manifest.guided == nil, manifest.activeShots.contains(where: \.hasPartMask) else { return false }
-        return loadReport(folder).map { $0.regionSource == "ninguna" } ?? true
+        return loadReport(folder).map { $0.regionSource == "none" } ?? true
     }
 
-    /// Con la malla recién hecha, toca rehacer las máscaras: se hicieron a ciegas o con el segmentador que se lleva lo que
-    /// hay detrás de la pieza, y ahora se puede hacer mejor (`boxReady`). También si han llegado fotos desde entonces.
+    /// With the mesh just made, the masks have to be redone: they were made blind or with the segmenter that takes in what
+    /// is behind the part, and now it can be done better (`boxReady`). Also if photos have arrived since then.
     static func shouldRedoWithMesh(folder: SessionFolder, manifest: SessionManifest, boxReady: Bool) -> Bool {
         if madeWithoutRegion(folder: folder, manifest: manifest) { return true }
         let masked = manifest.activeShots.filter(\.hasPartMask)
@@ -64,32 +65,35 @@ public enum PartMasks {
 
     public static func loadReport(_ folder: SessionFolder) -> Report? {
         guard let data = try? Data(contentsOf: reportURL(folder)) else { return nil }
-        return try? ScanJSON.decoder().decode(Report.self, from: data)
+        guard var report = try? ScanJSON.decoder().decode(Report.self, from: data) else { return nil }
+        // Reports written before the apps were in English.
+        report.regionSource = ["ninguna": "none", "malla": "mesh", "captura guiada": "guided capture"][report.regionSource] ?? report.regionSource
+        return report
     }
 
-    /// Lado largo al que se decodifica cada foto (como en el iPhone).
+    /// Long side at which each photo is decoded (as on the iPhone).
     public static let decodeLongSide = 2048
 
-    /// Fotos a la vez: decodificar es CPU y segmentar, el Neural Engine; con más no va más rápido y ocupa memoria.
+    /// Photos at a time: decoding is CPU and segmenting is the Neural Engine; more does not go faster and takes up memory.
     static let parallelPhotos = 4
 
-    /// Recalcula las máscaras. Con `outputDirectory` las deja ahí (`NNNN_mask.tif`) sin tocar la sesión (para comparar).
-    /// `useBox: false` fuerza el segmentador anterior.
+    /// Recomputes the masks. With `outputDirectory` it leaves them there (`NNNN_mask.tif`) without touching the session
+    /// (for comparison). `useBox: false` forces the previous segmenter.
     public static func regenerate(folder: SessionFolder, useMesh: Bool = true, useBox: Bool = true, outputDirectory: URL? = nil,
                                   progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Report {
         let start = Date()
         let manifest = try folder.readManifest()
         let shots = manifest.shots.filter { !$0.excluded }
         let boxReady = useBox && useMesh ? await BoxSegmenter.isReady() : false
-        // Antes, fuera los restos de hoja que ya se ven con las máscaras que hay (basta la mayoría): con ellos la caja de la
-        // pieza sale holgada y el segmentador necesita una ajustada (soplador real: 12 malas de 99 con restos, 0 sin ellos).
-        // Quien llama vuelve a calcularlos después con las máscaras nuevas.
+        // First, remove the sheet remnants that can already be seen with the existing masks (the majority is enough): with
+        // them the part's box comes out loose and the segmenter needs a tight one (real blower: 12 bad out of 99 with
+        // remnants, 0 without them). The caller recomputes them afterwards with the new masks.
         if boxReady, outputDirectory == nil { _ = try? SilhouetteCarve.build(folder: folder) }
         let views = useMesh ? meshViews(folder: folder, manifest: manifest) : nil
         let meshRegions = views?.mapValues(\.box)
         let background = Self.backgroundPoints(folder: folder)
-        var source = meshRegions == nil ? "ninguna" : "malla"
-        if meshRegions == nil, manifest.guided != nil { source = "captura guiada" }
+        var source = meshRegions == nil ? "none" : "mesh"
+        if meshRegions == nil, manifest.guided != nil { source = "guided capture" }
         var boxes = [Int: MeshView]()
         if boxReady, let views, let meshRegions, meshHoldsPart(folder: folder, shots: shots, regions: meshRegions) { boxes = views }
 
@@ -99,12 +103,12 @@ public enum PartMasks {
             var hint = PartSegmenter.Hint(region: meshRegions?[shot.index] ?? guidedRegion(shot: shot, manifest: manifest),
                                           background: background[shot.index] ?? [])
             if hint.region == nil, hint.background.count >= 2 {
-                // Sin saber dónde está la pieza pero con la hoja a la vista: está en el recuadro, entre los códigos.
+                // Without knowing where the part is but with the sheet in view: it is within the box, between the codes.
                 hint.focus = centroid(hint.background)
             }
             guard let image = decode(try folder.resolve(shot.frameFile)) else { return nil }
             var found: (mask: LiveObjectMask, method: PartSegmenter.Method)?
-            // Un fallo suelto no estropea las demás: esa foto sale con el segmentador anterior.
+            // An isolated failure does not spoil the rest: that photo comes out with the previous segmenter.
             if let view, let mask = try? await BoxSegmenter.mask(image, box: view.box), view.inside(mask) >= 0.75 { found = (mask, .box) }
             try Task.checkCancellation()
             if found == nil, let r = try await PartSegmenter.segment(image, hint: hint) { found = (r.mask, r.method) }
@@ -137,7 +141,7 @@ public enum PartMasks {
         failed.sort()
 
         if outputDirectory == nil, !done.isEmpty {
-            // Sobre la sesión actual: mientras tanto pudo cambiar (fotos excluidas, otra sincronización).
+            // On the current session: it may have changed in the meantime (excluded photos, another sync).
             try folder.updateManifest { current in
                 for d in done {
                     guard let i = current.shots.firstIndex(where: { $0.index == d.shot.index && $0.sha256 == d.shot.sha256 }) else { continue }
@@ -155,12 +159,12 @@ public enum PartMasks {
         return report
     }
 
-    // MARK: - Dónde está la pieza
+    // MARK: - Where the part is
 
-    /// La caja de la malla sirve de recuadro si la pieza cabe en ella. Si a la malla le falta un trozo (un cable que no se
-    /// reconstruyó, un recorte que quedó corto), las siluetas se salen de la caja en casi todas las fotos: con ese
-    /// recuadro el segmentador escondería justo lo que falta. Cuando lo que se sale es algo de detrás de la pieza, solo pasa
-    /// en las fotos en que coincide (soplador real, máscaras del iPhone: 1 de cada 3).
+    /// The mesh box serves as the box if the part fits inside it. If the mesh is missing a piece (a cable that was not
+    /// reconstructed, a crop that fell short), the silhouettes go outside the box in almost all the photos: with that box
+    /// the segmenter would hide exactly what is missing. When what goes outside is something behind the part, it only
+    /// happens in the photos where they coincide (real blower, iPhone masks: 1 in 3).
     static func meshHoldsPart(folder: SessionFolder, shots: [ShotRecord], regions: [Int: CGRect]) -> Bool {
         let masked = shots.filter { $0.hasPartMask && regions[$0.index] != nil }
         let step = max(1, masked.count / 24)
@@ -175,7 +179,7 @@ public enum PartMasks {
         outside.count < 4 || Double(outside.filter { $0 > 0.03 }.count) < 0.6 * Double(outside.count)
     }
 
-    /// Fracción de la silueta que cae fuera de la caja (con un 5 % de holgura).
+    /// Fraction of the silhouette that falls outside the box (with 5% slack).
     static func outsideFraction(_ mask: LiveObjectMask, of box: CGRect) -> Double {
         let loose = box.insetBy(dx: -box.width * 0.05, dy: -box.height * 0.05)
         var all = 0, out = 0
@@ -201,20 +205,20 @@ public enum PartMasks {
         return ok ? LiveObjectMask(width: image.width, height: image.height, values: values) : nil
     }
 
-    /// La pieza reconstruida vista desde una foto (normalizado, origen arriba a la izquierda).
+    /// The reconstructed part seen from a photo (normalized, origin at the top left).
     struct MeshView: Sendable {
         var box: CGRect
-        /// Unos cientos de puntos de la malla, los que caen dentro de la foto.
+        /// A few hundred points of the mesh, those that fall inside the photo.
         var points: [CGPoint]
 
-        /// Fracción de la pieza que queda dentro de la silueta. Una silueta buena la contiene casi entera; la de otra cosa
-        /// (la hoja, lo de detrás) que ocupe el mismo recuadro, no.
+        /// Fraction of the part that falls inside the silhouette. A good silhouette contains almost all of it; one of
+        /// something else (the sheet, what is behind) occupying the same box does not.
         func inside(_ mask: LiveObjectMask) -> Double {
             points.isEmpty ? 0 : Double(points.filter { mask.contains(normalized: $0) }.count) / Double(points.count)
         }
     }
 
-    /// Caja de la pieza reconstruida (ya recortada) proyectada en cada foto con las poses de RealityKit.
+    /// Box of the reconstructed part (already cropped) projected into each photo with the RealityKit poses.
     static func meshRegions(folder: SessionFolder, manifest: SessionManifest) -> [Int: CGRect]? {
         meshViews(folder: folder, manifest: manifest)?.mapValues(\.box)
     }
@@ -222,7 +226,7 @@ public enum PartMasks {
     static func meshViews(folder: SessionFolder, manifest: SessionManifest) -> [Int: MeshView]? {
         guard let data = try? Data(contentsOf: folder.posesURL), let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data),
               let loaded = try? PartGeometry.load(folder: folder), loaded.crop != nil else { return nil }
-        // Sin recorte la malla incluye mesa y hoja: su caja no dice dónde está la pieza.
+        // Without cropping, the mesh includes table and sheet: its box does not say where the part is.
         let frame = PartFrame.make(manifest: manifest, mesh: loaded.mesh, tableUp: loaded.tableUp)
         let (cameras, _) = Diagnostics.cameras(folder: folder, manifest: manifest, poses: poses, frame: frame)
         let all = loaded.mesh.positions
@@ -243,14 +247,14 @@ public enum PartMasks {
         return views.isEmpty ? nil : views
     }
 
-    /// El cilindro que midió el iPhone al empezar la pasada, proyectado con la pose de ARKit de la foto.
+    /// The cylinder measured by the iPhone at the start of the pass, projected with the photo's ARKit pose.
     static func guidedRegion(shot: ShotRecord, manifest: SessionManifest) -> CGRect? {
         guard let pose = shot.arkit, let pass = manifest.guided?.passes.first(where: { $0.id == pose.pass }),
               let camera = ShotCamera(shot: shot) else { return nil }
         return camera.region(for: pass)
     }
 
-    /// Centros de los códigos de la hoja en cada foto (normalizados), de `exports/markers.json`.
+    /// Centers of the sheet codes in each photo (normalized), from `exports/markers.json`.
     static func backgroundPoints(folder: SessionFolder) -> [Int: [CGPoint]] {
         guard let data = try? Data(contentsOf: MarkerFusion.cacheURL(folder)),
               let cache = try? JSONDecoder().decode(MarkerCache.self, from: data) else { return [:] }

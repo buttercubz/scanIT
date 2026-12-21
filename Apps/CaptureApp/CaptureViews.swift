@@ -19,7 +19,7 @@ struct CaptureApp: App {
     }
 }
 
-// MARK: - Raíz
+// MARK: - Root
 
 enum AppSheet: String, Identifiable {
     case settings, sessions, mac, guide, macPreview, sheetWizard, photoRequest
@@ -30,7 +30,7 @@ struct RootView: View {
     @Environment(CaptureModel.self) private var model
     @Environment(\.scenePhase) private var scenePhase
     @State private var sheet: AppSheet?
-    /// Última versión de la guía que se mostró: la primera vez (o si cambia mucho) se abre sola.
+    /// Last version of the guide that was shown: the first time (or if it changes a lot) it opens on its own.
     @AppStorage("guideVersionSeen") private var guideVersionSeen = 0
 
     var body: some View {
@@ -45,7 +45,7 @@ struct RootView: View {
             }
         }
         .onChange(of: scenePhase) { if scenePhase == .active { model.linkMayBeBack() } }
-        // Con la app libre se enseña al llegar; a mitad de un escaneo espera a que termine.
+        // With the app idle it is shown on arrival; in the middle of a scan it waits until it is over.
         .onChange(of: model.canTakeRequestedPhotos ? model.photoOffer?.request.id : nil) { _, id in if id != nil, sheet == nil { sheet = .photoRequest } }
         .sheet(item: $sheet, onDismiss: { if guideVersionSeen < Guide.version { guideVersionSeen = Guide.version } }) { sheet in
             switch sheet {
@@ -58,14 +58,14 @@ struct RootView: View {
             case .photoRequest: PhotoRequestSheet().environment(model)
             }
         }
-        .alert("Cámara", isPresented: Binding(get: { model.cameraError != nil }, set: { if !$0 { model.cameraError = nil } })) {
+        .alert("Camera", isPresented: Binding(get: { model.cameraError != nil }, set: { if !$0 { model.cameraError = nil } })) {
             Button("OK") {}
         } message: { Text(model.cameraError ?? "") }
         .onAppear { if guideVersionSeen < Guide.version { sheet = .guide } }
     }
 }
 
-// MARK: - Piezas comunes
+// MARK: - Common pieces
 
 struct CloseButton: View {
     @Environment(\.dismiss) private var dismiss
@@ -74,7 +74,7 @@ struct CloseButton: View {
     }
 }
 
-/// Estado del enlace con el Mac en una cápsula de cristal (toca para gestionarlo).
+/// State of the link with the Mac in a glass capsule (tap to manage it).
 struct MacPill: View {
     @Environment(CaptureModel.self) private var model
     var action: () -> Void
@@ -89,16 +89,16 @@ struct MacPill: View {
             .font(.subheadline.weight(.medium))
         }
         .buttonStyle(.glass)
-        .accessibilityLabel("Enlace con el Mac: \(title)")
+        .accessibilityLabel("Link with the Mac: \(title)")
     }
 
     private var title: String {
         switch model.linkStatus {
-        case .off: "Sin Mac"
-        case .searching: "Buscando…"
-        case .connecting: "Conectando…"
+        case .off: "No Mac"
+        case .searching: "Searching…"
+        case .connecting: "Connecting…"
         case .connected(let name): name.replacingOccurrences(of: "ReconStudio · ", with: "")
-        case .failed: model.pairingCodeRejected ? "Código incorrecto" : model.needsNewCode ? "Teclea el código" : "Sin conexión"
+        case .failed: model.pairingCodeRejected ? "Wrong code" : model.needsNewCode ? "Type the code" : "Not connected"
         }
     }
 
@@ -112,7 +112,7 @@ struct MacPill: View {
     }
 }
 
-/// Barra superior: Mac a la izquierda; capas, sesiones, ajustes y ayuda a la derecha.
+/// Top bar: Mac on the left; layers, sessions, settings and help on the right.
 struct TopBar<Extra: View>: View {
     @Binding var sheet: AppSheet?
     @ViewBuilder var extra: Extra
@@ -125,11 +125,11 @@ struct TopBar<Extra: View>: View {
                 HStack(spacing: 8) {
                     extra
                     Button { sheet = .sessions } label: { Image(systemName: "tray.full") }
-                        .accessibilityLabel("Sesiones")
+                        .accessibilityLabel("Sessions")
                     Button { sheet = .settings } label: { Image(systemName: "gearshape") }
-                        .accessibilityLabel("Ajustes")
+                        .accessibilityLabel("Settings")
                     Button { sheet = .guide } label: { Image(systemName: "questionmark") }
-                        .accessibilityLabel("Guía de uso")
+                        .accessibilityLabel("User guide")
                 }
                 .buttonStyle(.glass)
                 .buttonBorderShape(.circle)
@@ -139,7 +139,7 @@ struct TopBar<Extra: View>: View {
     }
 }
 
-/// Lo que el Mac va diciendo (cobertura, avisos): toca para ver su vista previa 3D.
+/// What the Mac keeps reporting (coverage, warnings): tap to see its 3D preview.
 struct MacFeedbackCard: View {
     @Environment(CaptureModel.self) private var model
     var action: () -> Void
@@ -167,14 +167,14 @@ struct MacFeedbackCard: View {
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 18))
-            .accessibilityLabel("Vista previa del Mac")
+            .accessibilityLabel("Mac preview")
         }
     }
 
     private var headline: String {
-        guard let f = model.macFeedback else { return model.pendingUploads > 0 ? "Subiendo al Mac…" : "Mac en vivo" }
-        var parts = ["\(f.receivedShots) en el Mac"]
-        if let c = f.coverageWellSeen { parts.append(String(format: "%.0f %% visto", c * 100)) }
+        guard let f = model.macFeedback else { return model.pendingUploads > 0 ? "Uploading to the Mac…" : "Mac live" }
+        var parts = ["\(f.receivedShots) on the Mac"]
+        if let c = f.coverageWellSeen { parts.append(String(format: "%.0f%% seen", c * 100)) }
         return parts.joined(separator: " · ")
     }
 
@@ -185,7 +185,7 @@ struct MacFeedbackCard: View {
     }
 }
 
-// MARK: - Captura guiada
+// MARK: - Guided capture
 
 struct GuidedScreen: View {
     @Environment(CaptureModel.self) private var model
@@ -196,7 +196,7 @@ struct GuidedScreen: View {
 
     var body: some View {
         ZStack {
-            // Cámara, contorno y cúpula comparten el mismo marco (pantalla completa): las proyecciones coinciden con la imagen.
+            // Camera, outline and dome share the same frame (full screen): the projections match the image.
             GeometryReader { geo in
                 ZStack {
                     Group {
@@ -228,7 +228,7 @@ struct GuidedScreen: View {
                     guard g.phase == .aiming else { return }
                     g.focus = Self.normalized(location, in: geo.size, aspect: g.frameAspect)
                 }
-                // Pellizcar ajusta la cúpula (y el tamaño de la pieza que usa el Mac para aislarla).
+                // Pinching adjusts the dome (and the part size the Mac uses to isolate it).
                 .simultaneousGesture(MagnifyGesture()
                     .onChanged { value in g.previewDomeScale(Double(value.magnification)) }
                     .onEnded { _ in g.commitDomeScale() })
@@ -256,7 +256,7 @@ struct GuidedScreen: View {
                 if let error = g.errorText {
                     HStack(spacing: 10) {
                         Label(error, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.yellow)
-                        Button("Reintentar") { g.retry() }.buttonStyle(.glass).controlSize(.small)
+                        Button("Try again") { g.retry() }.buttonStyle(.glass).controlSize(.small)
                     }
                     .padding(.horizontal, 16)
                 }
@@ -272,8 +272,8 @@ struct GuidedScreen: View {
                 }
                 if [.aiming, .scanning, .paused, .front].contains(g.phase) { LensWarning() }
                 if g.lowLight, g.phase == .aiming || g.phase == .scanning {
-                    Label(g.iso.map { "Poca luz (ISO \($0)): acércate a una ventana o enciende una lámpara; el flash no ayuda" }
-                          ?? "Hay poca luz: acércate a una ventana o enciende una lámpara",
+                    Label(g.iso.map { "Low light (ISO \($0)): get close to a window or turn on a lamp; flash doesn't help" }
+                          ?? "There's little light: get close to a window or turn on a lamp",
                           systemImage: "sun.min")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(.yellow)
@@ -302,18 +302,18 @@ struct GuidedScreen: View {
             .padding(.bottom, 8)
         }
         .background(.black)
-        // Con la pantalla hacia la pieza, los botones de volumen también disparan.
+        // With the screen facing the part, the volume buttons also shoot.
         .onCameraCaptureEvent(isEnabled: g.phase == .front, defaultSoundDisabled: true) { event in
             if event.phase == .ended { Task { await model.captureFromHardwareButton() } }
         }
-        .confirmationDialog("¿Descartar este escaneo?", isPresented: $confirmCancel, titleVisibility: .visible) {
-            Button("Descartar \(model.shotCount) fotos", role: .destructive) { g.cancel() }
+        .confirmationDialog("Discard this scan?", isPresented: $confirmCancel, titleVisibility: .visible) {
+            Button("Discard \(model.shotCount) photos", role: .destructive) { g.cancel() }
         } message: {
-            Text("Se borran del iPhone y, si el Mac ya las tiene, van a su Papelera.")
+            Text("They're deleted from the iPhone and, if the Mac already has them, go to its Trash.")
         }
     }
 
-    /// Punto de la vista → punto normalizado de la imagen vertical (ancho/alto = `aspect`) que la cámara muestra recortada.
+    /// View point → normalized point of the portrait image (width/height = `aspect`) that the camera shows cropped.
     static func normalized(_ p: CGPoint, in size: CGSize, aspect: Double) -> CGPoint {
         let scale = max(size.width / aspect, size.height)
         let w = aspect * scale, h = scale
@@ -328,12 +328,12 @@ struct GuidedScreen: View {
                     if model.shotCount > 0 {
                         Button { confirmCancel = true } label: { Image(systemName: "xmark") }
                             .buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
-                            .accessibilityLabel("Cancelar escaneo")
+                            .accessibilityLabel("Cancel scan")
                     }
                     Button {
                         Task { await g.begin() }
                     } label: {
-                        Label(g.pass > 1 || model.shotCount > 0 ? "Seguir" : "Empezar", systemImage: "viewfinder")
+                        Label(g.pass > 1 || model.shotCount > 0 ? "Continue" : "Start", systemImage: "viewfinder")
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                     }
@@ -343,12 +343,12 @@ struct GuidedScreen: View {
                     if model.shotCount > 0 {
                         Button { g.finish() } label: { Image(systemName: "checkmark") }
                             .buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
-                            .accessibilityLabel("Terminar")
+                            .accessibilityLabel("Finish")
                     }
                 }
             }
         case .locating:
-            ProgressView("Midiendo la pieza…")
+            ProgressView("Measuring the part…")
                 .padding()
                 .glassEffect(in: .capsule)
         case .scanning, .paused:
@@ -356,50 +356,50 @@ struct GuidedScreen: View {
                 HStack(spacing: 16) {
                     Button { g.pause(); confirmCancel = true } label: { Image(systemName: "xmark") }
                         .buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
-                        .accessibilityLabel("Cancelar escaneo")
+                        .accessibilityLabel("Cancel scan")
                     Spacer()
                     Button { g.phase == .paused ? g.resume() : g.pause() } label: {
                         Image(systemName: g.phase == .paused ? "play.fill" : "pause.fill").font(.title2)
                     }
                     .buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.extraLarge)
-                    .accessibilityLabel(g.phase == .paused ? "Seguir" : "Pausa")
+                    .accessibilityLabel(g.phase == .paused ? "Continue" : "Pause")
                     Spacer()
-                    Button { g.finish() } label: { Label("Terminar", systemImage: "checkmark").lineLimit(1).fixedSize() }
+                    Button { g.finish() } label: { Label("Finish", systemImage: "checkmark").lineLimit(1).fixedSize() }
                         .buttonStyle(.glassProminent).controlSize(.large)
                         .disabled(model.shotCount == 0)
                 }
             }
         case .passComplete where g.canTurnPart:
             CompletionCard(
-                title: "Giro \(g.turn + 1) de \(g.turnsTotal) listo",
-                detail: "\(model.shotCount) fotos; faltan \(g.remainingInPart) puntos de la vuelta. Sin moverte de sitio, gira la pieza "
-                    + (g.reach == .half ? "media vuelta" : "un tercio de vuelta") + " hacia tu derecha (si está sobre la hoja, gira la hoja con ella).",
+                title: "Turn \(g.turn + 1) of \(g.turnsTotal) done",
+                detail: "\(model.shotCount) photos; \(g.remainingInPart) points of the full turn left. Without moving from your spot, turn the part "
+                    + (g.reach == .half ? "half a turn" : "a third of a turn") + " to your right (if it's on the sheet, turn the sheet with it).",
                 symbol: "arrow.trianglehead.clockwise.rotate.90",
                 lead: {
                     Button { g.turnPart() } label: {
-                        Label("Ya la he girado", systemImage: "arrow.trianglehead.clockwise.rotate.90").frame(maxWidth: .infinity)
+                        Label("I've turned it", systemImage: "arrow.trianglehead.clockwise.rotate.90").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.glassProminent)
                 }
             ) {
-                Button { g.finish() } label: { Label("Terminar así", systemImage: "checkmark").frame(maxWidth: .infinity) }
+                Button { g.finish() } label: { Label("Finish like this", systemImage: "checkmark").frame(maxWidth: .infinity) }
                     .buttonStyle(.glass)
             }
         case .passComplete:
             CompletionCard(
-                title: g.flipped ? "Base completa" : g.canRotateForSkipped ? "Lado accesible completo" : "Cúpula completa",
+                title: g.flipped ? "Bottom complete" : g.canRotateForSkipped ? "Reachable side complete" : "Dome complete",
                 detail: !g.domeReview.isClean
-                    ? g.domeReview.issues.map(\.text).joined(separator: ". ") + ". No muevas la pieza todavía."
-                    : g.flipped ? "\(model.shotCount) fotos en total."
+                    ? g.domeReview.issues.map(\.text).joined(separator: ". ") + ". Don't move the part yet."
+                    : g.flipped ? "\(model.shotCount) photos in total."
                     : g.canRotateForSkipped
-                    ? "\(model.shotCount) fotos; saltaste \(g.skipped.count) puntos. Gira la pieza media vuelta sin moverla de sitio (si está sobre la hoja, gira la hoja con ella) y fotografíalos desde aquí."
-                    : "\(model.shotCount) fotos, todas nítidas. "
-                        + (g.frontReason.map { "\($0): sigue con TrueDepth sin mover la pieza." } ?? "Si la base importa, voltea la pieza y haz una pasada más."),
+                    ? "\(model.shotCount) photos; you skipped \(g.skipped.count) points. Turn the part half a turn without moving it from its spot (if it's on the sheet, turn the sheet with it) and photograph them from here."
+                    : "\(model.shotCount) photos, all sharp. "
+                        + (g.frontReason.map { "\($0): continue with TrueDepth without moving the part." } ?? "If the bottom matters, flip the part and do one more pass."),
                 symbol: g.domeReview.isClean ? "checkmark.seal.fill" : "exclamationmark.triangle.fill",
                 lead: {
                     if !g.blurryTargets.isEmpty {
                         Button { g.repeatBlurry() } label: {
-                            Label(g.blurryTargets.count == 1 ? "Repetir la foto movida" : "Repetir las \(g.blurryTargets.count) movidas",
+                            Label(g.blurryTargets.count == 1 ? "Retake the blurry photo" : "Retake the \(g.blurryTargets.count) blurry ones",
                                   systemImage: "arrow.counterclockwise").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.glassProminent)
@@ -409,26 +409,26 @@ struct GuidedScreen: View {
                     }
                     if g.canRotateForSkipped {
                         Button { g.rotatePart() } label: {
-                            Label("Girar la pieza y completar", systemImage: "arrow.trianglehead.clockwise.rotate.90").frame(maxWidth: .infinity)
+                            Label("Turn the part and complete", systemImage: "arrow.trianglehead.clockwise.rotate.90").frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.glassProminent)
                     }
                 }
             ) {
                 if !g.flipped {
-                    Button { g.flipPart() } label: { Label("Voltear", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") }
+                    Button { g.flipPart() } label: { Label("Flip", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") }
                         .buttonStyle(.glass)
                 }
-                Button { g.finish() } label: { Label("Terminar", systemImage: "checkmark").frame(maxWidth: .infinity) }
+                Button { g.finish() } label: { Label("Finish", systemImage: "checkmark").frame(maxWidth: .infinity) }
                     .buttonStyle(.glassProminent)
             }
         case .turnPhone:
-            CompletionCard(title: "Gira el teléfono",
-                           detail: "La pantalla, mirando a la pieza, a un palmo (15–25 cm). Rodéala despacio y párate un momento en cada vista: te guío con la voz, y vibra en cada foto. No muevas la pieza.",
+            CompletionCard(title: "Turn the phone around",
+                           detail: "Screen facing the part, a hand's width away (15–25 cm). Move around it slowly and pause at each view: I'll guide you by voice, and it vibrates on every photo. Don't move the part.",
                            symbol: "arrow.trianglehead.2.clockwise.rotate.90.camera") {
-                Button { g.endFrontPass() } label: { Text("Saltar") }.buttonStyle(.glass)
+                Button { g.endFrontPass() } label: { Text("Skip") }.buttonStyle(.glass)
                 Button { g.startFrontPass() } label: {
-                    Label(g.frontReady ? "Empezar" : "Abriendo la cámara…", systemImage: "faceid").frame(maxWidth: .infinity)
+                    Label(g.frontReady ? "Start" : "Opening the camera…", systemImage: "faceid").frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.glassProminent)
                 .disabled(!g.frontReady)
@@ -436,13 +436,13 @@ struct GuidedScreen: View {
         case .front:
             VStack(spacing: 12) {
                 FrontPassProgress(guide: g.frontGuide, distance: g.frontGuide.lastDistance)
-                Button { g.endFrontPass() } label: { Label("Terminar TrueDepth", systemImage: "checkmark").frame(maxWidth: .infinity) }
+                Button { g.endFrontPass() } label: { Label("Finish TrueDepth", systemImage: "checkmark").frame(maxWidth: .infinity) }
                     .buttonStyle(.glassProminent).controlSize(.extraLarge)
             }
         case .review:
-            CompletionCard(title: g.finalReview.isClean && g.frontError == nil ? "Todo listo" : "Antes de recoger la pieza",
-                           detail: g.frontError.map { $0 + ". Puedes reintentarlo o terminar así: las \(model.shotCount) fotos de la cúpula están guardadas." } ?? (g.finalReview.isClean
-                               ? "\(model.shotCount) fotos en un solo escaneo. Ya puedes recoger la pieza, o voltearla para fotografiar la base."
+            CompletionCard(title: g.finalReview.isClean && g.frontError == nil ? "All set" : "Before you pick up the part",
+                           detail: g.frontError.map { $0 + ". You can try again or finish like this: the \(model.shotCount) dome photos are saved." } ?? (g.finalReview.isClean
+                               ? "\(model.shotCount) photos in a single scan. You can pick up the part now, or flip it to photograph the bottom."
                                : g.finalReview.issues.map(\.text).joined(separator: "\n")),
                            symbol: g.frontError != nil ? "exclamationmark.triangle.fill" : g.finalReview.isClean ? "checkmark.seal.fill" : "checklist",
                            lead: {
@@ -451,15 +451,15 @@ struct GuidedScreen: View {
                                }
                            }) {
                 if !g.flipped {
-                    Button { g.flipPart() } label: { Label("Voltear", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") }
+                    Button { g.flipPart() } label: { Label("Flip", systemImage: "arrow.trianglehead.2.clockwise.rotate.90") }
                         .buttonStyle(.glass)
                 }
-                Button { g.finish() } label: { Label("Terminar", systemImage: "checkmark").frame(maxWidth: .infinity) }
+                Button { g.finish() } label: { Label("Finish", systemImage: "checkmark").frame(maxWidth: .infinity) }
                     .buttonStyle(.glassProminent)
             }
         case .finished:
-            CompletionCard(title: "Escaneo terminado", detail: finishedDetail, symbol: "shippingbox.fill") {
-                Button { model.startNewScan() } label: { Label("Nuevo escaneo", systemImage: "plus").frame(maxWidth: .infinity) }
+            CompletionCard(title: "Scan finished", detail: finishedDetail, symbol: "shippingbox.fill") {
+                Button { model.startNewScan() } label: { Label("New scan", systemImage: "plus").frame(maxWidth: .infinity) }
                     .buttonStyle(.glassProminent)
             }
         }
@@ -469,23 +469,23 @@ struct GuidedScreen: View {
         guard case .connected = model.linkStatus else {
             if model.liveLinkEnabled, let mac = model.linkedMacName {
                 let short = mac.replacingOccurrences(of: "ReconStudio · ", with: "")
-                return "\(model.shotCount) fotos guardadas en el iPhone. Se subirán a «\(short)» en cuanto esté a la vista y el Mac hará el STL solo."
+                return "\(model.shotCount) photos saved on the iPhone. They'll upload to “\(short)” as soon as it's in sight and the Mac will make the STL on its own."
             }
-            return "\(model.shotCount) fotos guardadas en el iPhone. Envíalas al Mac desde Sesiones cuando lo tengas a mano."
+            return "\(model.shotCount) photos saved on the iPhone. Send them to the Mac from Sessions when you have it at hand."
         }
-        if model.pendingUploads > 0 { return "Subiendo al Mac: faltan \(model.pendingUploads) archivos…" }
-        return model.macFeedback?.status ?? "Todo en el Mac ✓. El Mac reconstruye la pieza y te deja el STL listo."
+        if model.pendingUploads > 0 { return "Uploading to the Mac: \(model.pendingUploads) files left…" }
+        return model.macFeedback?.status ?? "Everything is on the Mac ✓. The Mac reconstructs the part and gets the STL ready for you."
     }
 }
 
-/// Antes de empezar: si se puede rodear la pieza o hay que girarla en el sitio (escritorio contra la pared, mesa en una
-/// esquina…).
+/// Before starting: whether you can move all the way around the part or it has to be turned in place (desk against the
+/// wall, table in a corner…).
 struct ReachPicker: View {
     @Bindable var controller: GuidedController
 
     var body: some View {
         VStack(spacing: 6) {
-            Picker("¿Puedes rodear la pieza?", selection: $controller.reach) {
+            Picker("Can you move around the part?", selection: $controller.reach) {
                 ForEach(CaptureDome.Reach.allCases, id: \.self) { Text($0.displayName).tag($0) }
             }
             .pickerStyle(.segmented)
@@ -501,15 +501,15 @@ struct ReachPicker: View {
 
     private var caption: String {
         switch controller.reach {
-        case .full: "Rodearás la pieza entera"
-        case .half: "Fotografías media vuelta, giras la pieza en el sitio y otra media"
-        case .front: "Solo desde delante: tres giros de la pieza de 120°"
+        case .full: "You'll move all the way around the part"
+        case .half: "You photograph half a turn, turn the part in place and then the other half"
+        case .front: "From the front only: three 120° turns of the part"
         }
     }
 }
 
-/// Estado de la hoja de calibración mientras se apunta: a la vista y medida, a la vista sin medir, o que hay que
-/// retirarla (pieza volteada). Sin hoja no se muestra nada: la escala sale de ARKit.
+/// State of the calibration sheet while aiming: in sight and measured, in sight but not measured, or it has to be removed
+/// (flipped part). Without a sheet nothing is shown: the scale comes from ARKit.
 struct SheetStatusChip: View {
     @Environment(CaptureModel.self) private var model
     let controller: GuidedController
@@ -518,21 +518,21 @@ struct SheetStatusChip: View {
     var body: some View {
         if controller.sheetVisible {
             if controller.flipped {
-                chip("Retira la hoja: con la pieza volteada ya no sirve", symbol: "exclamationmark.triangle", tint: .orange)
+                chip("Remove the sheet: with the part flipped it's no longer useful", symbol: "exclamationmark.triangle", tint: .orange)
             } else if let size = controller.sheetSize {
                 Button(action: openWizard) {
-                    chip(String(format: "La hoja parece impresa al %.0f %%: mídela con regla", size * 100), symbol: "ruler", tint: .orange)
+                    chip(String(format: "The sheet seems to be printed at %.0f%%: measure it with a ruler", size * 100), symbol: "ruler", tint: .orange)
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("Abre el asistente para medir la hoja; sin esto todo el escaneo sale con otro tamaño")
+                .accessibilityHint("Open the assistant to measure the sheet; without this the whole scan comes out at a different size")
             } else if model.sheetReady {
-                chip("Hoja de calibración detectada · escala ±0,2 %", symbol: "checkmark.seal.fill", tint: .green)
+                chip("Calibration sheet detected · scale ±0.2%", symbol: "checkmark.seal.fill", tint: .green)
             } else {
                 Button(action: openWizard) {
-                    chip("Hoja detectada sin medir · Medir ahora", symbol: "ruler", tint: .orange)
+                    chip("Unmeasured sheet detected · Measure now", symbol: "ruler", tint: .orange)
                 }
                 .buttonStyle(.plain)
-                .accessibilityHint("Abre el asistente para medir la hoja")
+                .accessibilityHint("Open the assistant to measure the sheet")
             }
         }
     }
@@ -547,7 +547,7 @@ struct SheetStatusChip: View {
     }
 }
 
-/// La lente de la cámara en uso parece sucia. Se quita solo al limpiarla.
+/// The lens of the camera in use looks dirty. This goes away once you wipe it.
 struct LensWarning: View {
     @Environment(CaptureModel.self) private var model
 
@@ -564,7 +564,7 @@ struct LensWarning: View {
     }
 }
 
-/// Lo que el Mac va haciendo con el último escaneo terminado (procesando, STL listo).
+/// What the Mac is doing with the last finished scan (processing, STL ready).
 struct ProcessingBanner: View {
     var text: String
     var done: Bool
@@ -581,7 +581,7 @@ struct ProcessingBanner: View {
     }
 }
 
-/// Vista de la cámara frontal en la pasada TrueDepth.
+/// Front camera view in the TrueDepth pass.
 struct FrontCameraBackground: View {
     @Environment(CaptureModel.self) private var model
 
@@ -596,14 +596,14 @@ struct FrontCameraBackground: View {
     }
 }
 
-/// Entrada a la pasada TrueDepth: destacada si aporta a esta pieza, discreta si no.
+/// Entry to the TrueDepth pass: prominent if it helps with this part, discreet if not.
 struct FrontPassButton: View {
     var recommended: Bool
     var resuming = false
     var action: () -> Void
 
     var body: some View {
-        let label = Label(resuming ? "Completar TrueDepth" : "Seguir con TrueDepth", systemImage: "faceid").frame(maxWidth: .infinity)
+        let label = Label(resuming ? "Complete TrueDepth" : "Continue with TrueDepth", systemImage: "faceid").frame(maxWidth: .infinity)
         if recommended {
             Button(action: action) { label }.buttonStyle(.glassProminent)
         } else {
@@ -612,14 +612,14 @@ struct FrontPassButton: View {
     }
 }
 
-/// Avance de la pasada TrueDepth, en grande: se mira de reojo o en el Mac.
+/// TrueDepth pass progress, in large type: you watch it out of the corner of your eye or on the Mac.
 struct FrontPassProgress: View {
     var guide: FrontPassGuide
     var distance: Double?
 
     var body: some View {
         VStack(spacing: 10) {
-            Text("\(guide.completed) de \(guide.total)").font(.system(size: 54, weight: .bold, design: .rounded)).monospacedDigit()
+            Text("\(guide.completed) of \(guide.total)").font(.system(size: 54, weight: .bold, design: .rounded)).monospacedDigit()
             HStack(spacing: 16) {
                 ForEach(DomeBand.allCases, id: \.self) { band in
                     VStack(spacing: 4) {
@@ -641,7 +641,7 @@ struct FrontPassProgress: View {
     }
 }
 
-/// Cámara a pantalla completa: ARKit en el iPhone, la escena sintética en el simulador.
+/// Full-screen camera: ARKit on the iPhone, the synthetic scene in the simulator.
 struct CameraBackground: View {
     let controller: GuidedController
 
@@ -662,7 +662,7 @@ struct CameraBackground: View {
     }
 }
 
-/// Mirilla central: se llena mientras el teléfono se queda quieto sobre un punto.
+/// Central reticle: it fills up while the phone stays still on a point.
 struct Reticle: View {
     var progress: Double
     var active: Bool
@@ -707,22 +707,22 @@ struct LayersMenu: View {
     var body: some View {
         @Bindable var c = controller
         Menu {
-            Toggle(isOn: $c.layers.outline) { Label("Contorno de la pieza", systemImage: "lasso") }
-            Toggle(isOn: $c.layers.dome) { Label("Cúpula de puntos", systemImage: "circle.dotted") }
-            Toggle(isOn: $c.layers.radar) { Label("Mapa de la cúpula", systemImage: "scope") }
+            Toggle(isOn: $c.layers.outline) { Label("Part outline", systemImage: "lasso") }
+            Toggle(isOn: $c.layers.dome) { Label("Dome of points", systemImage: "circle.dotted") }
+            Toggle(isOn: $c.layers.radar) { Label("Dome map", systemImage: "scope") }
         } label: {
             Image(systemName: "square.3.layers.3d")
         }
-        .accessibilityLabel("Capas")
+        .accessibilityLabel("Layers")
     }
 }
 
-/// Progreso por anillo: bajo, medio y alto (o los de la pasada volteada).
+/// Progress per ring: low, middle and high (or those of the flipped pass).
 struct BandProgress: View {
     let controller: GuidedController
 
     var body: some View {
-        // Lo saltado cuenta como hecho en el anillo (no se pide).
+        // Skipped points count as done in the ring (they are not asked for).
         let dome = controller.dome, captured = controller.captured.union(controller.skipped)
         HStack(spacing: 8) {
             ForEach(dome.bands, id: \.self) { band in
@@ -746,7 +746,7 @@ struct CompletionCard<Actions: View, Lead: View>: View {
     var title: String
     var detail: String
     var symbol: String
-    /// Acción principal en su propia fila, a todo lo ancho (si hay tres botones no caben en una).
+    /// Main action in its own row, full width (with three buttons they do not fit in one).
     var lead: Lead
     @ViewBuilder var actions: Actions
 
@@ -777,54 +777,55 @@ struct CompletionCard<Actions: View, Lead: View>: View {
     }
 }
 
-// MARK: - Cúpula en realidad aumentada y mapa
+// MARK: - Augmented reality dome and map
 
-/// «No llego»: saltar el punto que pide (o todo un lado). Lo saltado se puede completar al final girando la pieza.
+/// "Can't reach": skip the point being asked for (or a whole side). What was skipped can be completed at the end by turning
+/// the part.
 struct UnreachableMenu: View {
     let controller: GuidedController
 
     var body: some View {
         Menu {
-            Button("Saltar este punto", systemImage: "arrow.uturn.right") { controller.skipNext() }
-            Button("No puedo rodear este lado", systemImage: "rectangle.lefthalf.inset.filled.arrow.left") { controller.skipSide() }
+            Button("Skip this point", systemImage: "arrow.uturn.right") { controller.skipNext() }
+            Button("I can't get around this side", systemImage: "rectangle.lefthalf.inset.filled.arrow.left") { controller.skipSide() }
         } label: {
-            Label("No llego", systemImage: "hand.raised")
+            Label("Can't reach", systemImage: "hand.raised")
                 .font(.footnote.weight(.medium))
                 .padding(.horizontal, 10).padding(.vertical, 6)
         }
         .glassEffect(in: .capsule)
         .disabled(controller.nextTarget == nil)
-        .accessibilityHint("Deja de pedir este punto o este lado; al terminar puedes girar la pieza y completarlo desde aquí")
+        .accessibilityHint("Stop asking for this point or this side; when you finish you can turn the part and complete it from here")
     }
 }
 
-/// − / + para ajustar la cúpula a la pieza (también se puede pellizcar sobre la cámara).
+/// − / + to fit the dome to the part (you can also pinch over the camera).
 struct DomeSizeControl: View {
     let controller: GuidedController
 
     var body: some View {
         HStack(spacing: 4) {
             Button { controller.stepDomeScale(1 / 1.15) } label: { Image(systemName: "minus") }
-                .accessibilityLabel("Cúpula más pequeña")
-            Text("Cúpula · \(Int((controller.objectRadius * 200).rounded())) cm")
+                .accessibilityLabel("Smaller dome")
+            Text("Dome · \(Int((controller.objectRadius * 200).rounded())) cm")
                 .font(.footnote.weight(.medium))
                 .monospacedDigit()
                 .frame(minWidth: 96)
-                .accessibilityLabel("Tamaño de la pieza: \(Int((controller.objectRadius * 200).rounded())) centímetros de ancho")
+                .accessibilityLabel("Part size: \(Int((controller.objectRadius * 200).rounded())) centimeters wide")
             Button { controller.stepDomeScale(1.15) } label: { Image(systemName: "plus") }
-                .accessibilityLabel("Cúpula más grande")
+                .accessibilityLabel("Larger dome")
         }
         .buttonStyle(.glass)
         .buttonBorderShape(.circle)
         .controlSize(.small)
         .padding(.horizontal, 6).padding(.vertical, 4)
         .glassEffect(in: .capsule)
-        .help("Pellizca sobre la cámara o usa − / + hasta que la cúpula rodee la pieza con un poco de margen")
+        .help("Pinch over the camera or use − / + until the dome surrounds the part with a little margin")
     }
 }
 
-/// Puntos de la cúpula alrededor de la pieza, anclados en el espacio: verdes los hechos, blancos los pendientes,
-/// amarillo el siguiente. Los del otro lado de la pieza se ven más pequeños y tenues.
+/// Dome points around the part, anchored in space: green for done, white for pending, yellow for the next one. Those on the
+/// far side of the part look smaller and fainter.
 struct DomeOverlay: View {
     let controller: GuidedController
 
@@ -832,14 +833,14 @@ struct DomeOverlay: View {
         Canvas { context, size in
             guard let frame = controller.overlay.frame, let shutter = controller.shutter else { return }
             let center = shutter.center
-            // La esfera que envuelve la pieza entera (no solo su ancho): en una pieza alta (un aerosol) la cúpula salía
-            // más pequeña que ella y flotaba alrededor de su mitad de arriba.
+            // The sphere that encloses the whole part (not just its width): on a tall part (a spray can) the dome came out
+            // smaller than it and floated around its upper half.
             let enclosing = (controller.objectRadius * controller.objectRadius
                 + controller.objectHeight * controller.objectHeight / 4).squareRoot()
             let radius = max(enclosing * 1.25, enclosing + 0.03)
             let toCamera = simd_normalize(frame.position - center)
             let captured = shutter.captured, next = controller.nextTarget?.id
-            // Anillos: una línea tenue por banda.
+            // Rings: one faint line per band.
             for band in shutter.dome.bands {
                 let ring = shutter.dome.targets(in: band)
                 var path = Path(), started = false
@@ -859,7 +860,7 @@ struct DomeOverlay: View {
                 if captured.contains(t.id) {
                     context.fill(Path(ellipseIn: rect), with: .color(.green.opacity(front ? 0.95 : 0.35)))
                 } else if shutter.skipped.contains(t.id) {
-                    // Saltado (no se llega): punto gris pequeño, no se pide.
+                    // Skipped (cannot be reached): small gray dot, not asked for.
                     let small = CGRect(x: p.x - 2.5, y: p.y - 2.5, width: 5, height: 5)
                     context.fill(Path(ellipseIn: small), with: .color(.gray.opacity(front ? 0.6 : 0.25)))
                 } else if isNext {
@@ -878,8 +879,8 @@ struct DomeOverlay: View {
     }
 }
 
-/// Mapa de la cúpula visto desde arriba, girado para que tú estés siempre abajo: el centro es la vista cenital y el
-/// borde la altura de la mesa.
+/// Dome map seen from above, rotated so you are always at the bottom: the center is the overhead view and the edge is table
+/// height.
 struct DomeRadar: View {
     let controller: GuidedController
 
@@ -920,7 +921,7 @@ struct DomeRadar: View {
         .frame(width: 118, height: 118)
         .padding(6)
         .glassEffect(in: .circle)
-        .accessibilityLabel("Mapa de la cúpula: \(controller.captured.count) de \(controller.dome.targets.count)")
+        .accessibilityLabel("Dome map: \(controller.captured.count) of \(controller.dome.targets.count)")
     }
 }
 
@@ -928,7 +929,7 @@ struct DomeRadar: View {
 import ARKit
 import RealityKit
 
-/// Vista de cámara de ARKit (RealityKit) con la sesión de la captura guiada.
+/// ARKit camera view (RealityKit) with the guided capture session.
 struct ARCameraView: UIViewRepresentable {
     let session: ARSession
 
@@ -945,7 +946,7 @@ struct ARCameraView: UIViewRepresentable {
 }
 #endif
 
-// MARK: - Modo manual (avanzado)
+// MARK: - Manual mode (advanced)
 
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
@@ -972,7 +973,7 @@ struct CameraPreview: UIViewRepresentable {
     func updateUIView(_ view: PreviewView, context: Context) { view.onTap = onTap }
 }
 
-/// Foto a foto, a 48 MP o RAW, eligiendo el anillo a mano: para piezas difíciles.
+/// Photo by photo, at 48 MP or RAW, choosing the ring by hand: for difficult parts.
 struct ManualScreen: View {
     @Environment(CaptureModel.self) private var model
     @Binding var sheet: AppSheet?
@@ -1012,13 +1013,14 @@ struct ManualScreen: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
         }
-        .confirmationDialog("¿Descartar este escaneo?", isPresented: $confirmCancel, titleVisibility: .visible) {
-            Button("Descartar \(model.shotCount) fotos", role: .destructive) { model.cancelScan() }
+        .confirmationDialog("Discard this scan?", isPresented: $confirmCancel, titleVisibility: .visible) {
+            Button("Discard \(model.shotCount) photos", role: .destructive) { model.cancelScan() }
         } message: {
-            Text("Se borran del iPhone y, si el Mac ya las tiene, van a su Papelera.")
+            Text("They're deleted from the iPhone and, if the Mac already has them, go to its Trash.")
         }
-        // Subir o bajar volumen (o el Control de Cámara) dispara, como en la app Cámara: sin tocar la pantalla, que con
-        // TrueDepth ni se ve. La foto se hace al soltar el botón y con el teléfono ya quieto; el sonido es el de la foto.
+        // Volume up or down (or Camera Control) shoots, as in the Camera app: without touching the screen, which with
+        // TrueDepth you cannot even see. The photo is taken when the button is released and with the phone already still;
+        // the sound is the photo's.
         .onCameraCaptureEvent(isEnabled: model.cameraConfig != nil && !model.scanFinished, defaultSoundDisabled: true) { event in
             if event.phase == .ended { Task { await model.captureFromHardwareButton() } }
         }
@@ -1030,7 +1032,7 @@ struct ManualScreen: View {
                 Button {
                     if model.isLocked { model.unlockOptics() } else { Task { await model.lockOptics() } }
                 } label: {
-                    Label(model.isLocked ? "Óptica bloqueada" : "Toca la pieza y bloquea", systemImage: model.isLocked ? "lock.fill" : "lock.open")
+                    Label(model.isLocked ? "Optics locked" : "Tap the part and lock", systemImage: model.isLocked ? "lock.fill" : "lock.open")
                 }
                 .tint(model.isLocked ? .green : .yellow)
                 .disabled(model.shotCount > 0 && model.isLocked)
@@ -1046,10 +1048,10 @@ struct ManualScreen: View {
                         model.useStereo = v
                         if v { model.useTrueDepth = false }
                         Task { await model.reconfigureCamera() }
-                    })) { Label("Estéreo", systemImage: "camera.metering.multispot") }
+                    })) { Label("Stereo", systemImage: "camera.metering.multispot") }
                         .toggleStyle(.button)
                         .disabled(model.shotCount > 0 || model.isCapturing)
-                        .accessibilityHint("Profundidad de las dos cámaras traseras, para comprobar la escala en el Mac")
+                        .accessibilityHint("Depth from the two rear cameras, to check the scale on the Mac")
                 }
                 if model.hasTrueDepth {
                     Toggle(isOn: Binding(get: { model.useTrueDepth }, set: { v in
@@ -1059,7 +1061,7 @@ struct ManualScreen: View {
                     })) { Label("TrueDepth", systemImage: "faceid") }
                         .toggleStyle(.button)
                         .disabled(model.shotCount > 0 || model.isCapturing)
-                        .accessibilityHint("Cámara frontal con la profundidad infrarroja de Face ID: escala real y forma. Apunta la pantalla a la pieza")
+                        .accessibilityHint("Front camera with Face ID's infrared depth: real scale and shape. Point the screen at the part")
                 }
             }
             .buttonStyle(.glass)
@@ -1070,7 +1072,7 @@ struct ManualScreen: View {
     private var controls: some View {
         @Bindable var model = model
         return VStack(spacing: 12) {
-            Picker("Anillo", selection: $model.ring) {
+            Picker("Ring", selection: $model.ring) {
                 ForEach(CaptureRing.allCases, id: \.self) { Text($0.displayName).tag($0) }
             }
             .pickerStyle(.segmented)
@@ -1080,11 +1082,11 @@ struct ManualScreen: View {
                         Button { model.undoLast() } label: { Image(systemName: "arrow.uturn.backward") }
                             .buttonStyle(.glass).buttonBorderShape(.circle)
                             .disabled(model.shotCount == 0 || model.isCapturing)
-                            .accessibilityLabel("Deshacer la última toma")
+                            .accessibilityLabel("Undo the last shot")
                         Toggle(isOn: $model.autoShutterEnabled) { Text("AUTO").font(.caption.bold()) }
                             .toggleStyle(.button).buttonStyle(.glass)
                             .tint(.green)
-                            .accessibilityLabel("Disparo automático")
+                            .accessibilityLabel("Automatic shooting")
                     }
                     Spacer()
                     Button { Task { await model.capture() } } label: {
@@ -1103,22 +1105,22 @@ struct ManualScreen: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(model.isCapturing || model.cameraConfig == nil)
-                    .accessibilityLabel("Disparar")
-                    .accessibilityHint("También disparan los botones de volumen")
+                    .accessibilityLabel("Take photo")
+                    .accessibilityHint("The volume buttons also shoot")
                     Spacer()
                     VStack(spacing: 10) {
                         if model.shotCount > 0 {
                             Button { confirmCancel = true } label: { Image(systemName: "xmark") }
                                 .buttonStyle(.glass).buttonBorderShape(.circle)
-                                .accessibilityLabel("Cancelar escaneo")
+                                .accessibilityLabel("Cancel scan")
                             Button { model.finishScan() } label: { Image(systemName: "checkmark") }
                                 .buttonStyle(.glassProminent).buttonBorderShape(.circle)
                                 .disabled(model.scanFinished)
-                                .accessibilityLabel("Terminar")
+                                .accessibilityLabel("Finish")
                         } else {
                             VStack(spacing: 0) {
                                 Text("0").font(.title2.monospacedDigit().bold())
-                                Text("de \(CaptureModel.sessionTarget.lowerBound)–\(CaptureModel.sessionTarget.upperBound)").font(.caption2)
+                                Text("of \(CaptureModel.sessionTarget.lowerBound)–\(CaptureModel.sessionTarget.upperBound)").font(.caption2)
                             }
                         }
                     }
@@ -1128,23 +1130,23 @@ struct ManualScreen: View {
             }
             if model.freeCapture {
                 Text(model.autoShutterEnabled
-                     ? (model.shotCount == 0 ? "Gira la pantalla hacia la pieza: la primera foto se hace a los \(Int(CaptureModel.freeStartDelay)) s, en cuanto estés quieto. "
-                        : "") + "Libre: pasa el teléfono alrededor de la pieza y párate un momento en cada vista; dispara sola (y vibra) cuando la vista está a más de 20° de las otras"
-                     : "Activa AUTO y pasa el teléfono alrededor de la pieza: con TrueDepth no hacen falta anillos")
+                     ? (model.shotCount == 0 ? "Turn the screen toward the part: the first photo is taken after \(Int(CaptureModel.freeStartDelay)) s, as soon as you're still. "
+                        : "") + "Free: move the phone around the part and pause at each view; it shoots on its own (and vibrates) when the view is more than 20° from the others"
+                     : "Turn on AUTO and move the phone around the part: with TrueDepth no rings are needed")
                     .font(.caption2).foregroundStyle(.yellow).multilineTextAlignment(.center)
             } else if model.autoShutterEnabled, model.shotCount == 0 {
-                Text("Haz la primera foto a mano; después dispara sola cuando estés quieto en una dirección sin foto")
+                Text("Take the first photo by hand; after that it shoots on its own when you're still in a direction without a photo")
                     .font(.caption2).foregroundStyle(.yellow).multilineTextAlignment(.center)
             }
             if model.scanFinished {
-                Button { model.startNewScan() } label: { Label("Nuevo escaneo", systemImage: "plus").frame(maxWidth: .infinity) }
+                Button { model.startNewScan() } label: { Label("New scan", systemImage: "plus").frame(maxWidth: .infinity) }
                     .buttonStyle(.glassProminent).controlSize(.large)
             }
         }
     }
 }
 
-/// Render de la reconstrucción previa hecha en el Mac, con las zonas poco vistas marcadas.
+/// Render of the preliminary reconstruction made on the Mac, with the poorly seen areas marked.
 struct MacPreviewView: View {
     @Environment(CaptureModel.self) private var model
     @State private var showCoverage = false
@@ -1157,44 +1159,44 @@ struct MacPreviewView: View {
                     Section {
                         Image(uiImage: showCoverage ? coverage ?? image : image).resizable().scaledToFit().clipShape(RoundedRectangle(cornerRadius: 14))
                             .listRowInsets(EdgeInsets())
-                            .accessibilityLabel(showCoverage ? "Mapa de cobertura de la pieza" : "La pieza según las fotos de ahora")
+                            .accessibilityLabel(showCoverage ? "Coverage map of the part" : "The part from the current photos")
                         if coverage != nil {
-                            Picker("Qué se ve", selection: $showCoverage) { Text("Pieza").tag(false); Text("Qué falta").tag(true) }.pickerStyle(.segmented)
+                            Picker("What to show", selection: $showCoverage) { Text("Part").tag(false); Text("What's missing").tag(true) }.pickerStyle(.segmented)
                         }
                     } footer: {
-                        Text(showCoverage || coverage == nil ? "Verde: zona vista por 3 cámaras o más. Rojo: casi sin fotos."
-                             : "Es un borrador rápido para ver si falta algo. La buena sale en el Mac al terminar, con todas las fotos a tamaño completo.")
+                        Text(showCoverage || coverage == nil ? "Green: area seen by 3 or more cameras. Red: almost no photos."
+                             : "It's a quick draft to see whether something is missing. The good one comes out on the Mac at the end, with all photos at full size.")
                     }
                 }
                 if let f = model.macFeedback {
-                    Section("Estado") {
+                    Section("Status") {
                         if let status = f.status { Text(status) }
-                        if let c = f.coverageWellSeen { LabeledContent("Cobertura", value: String(format: "%.0f %%", c * 100)) }
+                        if let c = f.coverageWellSeen { LabeledContent("Coverage", value: String(format: "%.0f%%", c * 100)) }
                         if let s = f.sizeMillimeters, s.count == 3 {
-                            LabeledContent("Tamaño", value: String(format: "%.1f × %.1f × %.1f mm", s[0], s[1], s[2]))
+                            LabeledContent("Size", value: String(format: "%.1f × %.1f × %.1f mm", s[0], s[1], s[2]))
                         }
                     }
                     if !f.hints.isEmpty {
-                        Section("Qué falta") {
+                        Section("What's missing") {
                             ForEach(f.hints, id: \.self) { Label($0, systemImage: "exclamationmark.triangle").foregroundStyle(.yellow) }
                         }
                     }
                     if !f.flaggedShots.isEmpty {
-                        Section("Fotos que el Mac no pudo usar") { Text(f.flaggedShots.map { "#\($0)" }.joined(separator: ", ")) }
+                        Section("Photos the Mac couldn't use") { Text(f.flaggedShots.map { "#\($0)" }.joined(separator: ", ")) }
                     }
                 } else {
-                    ContentUnavailableView("Sin vista previa", systemImage: "cube.transparent",
-                                           description: Text("El Mac la hace con 12 fotos y la repite cada pocas."))
+                    ContentUnavailableView("No preview", systemImage: "cube.transparent",
+                                           description: Text("The Mac makes it from 12 photos and repeats it every few more."))
                 }
             }
-            .navigationTitle("Vista previa en el Mac")
+            .navigationTitle("Preview on the Mac")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { CloseButton() }
         }
     }
 }
 
-/// Cobertura del anillo actual (modo manual): 24 sectores de guiñada; verde = ya hay foto, blanco = dirección actual.
+/// Coverage of the current ring (manual mode): 24 yaw sectors; green = already has a photo, white = current direction.
 struct CoverageHUD: View {
     @Environment(CaptureModel.self) private var model
 
@@ -1222,17 +1224,17 @@ struct CoverageHUD: View {
                     }
                 }
                 if let e = model.live?.elevationDegrees {
-                    let hint = model.suggestedRing.flatMap { $0 != model.ring ? " → parece \($0.displayName)" : nil } ?? ""
-                    Text(String(format: "Inclinación %.0f°%@", e, hint)).foregroundStyle(hint.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.yellow))
+                    let hint = model.suggestedRing.flatMap { $0 != model.ring ? " → looks like \($0.displayName)" : nil } ?? ""
+                    Text(String(format: "Tilt %.0f°%@", e, hint)).foregroundStyle(hint.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.yellow))
                 }
                 if model.ring == .flipped {
-                    Text("Pasada volteada: retira la hoja de calibración").foregroundStyle(.yellow)
+                    Text("Flipped pass: remove the calibration sheet").foregroundStyle(.yellow)
                 } else if model.hasTrueDepth, model.useTrueDepth {
-                    Text("TrueDepth: la pantalla mira a la pieza (20–50 cm) y el anillo sigue la inclinación solo; sigue la imagen en el Mac (En vivo). Luego, en el Mac, añade estas fotos al escaneo normal de la pieza").foregroundStyle(.secondary)
+                    Text("TrueDepth: the screen faces the part (20–50 cm) and the ring follows the tilt on its own; follow the image on the Mac (Live). Then, on the Mac, add these photos to the part's normal scan").foregroundStyle(.secondary)
                 } else if model.hasStereo, model.useStereo {
-                    Text("Estéreo: el Mac comprueba la escala con la profundidad de las dos cámaras; con la hoja, mide cuánto acierta").foregroundStyle(.secondary)
+                    Text("Stereo: the Mac checks the scale with the depth from the two cameras; with the sheet, it measures how accurate it is").foregroundStyle(.secondary)
                 } else if !model.hasLiDAR || !model.useLiDAR {
-                    Text("Sin LiDAR: apoya la pieza en la hoja para tener escala").foregroundStyle(.secondary)
+                    Text("No LiDAR: rest the part on the sheet to get the scale").foregroundStyle(.secondary)
                 }
             }
             .font(.caption2)
@@ -1240,7 +1242,7 @@ struct CoverageHUD: View {
         .padding(12)
         .glassEffect(in: RoundedRectangle(cornerRadius: 22))
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Anillo \(model.ring.displayName): \(model.count(model.ring)) fotos, \(covered.count) de \(CaptureModel.sectorsPerRing) direcciones cubiertas")
+        .accessibilityLabel("\(model.ring.displayName) ring: \(model.count(model.ring)) photos, \(covered.count) of \(CaptureModel.sectorsPerRing) directions covered")
     }
 }
 
@@ -1261,7 +1263,7 @@ struct SectorShape: Shape {
     }
 }
 
-// MARK: - Ajustes
+// MARK: - Settings
 
 struct SettingsView: View {
     @Environment(CaptureModel.self) private var model
@@ -1273,51 +1275,51 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Modo", selection: $model.captureStyle) {
-                        Label("Guiado", systemImage: "circle.dotted.and.circle").tag(CaptureModel.CaptureStyle.guided)
+                    Picker("Mode", selection: $model.captureStyle) {
+                        Label("Guided", systemImage: "circle.dotted.and.circle").tag(CaptureModel.CaptureStyle.guided)
                         Label("Manual", systemImage: "camera.aperture").tag(CaptureModel.CaptureStyle.manual)
                     }
                     .pickerStyle(.inline)
                     .labelsHidden()
                     .disabled(model.shotCount > 0)
                 } header: {
-                    Text("Modo de captura")
+                    Text("Capture mode")
                 } footer: {
                     Text(model.shotCount > 0
-                         ? "Termina o cancela el escaneo en curso para cambiar de modo."
-                         : "Guiado (recomendado): apuntas a la pieza, la rodeas y la app hace las fotos sola en cada punto de la cúpula; con ARKit también mide la escala. Manual: foto a foto a 48 MP o RAW, para piezas difíciles.")
+                         ? "Finish or cancel the current scan to change modes."
+                         : "Guided (recommended): you point at the part, move around it and the app takes the photos on its own at each point of the dome; with ARKit it also measures the scale. Manual: photo by photo at 48 MP or RAW, for difficult parts.")
                 }
 
                 if model.captureStyle == .guided {
                     Section {
-                        Toggle(isOn: $guided.voiceEnabled) { Label("Guía por voz", systemImage: "speaker.wave.2") }
+                        Toggle(isOn: $guided.voiceEnabled) { Label("Voice guide", systemImage: "speaker.wave.2") }
                     } footer: {
-                        Text("En la pasada TrueDepth la pantalla mira a la pieza: la voz dice si acercarte, subir o seguir rodeando.")
+                        Text("In the TrueDepth pass the screen faces the part: the voice says whether to move closer, move up or keep going around.")
                     }
-                    Section("Capas") {
-                        Toggle(isOn: $guided.layers.outline) { Label("Contorno de la pieza", systemImage: "lasso") }
-                        Toggle(isOn: $guided.layers.dome) { Label("Cúpula de puntos", systemImage: "circle.dotted") }
-                        Toggle(isOn: $guided.layers.radar) { Label("Mapa de la cúpula", systemImage: "scope") }
+                    Section("Layers") {
+                        Toggle(isOn: $guided.layers.outline) { Label("Part outline", systemImage: "lasso") }
+                        Toggle(isOn: $guided.layers.dome) { Label("Dome of points", systemImage: "circle.dotted") }
+                        Toggle(isOn: $guided.layers.radar) { Label("Dome map", systemImage: "scope") }
                     }
                     #if targetEnvironment(simulator)
                     if let sim = guided.source as? SimulatedGuidedSource {
                         Section {
-                            Toggle("Usuario virtual", isOn: Binding(get: { sim.autopilot }, set: { sim.autopilot = $0 }))
+                            Toggle("Virtual user", isOn: Binding(get: { sim.autopilot }, set: { sim.autopilot = $0 }))
                         } footer: {
-                            Text("En el simulador, un usuario virtual sigue las indicaciones. Desactívalo para moverte arrastrando el dedo.")
+                            Text("In the simulator, a virtual user follows the instructions. Turn it off to move by dragging your finger.")
                         }
                     }
                     #endif
                 } else {
-                    Section("Cámara") {
-                        Picker("Perfil", selection: $model.captureMode) {
+                    Section("Camera") {
+                        Picker("Profile", selection: $model.captureMode) {
                             Text("HEIF 48 MP").tag(CaptureMode.heif48)
                             if model.cameraConfig?.bayerRAWAvailable == true { Text("RAW 12 MP").tag(CaptureMode.bayerRaw12) }
                         }
                         .disabled(model.shotCount > 0)
-                        Toggle("Anillo según la inclinación", isOn: $model.ringFollowsTilt)
+                        Toggle("Ring according to tilt", isOn: $model.ringFollowsTilt)
                         if model.hasLiDAR {
-                            Toggle("Profundidad LiDAR", isOn: Binding(get: { model.useLiDAR }, set: { v in
+                            Toggle("LiDAR depth", isOn: Binding(get: { model.useLiDAR }, set: { v in
                                 model.useLiDAR = v
                                 Task { await model.reconfigureCamera() }
                             }))
@@ -1327,9 +1329,9 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Toggle(isOn: $model.generateMasks) { Label("Recortar la pieza del fondo", systemImage: "person.crop.rectangle") }
+                    Toggle(isOn: $model.generateMasks) { Label("Cut the part out of the background", systemImage: "person.crop.rectangle") }
                 } footer: {
-                    Text("Vision separa la pieza del fondo en cada foto; el Mac usa esas máscaras para ignorar la mesa y lo que haya alrededor.")
+                    Text("Vision separates the part from the background in each photo; the Mac uses those masks to ignore the table and whatever is around.")
                 }
 
                 Section {
@@ -1337,51 +1339,51 @@ struct SettingsView: View {
                         LabeledContent {
                             Text(sheetStatus).foregroundStyle(model.sheetReady ? .green : .secondary)
                         } label: {
-                            Label("Hoja de calibración", systemImage: "qrcode.viewfinder")
+                            Label("Calibration sheet", systemImage: "qrcode.viewfinder")
                         }
                     }
                     .foregroundStyle(.primary)
                 } footer: {
-                    Text("Imprime la hoja, mide A–B y C–D una vez y pon la pieza encima al escanear: escala con ±0,2 %, en cualquier iPhone.")
+                    Text("Print the sheet, measure A–B and C–D once and put the part on it when scanning: scale within ±0.2%, on any iPhone.")
                 }
 
                 Section("Mac") {
                     NavigationLink { MacLinkForm() } label: {
-                        LabeledContent("Enlace") { Text(macStatus).foregroundStyle(.secondary) }
+                        LabeledContent("Link") { Text(macStatus).foregroundStyle(.secondary) }
                     }
                 }
 
                 Section {
-                    Button { sheet = .guide } label: { Label("Guía de uso", systemImage: "book") }
+                    Button { sheet = .guide } label: { Label("User guide", systemImage: "book") }
                 } footer: {
-                    Text(model.hasLiDAR ? "Tu iPhone tiene LiDAR: la escala sale sola." : "Tu iPhone no tiene LiDAR: la escala sale de ARKit (±1–2 %) y, más precisa, de la hoja de calibración.")
+                    Text(model.hasLiDAR ? "Your iPhone has LiDAR: the scale comes automatically." : "Your iPhone has no LiDAR: the scale comes from ARKit (±1–2%) and, more precisely, from the calibration sheet.")
                 }
             }
-            .navigationTitle("Ajustes")
+            .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { CloseButton() }
         }
     }
 
     private var sheetStatus: String {
-        guard let p = model.sheetProfile, model.sheetReady else { return "Sin medir" }
+        guard let p = model.sheetProfile, model.sheetReady else { return "Not measured" }
         let d = (p.maxDeviation ?? 0) * 100
-        return String(format: "%@ · %.1f %%", model.sheetPaper.displayName, d).replacingOccurrences(of: ".", with: ",")
+        return String(format: "%@ · %.1f%%", model.sheetPaper.displayName, d)
     }
 
     private var macStatus: String {
         switch model.linkStatus {
-        case .off: "Sin enlazar"
-        case .searching: "Buscando…"
+        case .off: "Not linked"
+        case .searching: "Searching…"
         case .connecting(let n), .connected(let n): n
-        case .failed: "Sin conexión"
+        case .failed: "Not connected"
         }
     }
 }
 
 // MARK: - Mac
 
-/// Lista de Macs con ReconStudio abierto.
+/// List of Macs with ReconStudio open.
 struct MacList: View {
     @Environment(CaptureModel.self) private var model
     var disabled = false
@@ -1389,7 +1391,7 @@ struct MacList: View {
 
     var body: some View {
         if model.browserResults.isEmpty {
-            HStack(spacing: 10) { ProgressView(); Text("Buscando ReconStudio en la Wi‑Fi…").foregroundStyle(.secondary) }
+            HStack(spacing: 10) { ProgressView(); Text("Looking for ReconStudio on Wi‑Fi…").foregroundStyle(.secondary) }
         }
         ForEach(model.browserResults, id: \.self) { result in
             Button { action(result) } label: {
@@ -1410,7 +1412,7 @@ struct PairingCodeField: View {
     @Environment(CaptureModel.self) private var model
 
     var body: some View {
-        TextField("6 dígitos (se muestra en el Mac)", text: Binding(
+        TextField("6 digits (shown on the Mac)", text: Binding(
             get: { model.pairingCode },
             set: { model.pairingCode = String($0.filter(\.isNumber).prefix(6)) }))
             .keyboardType(.numberPad)
@@ -1418,7 +1420,7 @@ struct PairingCodeField: View {
     }
 }
 
-/// Enlace en vivo: el Mac ve la cámara, recibe cada foto al momento y devuelve una vista previa 3D.
+/// Live link: the Mac sees the camera, receives each photo instantly and sends back a 3D preview.
 struct MacLinkForm: View {
     @Environment(CaptureModel.self) private var model
 
@@ -1426,21 +1428,21 @@ struct MacLinkForm: View {
         @Bindable var model = model
         Form {
             Section {
-                Toggle("Enlace en vivo con el Mac", isOn: $model.liveLinkEnabled)
+                Toggle("Live link with the Mac", isOn: $model.liveLinkEnabled)
                 Text(statusText).font(.footnote).foregroundStyle(.secondary)
             } footer: {
-                Text("El Mac ve la cámara en directo, recibe cada foto en cuanto la haces y, al terminar, deja el STL listo. Todo viaja cifrado con el código y solo por tu red local.")
+                Text("The Mac sees the camera live, receives each photo as soon as you take it and, at the end, leaves the STL ready. Everything travels encrypted with the code and only over your local network.")
             }
             Section {
                 PairingCodeField()
-            } header: { Text("Código de ReconStudio") } footer: {
-                Text(model.isPaired(with: model.linkedMacName) ? "Ya están emparejados: el código no hace falta." : "Solo la primera vez: después, el iPhone y el Mac usan una clave propia.")
+            } header: { Text("ReconStudio code") } footer: {
+                Text(model.isPaired(with: model.linkedMacName) ? "They're already paired: the code isn't needed." : "Only the first time: after that, the iPhone and the Mac use their own key.")
             }
-            Section("Macs en la red") {
+            Section("Macs on the network") {
                 MacList(disabled: !model.liveLinkEnabled) { model.connectLink(to: $0) }
             }
             if model.linkedMacName != nil {
-                Section { Button("Olvidar este Mac", role: .destructive) { model.forgetMac() } }
+                Section { Button("Forget this Mac", role: .destructive) { model.forgetMac() } }
             }
         }
         .navigationTitle("Mac")
@@ -1451,25 +1453,25 @@ struct MacLinkForm: View {
 
     private var statusText: String {
         switch model.linkStatus {
-        case .off: "Sin enlazar. Elige un Mac de la lista."
-        case .searching: "Buscando «\(model.linkedMacName ?? "")»…"
-        case .connecting(let name): "Conectando con \(name)…"
-        case .connected(let name): "Enlazado con \(name)"
+        case .off: "Not linked. Choose a Mac from the list."
+        case .searching: "Looking for “\(model.linkedMacName ?? "")”…"
+        case .connecting(let name): "Connecting to \(name)…"
+        case .connected(let name): "Linked to \(name)"
         case .failed(let reason): reason
         }
     }
 }
 
-// MARK: - Sesiones y envío
+// MARK: - Sessions and upload
 
 struct SessionsView: View {
     @Environment(CaptureModel.self) private var model
     @State private var sessions: [(SessionFolder, SessionManifest)] = []
-    /// Hasta leer el disco no se dice «Aún no hay escaneos» (si no, parpadea al abrir).
+    /// "No scans yet" is not shown until the disk has been read (otherwise it flickers on opening).
     @State private var loaded = false
     @State private var selection = Set<URL>()
     @State private var editMode = EditMode.inactive
-    /// Escaneos a borrar, pendientes de confirmar.
+    /// Scans to delete, waiting for confirmation.
     @State private var toDelete: [SessionFolder] = []
 
     var body: some View {
@@ -1478,8 +1480,8 @@ struct SessionsView: View {
                 if !loaded {
                     ProgressView()
                 } else if sessions.isEmpty {
-                    ContentUnavailableView("Aún no hay escaneos", systemImage: "cube.transparent",
-                                           description: Text("Los escaneos aparecen aquí para enviarlos al Mac o compartirlos."))
+                    ContentUnavailableView("No scans yet", systemImage: "cube.transparent",
+                                           description: Text("Scans appear here so you can send them to the Mac or share them."))
                 }
                 ForEach(sessions, id: \.0.root) { folder, manifest in
                     NavigationLink {
@@ -1488,20 +1490,20 @@ struct SessionsView: View {
                         SessionRow(manifest: manifest, isCurrent: folder == model.folder)
                     }
                     .swipeActions {
-                        Button("Borrar", systemImage: "trash", role: .destructive) { toDelete = [folder] }
+                        Button("Delete", systemImage: "trash", role: .destructive) { toDelete = [folder] }
                     }
                     .contextMenu {
-                        Button("Borrar", systemImage: "trash", role: .destructive) { toDelete = [folder] }
+                        Button("Delete", systemImage: "trash", role: .destructive) { toDelete = [folder] }
                     }
                 }
             }
             .environment(\.editMode, $editMode)
-            .navigationTitle("Escaneos")
+            .navigationTitle("Scans")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if !sessions.isEmpty {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button(editMode.isEditing ? "OK" : "Seleccionar") {
+                        Button(editMode.isEditing ? "OK" : "Select") {
                             withAnimation { editMode = editMode.isEditing ? .inactive : .active }
                             selection = []
                         }
@@ -1513,8 +1515,8 @@ struct SessionsView: View {
                         Button(role: .destructive) {
                             toDelete = sessions.map(\.0).filter { selection.contains($0.root) }
                         } label: {
-                            // Con texto: en la barra inferior un icono solo no dice cuántos se van a borrar.
-                            Text(selection.isEmpty ? "Borrar" : "Borrar \(selection.count)")
+                            // With text: in the bottom bar an icon alone does not say how many are going to be deleted.
+                            Text(selection.isEmpty ? "Delete" : "Delete \(selection.count)")
                         }
                         .disabled(selection.isEmpty)
                     }
@@ -1522,7 +1524,7 @@ struct SessionsView: View {
             }
             .confirmationDialog(deleteTitle, isPresented: Binding(get: { !toDelete.isEmpty }, set: { if !$0 { toDelete = [] } }),
                                 titleVisibility: .visible) {
-                Button(toDelete.count == 1 ? "Borrar escaneo" : "Borrar \(toDelete.count) escaneos", role: .destructive) {
+                Button(toDelete.count == 1 ? "Delete scan" : "Delete \(toDelete.count) scans", role: .destructive) {
                     model.delete(toDelete)
                     toDelete = []
                     selection = []
@@ -1545,18 +1547,18 @@ struct SessionsView: View {
 
     private var deleteTitle: String {
         guard toDelete.count == 1, let name = sessions.first(where: { $0.0 == toDelete[0] })?.1.name else {
-            return "¿Borrar \(toDelete.count) escaneos del iPhone?"
+            return "Delete \(toDelete.count) scans from the iPhone?"
         }
-        return "¿Borrar «\(name)» del iPhone?"
+        return "Delete “\(name)” from the iPhone?"
     }
 
     private var deleteMessage: String {
-        var text = "Las fotos se borran del iPhone para siempre. La copia que haya en el Mac no se toca."
+        var text = "The photos are deleted from the iPhone for good. The copy on the Mac, if any, isn't touched."
         if toDelete.contains(where: model.isPendingUpload) {
-            text += " Ojo: aún no ha terminado de subirse al Mac; lo que falte se perderá."
+            text += " Careful: it hasn't finished uploading to the Mac yet; whatever is missing will be lost."
         }
         if toDelete.contains(where: { $0 == model.folder }) {
-            text += " Incluye el escaneo abierto: se cerrará."
+            text += " Includes the open scan: it will be closed."
         }
         return text
     }
@@ -1576,7 +1578,7 @@ struct SessionRow: View {
                 HStack(spacing: 6) {
                     Text(manifest.name).font(.headline)
                     if isCurrent {
-                        Text("En curso").font(.caption2.bold())
+                        Text("In progress").font(.caption2.bold())
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(.tint.opacity(0.2), in: .capsule)
                     }
@@ -1587,10 +1589,10 @@ struct SessionRow: View {
     }
 
     private var detail: String {
-        var parts = ["\(manifest.shots.count) fotos"]
-        if manifest.guided != nil { parts.append("guiado") }
+        var parts = ["\(manifest.shots.count) photos"]
+        if manifest.guided != nil { parts.append("guided") }
         if manifest.hasDepth { parts.append("LiDAR") }
-        if manifest.captureFinishedAt != nil { parts.append("terminado") }
+        if manifest.captureFinishedAt != nil { parts.append("finished") }
         return parts.joined(separator: " · ")
     }
 }
@@ -1608,44 +1610,44 @@ struct SendView: View {
         Form {
             if manifest.captureFinishedAt == nil, !manifest.shots.isEmpty, model.manifest?.sessionID != manifest.sessionID, !closed {
                 Section {
-                    Button("Dar el escaneo por terminado", systemImage: "checkmark.circle") { closed = model.finishOrphan(folder) }
+                    Button("Mark the scan as finished", systemImage: "checkmark.circle") { closed = model.finishOrphan(folder) }
                 } footer: {
-                    Text("La app se cerró antes de tocar «Terminar». Sus \(manifest.shots.count) fotos están bien: al darlo por terminado, el Mac lo procesa en cuanto lo tenga.")
+                    Text("The app was closed before you tapped “Finish”. Its \(manifest.shots.count) photos are fine: once you mark it as finished, the Mac processes it as soon as it has it.")
                 }
             }
-            Section("Código de ReconStudio") { PairingCodeField() }
-            Section("Enviar a") {
+            Section("ReconStudio code") { PairingCodeField() }
+            Section("Send to") {
                 MacList(disabled: model.isSending) { model.send(folder, to: $0) }
             }
             if model.isSending || model.sendStatus != nil {
-                Section("Transferencia") {
+                Section("Transfer") {
                     if let p = model.sendProgress {
                         ProgressView(value: p.fraction)
-                        Text("\(ByteCountFormatter.string(fromByteCount: p.bytesSent, countStyle: .file)) de \(ByteCountFormatter.string(fromByteCount: p.totalBytes, countStyle: .file))")
+                        Text("\(ByteCountFormatter.string(fromByteCount: p.bytesSent, countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: p.totalBytes, countStyle: .file))")
                             .font(.caption)
                     }
                     if let s = model.sendStatus { Text(s) }
-                    if model.isSending { Button("Cancelar envío", role: .destructive) { model.cancelSend() } }
+                    if model.isSending { Button("Cancel upload", role: .destructive) { model.cancelSend() } }
                 }
             }
             Section {
-                ShareLink(item: folder.root) { Label("Compartir carpeta (AirDrop)", systemImage: "square.and.arrow.up") }
+                ShareLink(item: folder.root) { Label("Share folder (AirDrop)", systemImage: "square.and.arrow.up") }
             } footer: {
-                Text("También está en Archivos › En mi iPhone › scanIT › Sessions.")
+                Text("It's also in Files › On My iPhone › scanIT › Sessions.")
             }
             Section {
-                Button("Borrar escaneo", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                Button("Delete scan", systemImage: "trash", role: .destructive) { confirmDelete = true }
             }
         }
-        .confirmationDialog("¿Borrar «\(manifest.name)» del iPhone?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Borrar escaneo", role: .destructive) {
+        .confirmationDialog("Delete “\(manifest.name)” from the iPhone?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete scan", role: .destructive) {
                 model.delete(folder)
                 onDeleted()
                 dismiss()
             }
         } message: {
-            Text("Las fotos se borran del iPhone para siempre. La copia que haya en el Mac no se toca."
-                 + (model.isPendingUpload(folder) ? " Ojo: aún no ha terminado de subirse al Mac; lo que falte se perderá." : ""))
+            Text("The photos are deleted from the iPhone for good. The copy on the Mac, if any, isn't touched."
+                 + (model.isPendingUpload(folder) ? " Careful: it hasn't finished uploading to the Mac yet; whatever is missing will be lost." : ""))
         }
         .navigationTitle(manifest.name)
         .navigationBarTitleDisplayMode(.inline)

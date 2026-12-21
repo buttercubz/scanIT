@@ -3,11 +3,11 @@ import simd
 import Testing
 @testable import ScanCore
 
-@Suite("Geometría: OBJ, STL, calibración, rayos")
+@Suite("Geometry: OBJ, STL, calibration, rays")
 struct GeometryTests {
     @Test func objParsesQuadsNegativeIndicesAndMaterials() throws {
         let obj = """
-        # comentario
+        # comment
         mtllib model.mtl
         v 0 0 0
         v 1 0 0
@@ -49,7 +49,7 @@ struct GeometryTests {
     }
 
     @Test func stlCubeInMillimetersWithZUpOnBed() throws {
-        // Cubo de 2 cm en metros de RealityKit, desplazado: debe salir 20 mm, apoyado en Z = 0 y centrado.
+        // 2 cm cube in RealityKit meters, offset: it must come out 20 mm, resting on Z = 0 and centered.
         var cube = TestSupport.cube(side: 0.02)
         cube.positions = cube.positions.map { $0 + SIMD3(0.5, 0.3, -0.2) }
         let url = try TestSupport.temporaryDirectory().appending(path: "cube.stl")
@@ -67,7 +67,7 @@ struct GeometryTests {
     }
 
     @Test func yUpToZUpIsARotationNotAMirror() throws {
-        // Triángulo en el plano XY mirando a +Z (normal Y-up: +Z) debe acabar con normal −Y, conservando el sentido de giro.
+        // Triangle in the XY plane facing +Z (Y-up normal: +Z) must end up with normal −Y, keeping the winding.
         let mesh = TriangleMesh(positions: [[0, 0, 0], [1, 0, 0], [0, 1, 0]], indices: [0, 1, 2])
         let url = try TestSupport.temporaryDirectory().appending(path: "t.stl")
         try STLWriter.writeBinary(mesh: mesh, to: url, options: .init(scale: 1, placeOnBed: false))
@@ -79,7 +79,7 @@ struct GeometryTests {
     }
 
     @Test func calibrationFactorFromCaliper() throws {
-        let a = SIMD3<Float>(0, 0, 0), b = SIMD3<Float>(0.025, 0, 0) // 25 mm en el modelo
+        let a = SIMD3<Float>(0, 0, 0), b = SIMD3<Float>(0.025, 0, 0) // 25 mm in the model
         let cal = try Calibration.make(pointA: a, pointB: b, measuredMillimeters: 50)
         #expect(abs(cal.factor - 2) < 1e-6)
         #expect(abs(Calibration.millimeters(between: a, and: b, factor: cal.factor) - 50) < 1e-4)

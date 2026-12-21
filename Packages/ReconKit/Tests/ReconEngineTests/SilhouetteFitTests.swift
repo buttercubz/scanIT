@@ -4,10 +4,10 @@ import Testing
 @testable import ReconEngine
 @testable import ScanCore
 
-/// Envolvente visual: rellena las abolladuras lisas hasta la silueta, sin tocar lo que puede ser forma de la pieza.
-@Suite("Ajuste a las siluetas")
+/// Visual hull: fills smooth dents up to the silhouette, without touching what may be the shape of the part.
+@Suite("Fit to the silhouettes")
 struct SilhouetteFitTests {
-    /// Cilindro cerrado de radio 20 y alto 60 (mm, Z arriba); `radius(ángulo, z)` lo deforma.
+    /// Closed cylinder of radius 20 and height 60 (mm, Z up); `radius(angle, z)` deforms it.
     static func cylinder(_ radius: (Double, Double) -> Double) -> TriangleMesh {
         let seg = 120, rows = 60
         var p: [SIMD3<Float>] = [], idx: [UInt32] = []
@@ -20,7 +20,7 @@ struct SilhouetteFitTests {
             let a = UInt32(j * seg + i), b = UInt32(j * seg + (i + 1) % seg), c = a + UInt32(seg), d = b + UInt32(seg)
             idx += [a, b, d, a, d, c]
         } }
-        // Tapas.
+        // Caps.
         let top = UInt32(p.count), bottom = top + 1
         p += [[0, 0, Float(rows)], [0, 0, 0]]
         for i in 0..<seg {
@@ -31,7 +31,7 @@ struct SilhouetteFitTests {
         return TriangleMesh(positions: p, indices: idx)
     }
 
-    /// Cámaras en tres anillos mirando al centro del cilindro, y la silueta del cilindro sano en cada una.
+    /// Cameras in three rings looking at the center of the cylinder, and the silhouette of the sound cylinder in each one.
     static func silhouettes() -> [SilhouetteFit.Silhouette] {
         let truth = cylinder { _, _ in 20 }
         let points = truth.positions.map { SIMD3<Double>($0) }
@@ -54,7 +54,7 @@ struct SilhouetteFitTests {
     }
 
     @Test func fillsASmoothDentAndLeavesNotchesAndTheTopAlone() {
-        // Abolladura lisa de 1,5 mm en un lado; muesca estrecha y honda (3 mm en 4 mm) en el opuesto.
+        // Smooth 1.5 mm dent on one side; narrow, deep notch (3 mm in 4 mm) on the opposite one.
         let dented = Self.cylinder { a, z in
             let da = atan2(sin(a), cos(a)), dz = z - 30
             let dent = abs(da) < 0.35 && abs(dz) < 8 ? 1.5 * pow(cos(da / 0.35 * .pi / 2), 2) * pow(cos(dz / 8 * .pi / 2), 2) : 0
@@ -68,12 +68,12 @@ struct SilhouetteFitTests {
         func radius(_ p: SIMD3<Float>) -> Double { Double(simd_length(SIMD2(p.x, p.y))) }
         let dent = zip(dented.positions, fixed.positions).filter { (a, _) in a.x > 0 && abs(atan2(a.y, a.x)) < 0.15 && abs(a.z - 30) < 3 }
         #expect(!dent.isEmpty)
-        #expect(dent.allSatisfy { radius($0.1) > 19.4 }, "rellenada hasta la silueta, a medio píxel (0,2 mm; antes \(dent.map { radius($0.0) }.min() ?? 0))")
+        #expect(dent.allSatisfy { radius($0.1) > 19.4 }, "filled up to the silhouette, to within half a pixel (0.2 mm; before \(dent.map { radius($0.0) }.min() ?? 0))")
         let notch = zip(dented.positions, fixed.positions).filter { (a, _) in a.x < 0 && abs(atan2(a.y, -a.x)) < 0.05 && abs(a.z - 30) < 1 }
-        #expect(notch.allSatisfy { abs(radius($0.1) - radius($0.0)) < 0.2 }, "la muesca se queda")
-        #expect(fixed.positions.map(\.z).max()! < 60.2, "la tapa de arriba no sube")
+        #expect(notch.allSatisfy { abs(radius($0.1) - radius($0.0)) < 0.2 }, "the notch stays")
+        #expect(fixed.positions.map(\.z).max()! < 60.2, "the top cap does not rise")
         #expect(report.dentsFilled >= 1)
-        // Lo sano casi no se mueve.
+        // The sound part barely moves.
         let healthy = zip(dented.positions, fixed.positions).filter { (a, _) in a.z > 45 && a.z < 55 && radius(a) > 19.9 }
         #expect(healthy.allSatisfy { simd_distance($0.0, $0.1) < 0.3 })
     }

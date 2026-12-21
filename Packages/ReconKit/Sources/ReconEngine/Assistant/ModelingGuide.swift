@@ -1,63 +1,63 @@
 import Foundation
 
 extension AssistantToolbox {
-    /// Lo que necesita saber un LLM (cualquiera) para escribir un modelo exacto. Va por `modeling_guide`.
+    /// What an LLM (any one) needs to know to write an exact model. Served by `modeling_guide`.
     public static let modelingGuide = #"""
-    # Rehacer la pieza con formas exactas
+    # Rebuild the part with exact shapes
 
-    La malla escaneada tiene abolladuras y aristas redondeadas. Aquí describes la pieza con formas y medidas con nombre, y scanIT ajusta esas medidas a las fotos (contorno real, a décimas de mm). El objetivo es una pieza que una persona pueda retocar cambiando un número: usa parámetros con nombres claros y `note`.
+    The scanned mesh has dents and rounded edges. Here you describe the part with named shapes and dimensions, and scanIT fits those dimensions to the photos (real outline, to tenths of a mm). The goal is a part that a person can touch up by changing a number: use parameters with clear names and `note`.
 
-    ## Orden de trabajo
-    1. Mira la pieza: get_part_photos (cutout) desde varios lados y view_part. Decide de qué formas está hecha. Si es orgánica, no sigas por aquí.
-    2. Mide el escaneo: section_part a varias alturas y en los tres planos (da polígonos y círculos en mm) y find_defects (caras P*, cilindros C*).
-    3. build_model con las formas GRANDES y valores aproximados (basta con ±3–5 mm). Lee las zonas M*.
-    4. fit_model con params []. Repite 3–4 (edit_model) hasta que el error típico baje del de la malla escaneada y las zonas M* que queden estén explicadas (una parte que falta, una máscara mala).
-    5. DETALLES, midiéndolos en las fotos y no de memoria: face_photo por cada cara, normal y con relief true (líneas, ranuras, letras; la regla da las coordenadas), zoom_photo para lo pequeño, locate_points para situar puntos en 3D. Añádelos con edit_model. Los detalles interiores no salen en el contorno: ponles valores fijos ("fit": false).
-    6. Comprueba cada cara con face_photo edges true: las líneas del modelo tienen que caer sobre las de la foto. Corrige hasta que coincidan.
-    7. Con el borrador (mesh "draft"): inspect_topology (cerrada, de una pieza, paredes) y compare_with_depth. Después apply_model y report_findings.
+    ## Working order
+    1. Look at the part: get_part_photos (cutout) from several sides and view_part. Decide which shapes it is made of. If it is organic, don't go this way.
+    2. Measure the scan: section_part at several heights and in all three planes (gives polygons and circles in mm) and find_defects (faces P*, cylinders C*).
+    3. build_model with the BIG shapes and approximate values (±3–5 mm is enough). Read the M* areas.
+    4. fit_model with params []. Repeat 3–4 (edit_model) until the typical error drops below that of the scanned mesh and the remaining M* areas are explained (a missing piece of the shape, a bad mask).
+    5. DETAILS, measuring them in the photos and not from memory: face_photo for each face, normal and with relief true (lines, grooves, lettering; the ruler gives the coordinates), zoom_photo for small things, locate_points to place points in 3D. Add them with edit_model. Interior details don't show in the outline: give them fixed values ("fit": false).
+    6. Check each face with face_photo edges true: the model lines must fall on those of the photo. Correct until they match.
+    7. With the draft (mesh "draft"): inspect_topology (closed, in one piece, walls) and compare_with_depth. Then apply_model and report_findings.
 
-    ## El modelo (JSON, milímetros)
+    ## The model (JSON, millimeters)
     {"name": "…", "frame": {…}, "params": {…}, "parts": […]}
-    - frame: sistema propio de la pieza dentro del STL: {"origin": [x, y, z], "yaw": grados, "pitch": …, "roll": …}. Gira con yaw hasta que las caras queden paralelas a los ejes: todo es mucho más fácil. La pieza está apoyada en la hoja: pitch y roll suelen ser 0 (fijos).
-    - params: "ancho": {"value": 40, "sigma": 3, "min": 30, "max": 50, "fit": true, "note": "ancho del cuerpo"} o un número suelto. sigma = cuánto puedes haberte equivocado. fit false = medida segura (te la dio el usuario) o que no sale en el contorno.
-    - Cualquier número puede ser una expresión entre comillas con parámetros: "ancho/2 - chaflan", "techo-0.5", con + − * / ^ ( ) y sqrt abs sin cos tan (grados) min max pi.
-    - No des libertad doble: como la pieza ya se mueve entera, deja una referencia fija en cada eje (p. ej. la base en z = 0 y la pieza centrada: "ancho/2" y "-ancho/2") y ajusta el resto.
-    - Escribe los detalles RESPECTO A MEDIDAS ("techo - 12", "atras + 8"), no con números sueltos: así siguen a la pieza cuando se ajusta.
-    - parts se aplican EN ORDEN. Solapa ~1 mm las partes que se unen: a tope pueden quedar separadas. Campos comunes: id, op ("add" por defecto, "cut", "intersect"), blend (radio del empalme con lo anterior; "chamfer": true para chaflán), round (redondeo de sus aristas), frame (giro propio), mirror ("y" o {"axis": "y", "at": 3}), repeat, assumed (true si no se ve en las fotos), note.
+    - frame: the part's own system inside the STL: {"origin": [x, y, z], "yaw": degrees, "pitch": …, "roll": …}. Turn with yaw until the faces are parallel to the axes: everything is much easier. The part rests on the sheet: pitch and roll are usually 0 (fixed).
+    - params: "width": {"value": 40, "sigma": 3, "min": 30, "max": 50, "fit": true, "note": "body width"} or a bare number. sigma = how far off you may be. fit false = a sure measurement (the user gave it to you) or one that doesn't show in the outline.
+    - Any number can be a quoted expression with parameters: "width/2 - chamfer", "top-0.5", with + − * / ^ ( ) and sqrt abs sin cos tan (degrees) min max pi.
+    - Don't give double freedom: since the part already moves as a whole, leave a fixed reference on each axis (e.g. the base at z = 0 and the part centered: "width/2" and "-width/2") and fit the rest.
+    - Write details RELATIVE TO DIMENSIONS ("top - 12", "back + 8"), not with bare numbers: that way they follow the part when it is fitted.
+    - parts are applied IN ORDER. Overlap joined parts by ~1 mm: butted together they may end up separate. Common fields: id, op ("add" by default, "cut", "intersect"), blend (radius of the fillet with what came before; "chamfer": true for a chamfer), round (rounding of its edges), frame (own rotation), mirror ("y" or {"axis": "y", "at": 3}), repeat, assumed (true if not visible in the photos), note.
 
-    ## Formas
+    ## Shapes
     - box: center, size, round.
     - sphere: center, r.
-    - cylinder: from, to, r, r2 (cono si r2 ≠ r), round.
-    - prism: plane (xy, xz, yz), range [n0, n1] en la normal, profile, round (aristas de los extremos), taper {"scale": [su, sv], "shift": [du, dv], "center": [u, v]} (extremo final respecto al inicial). La forma más útil.
-    - revolve: axis (x, y, z), center, outline [[radio, altura], …] cerrado. Botellas, casquillos, pomos.
-    - hull: loops [{"plane": "yz", "at": 20, "profile": …}, …]: une secciones convexas (rect, circle, polygon) con una piel recta: conos de octógono a círculo, transiciones.
-    - engrave / emboss: hunde o levanta un dibujo sobre la superficie que ya hay: plane, profile, depth (mm) y range [n0, n1] para elegir el lado (p. ej. plane "xz", range [0, 50] = solo la cara de +y). Para líneas, logotipos, texto y rejillas (con repeat, en el plano del dibujo).
-    - group: parts propias, para restar o repetir un conjunto.
-    profile (uno): polygon [[u, v], …] con round (radio de esquinas) · rect [cu, cv, ancho, alto] con round y angle · circle [cu, cv, r] · slot [u0, v0, u1, v1, ancho] · path [[u, v], …] o paths [[…], …] con width (y closed) · text con at [u, v], height (mayúsculas), angle, font y flip (true si se lee desde el lado negativo de la normal: si no, sale en espejo).
-    repeat: {"count": [5], "step": [[3, 0, 0]]} · rejilla {"count": [9, 9], "step": [[1.6, 0, 0], [0.8, 1.39, 0]], "max_radius": 7} (centrada) · en círculo {"count": [6], "polar": "z", "center": [0, 0, 0]}.
-    u y v son los ejes del plano: xy → (x, y), normal z; xz → (x, z), normal y; yz → (y, z), normal x.
+    - cylinder: from, to, r, r2 (cone if r2 ≠ r), round.
+    - prism: plane (xy, xz, yz), range [n0, n1] along the normal, profile, round (end edges), taper {"scale": [su, sv], "shift": [du, dv], "center": [u, v]} (far end relative to the near one). The most useful shape.
+    - revolve: axis (x, y, z), center, closed outline [[radius, height], …]. Bottles, bushings, knobs.
+    - hull: loops [{"plane": "yz", "at": 20, "profile": …}, …]: joins convex sections (rect, circle, polygon) with a straight skin: octagon-to-circle cones, transitions.
+    - engrave / emboss: sinks or raises a drawing on the existing surface: plane, profile, depth (mm) and range [n0, n1] to choose the side (e.g. plane "xz", range [0, 50] = only the +y face). For lines, logos, text and grilles (with repeat, in the plane of the drawing).
+    - group: its own parts, to subtract or repeat a set.
+    profile (one): polygon [[u, v], …] with round (corner radius) · rect [cu, cv, width, height] with round and angle · circle [cu, cv, r] · slot [u0, v0, u1, v1, width] · path [[u, v], …] or paths [[…], …] with width (and closed) · text with at [u, v], height (capitals), angle, font and flip (true if read from the negative side of the normal: otherwise it comes out mirrored).
+    repeat: {"count": [5], "step": [[3, 0, 0]]} · grid {"count": [9, 9], "step": [[1.6, 0, 0], [0.8, 1.39, 0]], "max_radius": 7} (centered) · in a circle {"count": [6], "polar": "z", "center": [0, 0, 0]}.
+    u and v are the plane's axes: xy → (x, y), normal z; xz → (x, z), normal y; yz → (y, z), normal x.
 
-    ## Ejemplo
-    {"name": "Soporte",
+    ## Example
+    {"name": "Bracket",
      "frame": {"origin": [0, 0, 0], "yaw": 32},
      "params": {
-      "largo": {"value": 60, "sigma": 3}, "ancho": {"value": 30, "sigma": 3}, "alto": {"value": 12, "sigma": 2},
-      "taladro": {"value": 8, "fit": false, "note": "Ø medido con calibre por el usuario"}},
+      "length": {"value": 60, "sigma": 3}, "width": {"value": 30, "sigma": 3}, "height": {"value": 12, "sigma": 2},
+      "bore": {"value": 8, "fit": false, "note": "Ø measured with calipers by the user"}},
      "parts": [
-      {"id": "base", "shape": "prism", "plane": "xy", "range": [0, "alto"], "round": 0.6, "profile": {"rect": [0, 0, "largo", "ancho"], "round": 4}},
-      {"id": "torre", "shape": "cylinder", "from": [0, 0, 0], "to": [0, 0, "alto+15"], "r": 9, "blend": 2},
-      {"id": "agujero", "op": "cut", "shape": "cylinder", "from": [0, 0, -1], "to": [0, 0, "alto+20"], "r": "taladro/2"},
-      {"id": "tornillos", "op": "cut", "shape": "cylinder", "from": ["largo/2-6", 0, -1], "to": ["largo/2-6", 0, 50], "r": 2.2, "mirror": "x"},
-      {"id": "marca", "shape": "engrave", "plane": "xz", "range": [0, 50], "depth": 0.5, "profile": {"path": [[-20, 3], [20, 3]], "width": 0.8}},
-      {"id": "rótulo", "shape": "engrave", "plane": "xz", "range": [-50, 0], "depth": 0.4, "profile": {"text": "A-12", "at": [-10, 4], "height": 5, "flip": false}}]}
+      {"id": "base", "shape": "prism", "plane": "xy", "range": [0, "height"], "round": 0.6, "profile": {"rect": [0, 0, "length", "width"], "round": 4}},
+      {"id": "tower", "shape": "cylinder", "from": [0, 0, 0], "to": [0, 0, "height+15"], "r": 9, "blend": 2},
+      {"id": "hole", "op": "cut", "shape": "cylinder", "from": [0, 0, -1], "to": [0, 0, "height+20"], "r": "bore/2"},
+      {"id": "screws", "op": "cut", "shape": "cylinder", "from": ["length/2-6", 0, -1], "to": ["length/2-6", 0, 50], "r": 2.2, "mirror": "x"},
+      {"id": "mark", "shape": "engrave", "plane": "xz", "range": [0, 50], "depth": 0.5, "profile": {"path": [[-20, 3], [20, 3]], "width": 0.8}},
+      {"id": "label", "shape": "engrave", "plane": "xz", "range": [-50, 0], "depth": 0.4, "profile": {"text": "A-12", "at": [-10, 4], "height": 5, "flip": false}}]}
 
-    ## Precisión
-    - No persigas centésimas: con el contorno a 0,2–0,3 mm y los detalles en su sitio, la pieza está bien. Lo que importa es que tenga sus formas, que se pueda imprimir y que una persona la corrija rápido.
-    - La altura de la base la pone la hoja: fit_model apoya en ella el punto más bajo. Junto a la mesa el contorno no es fiable, no la ajustes a mano mirando la sombra.
-    - Agujeros o líneas con menos de 0,8 mm de pared entre ellos no se imprimen: sepáralos y dilo.
-    - Las distancias entre formas salen de las fotos (±0,1–0,3 mm); el tamaño absoluto, de la escala. Si la hoja no se midió con regla puede estar mal varios %: pide al usuario A–B y C–D, o una medida cualquiera de la pieza, y usa set_scale.
-    - No inventes: lo que no se ve en ninguna foto (la base, el fondo de un agujero) va con "assumed": true y se lo dices al usuario.
-    - Una zona M* «le faltan» que ven muchas fotos suele ser una parte que no has modelado; «le sobran», una arista demasiado viva o una parte demasiado grande.
+    ## Accuracy
+    - Don't chase hundredths: with the outline at 0.2–0.3 mm and the details in place, the part is good. What matters is that it has its shapes, that it can be printed and that a person can correct it quickly.
+    - The height of the base is set by the sheet: fit_model rests the lowest point on it. Near the table the outline is unreliable, don't adjust it by hand by looking at the shadow.
+    - Holes or lines with less than 0.8 mm of wall between them don't print: separate them and say so.
+    - The distances between shapes come from the photos (±0.1–0.3 mm); the absolute size, from the scale. If the sheet wasn't measured with a ruler it can be off by several %: ask the user for A–B and C–D, or any measurement of the part, and use set_scale.
+    - Don't make things up: what isn't visible in any photo (the base, the bottom of a hole) gets "assumed": true and you tell the user.
+    - An M* area marked "missing" that many photos see is usually a piece you haven't modeled; "in excess", an edge that is too sharp or a piece that is too big.
     """#
 }

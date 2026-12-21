@@ -1,20 +1,21 @@
 import Darwin
 import Foundation
 
-/// macOS se guarda los bloques grandes ya liberados por si se vuelven a pedir, y no los suelta: tras cargar una pieza quedaban
-/// unos 500 MB que contaban como de la app (1,2 GB en una prueba aislada). `malloc_zone_pressure_relief` no los devuelve
-/// (comprobado en macOS 27.3); `MallocLargeCache=0` sí, sin gastar más CPU, pero hay que ponerlo antes de arrancar.
+/// macOS keeps large blocks that have already been freed in case they are requested again, and does not release them: after
+/// loading a part, about 500 MB were left counting as the app's (1.2 GB in an isolated test). `malloc_zone_pressure_relief`
+/// does not return them (verified on macOS 27.3); `MallocLargeCache=0` does, without using more CPU, but it has to be set
+/// before launch.
 ///
-/// La app lo lleva en su Info.plist (`LSEnvironment`). Los que arranca otro programa (el servidor MCP, `scanit`) no pasan por ahí:
-/// se vuelven a lanzar a sí mismos con el ajuste, en el mismo proceso.
+/// The app carries it in its Info.plist (`LSEnvironment`). Those launched by another program (the MCP server, `scanit`) do
+/// not go through there: they relaunch themselves with the setting, in the same process.
 public enum MemoryRelief {
     static let setting = "MallocLargeCache"
 
-    /// Lo primero al arrancar, antes de crear hilos o abrir nada.
+    /// First thing at startup, before creating threads or opening anything.
     public static func relaunchIfNeeded() {
         guard getenv(setting) == nil, let path = Bundle.main.executablePath else { return }
         setenv(setting, "0", 1)
-        // Si falla, sigue como estaba: solo ocupa más.
+        // If it fails, carry on as before: it just takes up more memory.
         execv(path, CommandLine.unsafeArgv)
     }
 }

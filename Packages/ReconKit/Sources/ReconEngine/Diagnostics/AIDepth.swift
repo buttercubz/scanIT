@@ -5,11 +5,11 @@ import ImageIO
 import ScanCore
 import simd
 
-/// Profundidad por IA desde una sola foto («LiDAR virtual»): Depth Anything V2 Small de Apple (Core ML, Apache 2.0).
-/// Da profundidad RELATIVA (sin escala): en cada foto se ajusta a la malla con las zonas donde la malla es fiable y lo
-/// que queda es la forma que la IA ve y la malla no (abolladuras de las zonas brillantes, por ejemplo).
+/// AI depth from a single photo ("virtual LiDAR"): Apple's Depth Anything V2 Small (Core ML, Apache 2.0). It gives RELATIVE
+/// depth (no scale): on each photo it is fitted to the mesh using the zones where the mesh is reliable, and what remains is
+/// the shape the AI sees and the mesh does not (dents in shiny zones, for example).
 public enum AIDepth {
-    /// Dónde se busca el modelo compilado (`.mlmodelc`) si no se da otra ruta.
+    /// Where the compiled model (`.mlmodelc`) is looked for if no other path is given.
     public static var defaultModelURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appending(path: "ReconStudio/Models/DepthAnythingV2SmallF16.mlmodelc", directoryHint: .isDirectory)
@@ -26,20 +26,20 @@ public enum AIDepth {
             model = try MLModel(contentsOf: url, configuration: config)
         }
 
-        /// Profundidad relativa (salida tal cual del modelo, 518 × 392) de una imagen apaisada.
+        /// Relative depth (the model's raw output, 518 × 392) of a landscape image.
         func predict(_ image: CGImage) throws -> [Float] {
             guard let constraint = model.modelDescription.inputDescriptionsByName["image"]?.imageConstraint else {
-                throw ScanCoreError.imageDecodingFailed("modelo sin entrada de imagen")
+                throw ScanCoreError.imageDecodingFailed("model without image input")
             }
             let input = try MLFeatureValue(cgImage: image, constraint: constraint, options: nil)
             let provider = try MLDictionaryFeatureProvider(dictionary: ["image": input])
             let out = try lock.withLock { try model.prediction(from: provider) }
-            guard let buffer = out.featureValue(for: "depth")?.imageBufferValue else { throw ScanCoreError.imageDecodingFailed("sin salida") }
+            guard let buffer = out.featureValue(for: "depth")?.imageBufferValue else { throw ScanCoreError.imageDecodingFailed("no output") }
             CVPixelBufferLockBaseAddress(buffer, .readOnly)
             defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
             let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
             let row = CVPixelBufferGetBytesPerRow(buffer)
-            guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw ScanCoreError.imageDecodingFailed("sin datos") }
+            guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw ScanCoreError.imageDecodingFailed("no data") }
             var values = [Float](repeating: 0, count: w * h)
             for y in 0..<h {
                 let p = (base + y * row).assumingMemoryBound(to: Float16.self)
@@ -49,17 +49,17 @@ public enum AIDepth {
         }
     }
 
-    /// Una foto ya pasada por la IA: su recuadro de la pieza y la profundidad relativa dentro de él.
+    /// A photo already run through the AI: its part box and the relative depth inside it.
     struct PhotoDepth {
         var camera: PartCamera
-        /// Recuadro de la foto (píxeles de la foto entera) que se pasó a la IA, y cómo se colocó en la entrada.
+        /// Box of the photo (full-photo pixels) passed to the AI, and how it was placed in the input.
         var crop: CGRect
         var scale: Double
         var offset: SIMD2<Double>
         var values: [Float]
         var width: Int, height: Int
 
-        /// Valor de la IA en un píxel de la foto entera (`nil` fuera del recuadro).
+        /// AI value at a pixel of the full photo (`nil` outside the box).
         func value(at px: SIMD2<Double>) -> Float? {
             let x = Int(((px.x - crop.minX) * scale + offset.x).rounded(.down)), y = Int(((px.y - crop.minY) * scale + offset.y).rounded(.down))
             guard x >= 0, y >= 0, x < width, y < height else { return nil }
@@ -67,8 +67,8 @@ public enum AIDepth {
         }
     }
 
-    /// Recorta la pieza de la foto (con margen) y la coloca sin girar ni deformar en la entrada apaisada de la IA (con
-    /// bordes negros): a más píxeles de la pieza, más detalle.
+    /// Crops the part from the photo (with margin) and places it without rotating or distorting into the AI's landscape
+    /// input (with black borders): the more pixels of the part, the more detail.
     static func photoDepth(model: Model, folder: SessionFolder, shot: ShotRecord, camera: PartCamera, box: CGRect) throws -> PhotoDepth? {
         let url = try folder.resolve(shot.frameFile)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -77,7 +77,7 @@ public enum AIDepth {
                   kCGImageSourceCreateThumbnailWithTransform: true,
                   kCGImageSourceThumbnailMaxPixelSize: 2048,
               ] as CFDictionary) else { return nil }
-        // Recuadro en píxeles de la foto decodificada.
+        // Box in pixels of the decoded photo.
         let k = Double(photo.width) / camera.width
         var crop = CGRect(x: box.minX * k, y: box.minY * k, width: box.width * k, height: box.height * k)
         crop = crop.insetBy(dx: -crop.width * 0.15, dy: -crop.height * 0.15)
@@ -92,25 +92,25 @@ public enum AIDepth {
         ctx.setFillColor(gray: 0, alpha: 1)
         ctx.fill(CGRect(x: 0, y: 0, width: W, height: H))
         ctx.interpolationQuality = .high
-        // CGContext con el origen abajo: se dibuja de modo que la fila 0 de la imagen quede arriba.
+        // CGContext with the origin at the bottom: drawn so that row 0 of the image ends up on top.
         ctx.draw(cut, in: CGRect(x: off.x, y: Double(H) - off.y - dh, width: dw, height: dh))
         guard let input = ctx.makeImage() else { return nil }
         let values = try model.predict(input)
-        // Del píxel de la cámara (foto entera, tamaño de la cámara) al de la entrada.
+        // From the camera pixel (full photo, camera size) to the input pixel.
         let cropCam = CGRect(x: crop.minX / k, y: crop.minY / k, width: crop.width / k, height: crop.height / k)
         return PhotoDepth(camera: camera, crop: cropCam, scale: s * k, offset: off, values: values, width: W, height: H)
     }
 
     public struct Result: Sendable {
-        /// Por vértice de la malla: cuánto más lejos (mm, + = la malla está hundida respecto a lo que ve la IA) está la
-        /// superficie de la malla que la de la IA, mediana de las fotos que lo ven de frente. `nan` sin datos.
+        /// Per mesh vertex: how much farther (mm, + = the mesh is sunken relative to what the AI sees) the mesh surface is
+        /// than the AI's, median of the photos that see it head-on. `nan` without data.
         public var residual: [Double]
-        /// Por foto: correlación entre la IA y la malla (1 = misma forma) y fotos usadas.
+        /// Per photo: correlation between the AI and the mesh (1 = same shape) and photos used.
         public var photoFits: [(index: Int, correlation: Double)]
         public var seconds: Double
     }
 
-    /// Rayo (unitario, sistema de la pieza) por un píxel de la cámara.
+    /// Ray (unit, part coordinate system) through a camera pixel.
     static func ray(_ camera: PartCamera, _ px: SIMD2<Double>) -> SIMD3<Double> {
         let c: SIMD3<Double>
         switch camera.convention {
@@ -120,7 +120,7 @@ public enum AIDepth {
         return simd_normalize(camera.rotation * c)
     }
 
-    /// Compara la IA con `mesh` (mm, sistema de las cámaras) en hasta `maxPhotos` fotos con máscara de la pieza.
+    /// Compares the AI with `mesh` (mm, camera coordinate system) on up to `maxPhotos` photos with a part mask.
     public static func analyze(mesh: TriangleMesh, cameras: [PartCamera], folder: SessionFolder, model: Model,
                                maxPhotos: Int = 30) throws -> Result {
         let start = Date()
@@ -129,7 +129,7 @@ public enum AIDepth {
         let rays = RayMesh(mesh: mesh)
         let points = mesh.positions.map { SIMD3<Double>($0) }
         let n = points.count
-        // Normales por vértice (para saber qué fotos lo ven de frente).
+        // Per-vertex normals (to know which photos see it head-on).
         var normals = [SIMD3<Double>](repeating: .zero, count: n)
         for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
             let a = Int(mesh.indices[t]), b = Int(mesh.indices[t + 1]), c = Int(mesh.indices[t + 2])
@@ -143,7 +143,7 @@ public enum AIDepth {
         var fits: [(Int, Double)] = []
         for camera in stride(from: 0, to: usable.count, by: step).map({ usable[$0] }) {
             guard let shot = shots[camera.shotIndex] else { continue }
-            // Recuadro de la pieza en la foto: proyección de la malla.
+            // Part box in the photo: projection of the mesh.
             var lo = SIMD2<Double>(.infinity, .infinity), hi = -lo
             for p in stride(from: 0, to: n, by: max(1, n / 2000)).map({ points[$0] }) {
                 guard let q = camera.pixel(p) else { continue }
@@ -152,7 +152,7 @@ public enum AIDepth {
             guard hi.x > lo.x, hi.y > lo.y,
                   let depth = try photoDepth(model: model, folder: folder, shot: shot, camera: camera,
                                              box: CGRect(x: lo.x, y: lo.y, width: hi.x - lo.x, height: hi.y - lo.y)) else { continue }
-            // Muestras: rayos por una rejilla del recuadro que tocan la malla, con su distancia y el valor de la IA.
+            // Samples: rays through a grid of the box that hit the mesh, with their distance and the AI value.
             var samples: [(inv: Double, ai: Double)] = []
             let gx = 60, gy = 90
             for j in 0..<gy { for i in 0..<gx {
@@ -163,8 +163,8 @@ public enum AIDepth {
                 samples.append((1 / Double(hit.distance), Double(v)))
             } }
             guard samples.count > 200 else { continue }
-            // La IA da profundidad inversa salvo escala y desplazamiento: ai ≈ a · (1/d) + b (mínimos cuadrados con
-            // descarte de lo que más se aparta).
+            // The AI gives inverse depth up to scale and offset: ai ≈ a · (1/d) + b (least squares, discarding what
+            // deviates the most).
             func fit(_ s: [(inv: Double, ai: Double)]) -> (a: Double, b: Double)? {
                 let m = Double(s.count)
                 let mx = s.map(\.inv).reduce(0, +) / m, my = s.map(\.ai).reduce(0, +) / m
@@ -188,7 +188,7 @@ public enum AIDepth {
             let r = cov / max(1e-12, (vx * vy).squareRoot())
             fits.append((camera.shotIndex, r))
             guard r > 0.6, abs(line.a) > 1e-12 else { continue }
-            // Por vértice visible y de frente: distancia de la malla menos la de la IA (sobre el mismo rayo).
+            // Per visible, front-facing vertex: mesh distance minus the AI's (on the same ray).
             for v in 0..<n {
                 let p = points[v]
                 let toCamera = camera.center - p

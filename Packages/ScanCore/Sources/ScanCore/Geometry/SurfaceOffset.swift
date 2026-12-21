@@ -1,67 +1,66 @@
 import Foundation
 import simd
 
-/// Desplaza toda la superficie de la malla a lo largo de su normal hacia fuera; `distance` < 0 la encoge (erosión).
+/// Offsets the whole mesh surface along its normal outward; `distance` < 0 shrinks it (erosion).
 ///
-/// Para qué: la malla de fotogrametría de RealityKit sale «hinchada»: las superficies quedan ~0,3–0,4 mm por fuera de
-/// las reales, así que las cotas exteriores salen ~0,6–0,8 mm grandes y los agujeros ~0,6–0,8 mm pequeños. Con
-/// `distance = −0,3` se quita esa capa: las piezas encogen 0,6 mm y los agujeros crecen 0,6 mm de diámetro.
+/// What for: RealityKit's photogrammetry mesh comes out "swollen": surfaces end up ~0.3–0.4 mm outside the real ones, so
+/// outer dimensions come out ~0.6–0.8 mm large and holes ~0.6–0.8 mm small. With `distance = −0.3` that layer is removed:
+/// parts shrink 0.6 mm and holes grow 0.6 mm in diameter.
 ///
-/// Es un desplazamiento a inglete: en cada vértice se agrupan las caras que lo tocan por superficie (normales a menos de
-/// `featureAngleDegrees`, promediadas por ángulo en el vértice) y se busca el desplazamiento `d` que mueve cada
-/// superficie exactamente `distance` por su normal: mínimos cuadrados Σ w (n·d − distance)², regularizados hacia
-/// `distance` × normal del vértice en las direcciones que las caras no fijan (la de una arista, o las que solo fija el
-/// ruido), así que el sistema 3×3 nunca es singular. En una arista o esquina de una caja cada cara se mueve justo
-/// `distance` y las caras siguen planas (un cubo de 20 mm con −0,3 queda de 19,4 mm); en zonas lisas el vértice se mueve
-/// `distance` por su normal (una esfera de radio 10 pasa a 9,7).
+/// It is a mitered offset: at each vertex the faces touching it are grouped by surface (normals within
+/// `featureAngleDegrees`, averaged by the angle at the vertex) and the displacement `d` is found that moves each surface
+/// exactly `distance` along its normal: least squares Σ w (n·d − distance)², regularized toward `distance` × vertex normal
+/// in the directions the faces do not fix (that of an edge, or those fixed only by noise), so the 3×3 system is never
+/// singular. At an edge or corner of a box each face moves exactly `distance` and the faces stay flat (a 20 mm cube with
+/// −0.3 ends up 19.4 mm); in smooth areas the vertex moves `distance` along its normal (a sphere of radius 10 becomes 9.7).
 ///
-/// Límites: no detecta autointersecciones. Una pared más fina que 2 × |distance| se cruza consigo misma, y una curva
-/// convexa de radio menor que |distance| se pliega; con −0,3 mm eso es detalle que la fotogrametría no resuelve.
+/// Limits: it does not detect self-intersections. A wall thinner than 2 × |distance| crosses itself, and a convex curve of
+/// radius smaller than |distance| folds; with −0.3 mm that is detail photogrammetry does not resolve.
 ///
-/// Supone la malla orientada hacia fuera (`MeshRepair` lo garantiza). Si es cerrada y su volumen sale negativo, está del
-/// revés entera y se desplaza al contrario de sus normales (`Report.orientationInverted`). La topología no cambia: mismos
-/// índices en el mismo orden; solo se mueven posiciones. Los vértices repetidos en la misma posición (costuras de UV,
-/// STL sin indexar) se mueven juntos, sin abrir grietas. Determinista.
+/// It assumes the mesh is oriented outward (`MeshRepair` guarantees it). If it is closed and its volume comes out negative,
+/// it is entirely inside out and is offset opposite to its normals (`Report.orientationInverted`). The topology does not
+/// change: same indices in the same order; only positions move. Vertices repeated at the same position (UV seams, unindexed
+/// STL) move together, without opening cracks. Deterministic.
 public enum SurfaceOffset {
     public struct Options: Sendable {
-        /// Tope del desplazamiento de un vértice: |d| ≤ factor × |distance| (mínimo 1). El inglete de un filo crece sin
-        /// límite (distance / sen(θ/2)); por encima del tope se recorta, conservando la dirección.
+        /// Cap on a vertex's displacement: |d| ≤ factor × |distance| (minimum 1). The miter of a knife edge grows without
+        /// limit (distance / sin(θ/2)); above the cap it is clipped, keeping the direction.
         public var maxDisplacementFactor = 3.0
-        /// Caras que se tocan en un vértice con normales a menos de este ángulo son la misma superficie (se promedian y el
-        /// vértice se mueve por la normal); por encima es una arista viva y el vértice se mueve a inglete.
+        /// Faces touching at a vertex with normals within this angle are the same surface (they are averaged and the vertex
+        /// moves along the normal); above it, it is a sharp edge and the vertex moves mitered.
         public var featureAngleDegrees = 30.0
-        /// Los vértices de bordes abiertos se mueven igual, con las caras que tienen; `false` los deja quietos.
+        /// Vertices on open borders move the same way, with the faces they have; `false` leaves them still.
         public var moveBoundaryVertices = true
 
         public init() {}
     }
 
     public struct Report: Codable, Sendable, Equatable {
-        /// Distancia pedida, en unidades de la malla (< 0 = hacia dentro del material).
+        /// Requested distance, in mesh units (< 0 = into the material).
         public var distance: Double
-        /// Vértices de la malla que cambiaron de posición.
+        /// Mesh vertices that changed position.
         public var movedVertices: Int
-        /// Vértices cuyo inglete pasaba del tope y se recortó (filos, picos de ruido).
+        /// Vertices whose miter exceeded the cap and was clipped (knife edges, noise spikes).
         public var cappedVertices: Int
-        /// Vértices sobre bordes abiertos. Con `moveBoundaryVertices` (por defecto) se mueven igual, pero solo con las caras
-        /// que existen: junto a un hueco el resultado es menos fiable. Con `false`, se quedan donde estaban.
+        /// Vertices on open borders. With `moveBoundaryVertices` (the default) they move the same way, but only with the
+        /// faces that exist: next to a hole the result is less reliable. With `false`, they stay where they were.
         public var skippedBoundaryVertices: Int
-        /// Volumen antes y después si la malla es cerrada (cada arista en dos triángulos); si no, `nil`.
+        /// Volume before and after if the mesh is closed (every edge in two triangles); otherwise, `nil`.
         public var volumeBefore: Double?
         public var volumeAfter: Double?
-        /// Mayor desplazamiento aplicado a un vértice.
+        /// Largest displacement applied to a vertex.
         public var maxDisplacement: Double
-        /// La malla era cerrada con las normales hacia dentro (volumen negativo): se desplazó al contrario de sus normales
-        /// para que `distance` siga contando hacia fuera del material.
+        /// The mesh was closed with the normals inward (negative volume): it was offset opposite to its normals so that
+        /// `distance` still counts outward from the material.
         public var orientationInverted: Bool
     }
 
-    /// Autovalor mínimo (los pesos de las superficies suman 1) para resolver una dirección con las caras; por debajo se
-    /// toma de la normal del vértice. Una arista de 30° entre dos superficies de peso parecido da 0,07; ruido que separa
-    /// una superficie en trozos casi coplanarios, del orden de 1e-4.
+    /// Minimum eigenvalue (the surface weights add up to 1) to solve a direction with the faces; below it, it is taken from
+    /// the vertex normal. A 30° edge between two surfaces of similar weight gives 0.07; noise that splits a surface into
+    /// nearly coplanar pieces, on the order of 1e-4.
     static let minEigenvalue = 0.01
 
-    /// Autovalores y autovectores de una simétrica 3×3 (Jacobi cíclico, sin reservar memoria).
+    /// Eigenvalues and eigenvectors of a symmetric 3×3 (cyclic Jacobi, without allocating memory).
     static func symmetricEigen(_ matrix: simd_double3x3) -> (values: SIMD3<Double>, vectors: simd_double3x3) {
         var a = matrix
         var v = matrix_identity_double3x3
@@ -75,7 +74,7 @@ public enum SurfaceOffset {
                 let theta = (a[q][q] - a[p][p]) / (2 * apq)
                 let t = (theta >= 0 ? 1.0 : -1.0) / (abs(theta) + (theta * theta + 1).squareRoot())
                 let c = 1 / (t * t + 1).squareRoot(), s = t * c
-                // Rotación P, con r[columna][fila]: P_pp = P_qq = c, P_pq = s, P_qp = −s (Numerical Recipes).
+                // Rotation P, with r[column][row]: P_pp = P_qq = c, P_pq = s, P_qp = −s (Numerical Recipes).
                 var r = matrix_identity_double3x3
                 r[p][p] = c
                 r[q][q] = c
@@ -112,8 +111,8 @@ public enum SurfaceOffset {
         for v in 0..<stars.count {
             let corners = stars.cornerRange(v)
             guard !corners.isEmpty, options.moveBoundaryVertices || !boundary[v] else { continue }
-            // Normal y ángulo de cada cara en el vértice. Pesar por ángulo (y no por área) hace la normal independiente de
-            // cómo esté triangulada cada superficie.
+            // Normal and angle of each face at the vertex. Weighting by angle (and not by area) makes the normal
+            // independent of how each surface is triangulated.
             faces.removeAll(keepingCapacity: true)
             var vertexNormal = SIMD3<Double>.zero
             for c in corners {
@@ -132,7 +131,7 @@ public enum SurfaceOffset {
             let normalLength = simd_length(vertexNormal)
             vertexNormal = normalLength > 1e-12 ? vertexNormal / normalLength : .zero
 
-            // Superficies: cada cara se une a la superficie de normal media más parecida si está dentro del ángulo.
+            // Surfaces: each face joins the surface with the most similar mean normal if it is within the angle.
             clusters.removeAll(keepingCapacity: true)
             for f in faces {
                 var best = -1, bestDot = cosFeature
@@ -154,9 +153,9 @@ public enum SurfaceOffset {
             if clusters.count == 1 {
                 d = target * clusters[0].mean
             } else {
-                // M = Σ w m mᵀ, b = Σ w distance m (pesos que suman 1). Cada dirección propia de M que las superficies fijan
-                // bien se resuelve exacta; las que apenas fijan (autovalor pequeño: la dirección de una arista, o normales
-                // casi coplanarias por ruido) toman la solución por la normal del vértice.
+                // M = Σ w m mᵀ, b = Σ w distance m (weights that add up to 1). Each eigendirection of M that the surfaces
+                // fix well is solved exactly; those they barely fix (small eigenvalue: the direction of an edge, or normals
+                // nearly coplanar because of noise) take the solution along the vertex normal.
                 let total = clusters.reduce(0) { $0 + $1.weight }
                 var m = simd_double3x3(0)
                 var b = SIMD3<Double>.zero
@@ -202,13 +201,13 @@ public enum SurfaceOffset {
     }
 }
 
-// MARK: - Rasgos tras desplazar o escalar
+// MARK: - Features after offsetting or scaling
 
 extension MeshFeatures {
-    /// Los mismos rasgos tras `SurfaceOffset.apply(…, distance:)`: cada plano se desplaza `distance` por su normal; los
-    /// agujeros pierden `distance` de radio y los resaltes lo ganan (con `distance` < 0, los agujeros crecen). Conserva los
-    /// IDs, así que las cotas y los `diameterTargets` de `FeatureSnap` siguen valiendo sin volver a extraer (otra extracción
-    /// podría numerarlos distinto). Áreas, planitud y longitudes no se recalculan.
+    /// The same features after `SurfaceOffset.apply(…, distance:)`: each plane moves `distance` along its normal; holes
+    /// lose `distance` of radius and bosses gain it (with `distance` < 0, holes grow). Keeps the IDs, so the dimensions and
+    /// `FeatureSnap`'s `diameterTargets` remain valid without extracting again (another extraction could number them
+    /// differently). Areas, flatness and lengths are not recomputed.
     public func offset(by distance: Double) -> MeshFeatures {
         var f = self
         for i in f.planes.indices {
@@ -225,7 +224,7 @@ extension MeshFeatures {
         return f
     }
 
-    /// Los mismos rasgos tras escalar la malla `factor` veces respecto a `center` (mismos IDs).
+    /// The same features after scaling the mesh by `factor` about `center` (same IDs).
     public func scaled(by factor: Double, about center: SIMD3<Double>) -> MeshFeatures {
         var f = self
         for i in f.planes.indices {
@@ -248,21 +247,21 @@ extension MeshFeatures {
 
 @inline(__always) func vector3(_ v: SIMD3<Double>) -> Vector3 { Vector3(x: v.x, y: v.y, z: v.z) }
 
-// MARK: - Estrellas de vértice
+// MARK: - Vertex stars
 
-/// Vértices soldados por posición idéntica (costuras de UV, STL sin indexar) y, por cada uno, las esquinas de triángulo
-/// que lo tocan, en arrays planos (CSR). Lo comparten `SurfaceOffset` y `FeatureSnap`: con 2 M de triángulos no hay
-/// diccionarios ni arrays de arrays, y todo es O(n).
+/// Vertices welded by identical position (UV seams, unindexed STL) and, for each one, the triangle corners touching it, in
+/// flat arrays (CSR). Shared by `SurfaceOffset` and `FeatureSnap`: with 2 M triangles there are no dictionaries or arrays
+/// of arrays, and everything is O(n).
 struct VertexStars {
-    /// Vértice soldado de cada vértice original (los no finitos quedan solos).
+    /// Welded vertex of each original vertex (non-finite ones stay alone).
     let weld: [Int32]
-    /// Posición de cada vértice soldado.
+    /// Position of each welded vertex.
     let positions: [SIMD3<Float>]
-    /// Un triángulo por triángulo de la malla, en el mismo orden, con índices soldados (los inválidos, a cero).
+    /// One triangle per mesh triangle, in the same order, with welded indices (invalid ones, zeroed).
     let tris: [SIMD3<UInt32>]
-    /// Índices en rango, vértices finitos y tres vértices soldados distintos. Solo estos entran en las estrellas.
+    /// Indices in range, finite vertices and three distinct welded vertices. Only these go into the stars.
     let usable: [Bool]
-    /// Esquinas `3·t + k` del vértice soldado `v`: `corners[first[v]..<first[v + 1]]`.
+    /// Corners `3·t + k` of welded vertex `v`: `corners[first[v]..<first[v + 1]]`.
     let first: [Int32]
     let corners: [Int32]
 
@@ -272,7 +271,7 @@ struct VertexStars {
 
     init(_ mesh: TriangleMesh) {
         let n = mesh.positions.count
-        // Tabla hash de direccionamiento abierto sobre las posiciones (−0 y +0 cuentan como la misma).
+        // Open-addressing hash table over the positions (−0 and +0 count as the same).
         var capacity = 16
         while capacity < 2 * n { capacity <<= 1 }
         let mask = capacity - 1
@@ -349,8 +348,8 @@ struct VertexStars {
         return h ^ (h >> 31)
     }
 
-    /// Vértices sobre un borde abierto y si la malla es cerrada. Cada arista interior aparece en exactamente dos
-    /// triángulos de la estrella de cada extremo: un vecino que sale una vez es borde; tres o más, arista no-manifold.
+    /// Vertices on an open border and whether the mesh is closed. Each interior edge appears in exactly two triangles of
+    /// the star of each end: a neighbor that comes up once is a border; three or more, a non-manifold edge.
     func boundaryFlags() -> (boundary: [Bool], closed: Bool) {
         var boundary = [Bool](repeating: false, count: count)
         var closed = true, any = false
@@ -382,7 +381,7 @@ struct VertexStars {
         return (boundary, closed && any)
     }
 
-    /// Volumen con signo de los triángulos utilizables con las posiciones soldadas `p`, respecto al centro de su caja.
+    /// Signed volume of the usable triangles with the welded positions `p`, relative to the center of their box.
     func signedVolume(_ p: [SIMD3<Float>]) -> Double {
         var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
         for t in tris.indices where usable[t] {

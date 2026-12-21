@@ -2,46 +2,46 @@ import Foundation
 import simd
 import ScanCore
 
-/// Cuánto «infla» RealityKit la superficie, medido donde la verdad se conoce sin calibre: la hoja de calibración.
+/// How much RealityKit "inflates" the surface, measured where the truth is known without calipers: the calibration sheet.
 ///
-/// Los marcadores dan el plano real del papel (triangulados desde las fotos, no desde la malla). La malla reconstruida
-/// suele incluir un trozo de hoja alrededor de la pieza; su altura sobre ese plano es el desplazamiento de la superficie
-/// hacia fuera. Positivo = superficie inflada (todas las cotas exteriores salen más grandes y los agujeros más pequeños).
+/// The markers give the actual plane of the paper (triangulated from the photos, not from the mesh). The reconstructed mesh
+/// usually includes a piece of sheet around the part; its height above that plane is the outward offset of the surface.
+/// Positive = swollen surface (all outer dimensions come out larger and holes smaller).
 public enum SurfaceBias {
     public struct Measurement: Codable, Sendable, Equatable {
-        /// Desplazamiento mediano de la superficie reconstruida hacia fuera, en mm (positivo = inflada).
+        /// Median outward offset of the reconstructed surface, in mm (positive = swollen).
         public var millimeters: Double
-        /// Dispersión robusta (1,4826 · MAD), mm.
+        /// Robust spread (1.4826 · MAD), mm.
         public var spreadMillimeters: Double
-        /// Área de hoja medida, mm².
+        /// Sheet area measured, mm².
         public var areaSquareMillimeters: Double
         public var triangles: Int
-        /// De dónde sale: "hoja".
+        /// Where it comes from: "sheet".
         public var source: String
-        /// Malla y escala con que se midió (para saber si sigue valiendo).
+        /// Mesh and scale it was measured with (to know whether it is still valid).
         public var meshModified: Date?
         public var scaleFactor: Double
         public var measuredAt: Date
     }
 
     public struct Options: Sendable {
-        /// Solo triángulos a menos de esto del plano del papel (mm).
+        /// Only triangles closer than this to the paper plane (mm).
         public var maxHeight = 2.0
-        /// Ángulo máximo entre la normal del triángulo y la del papel.
+        /// Maximum angle between the triangle normal and the paper's.
         public var maxTiltDegrees = 25.0
-        /// Margen alrededor de la huella de la pieza (mm): el pie de la pieza se funde con la hoja.
+        /// Margin around the part footprint (mm): the foot of the part blends into the sheet.
         public var footprintMargin = 6.0
-        /// Margen junto al borde de la malla (mm): donde RealityKit corta la caja a reconstruir, el papel se deshilacha.
+        /// Margin along the mesh border (mm): where RealityKit cuts the box to reconstruct, the paper frays.
         public var edgeMargin = 6.0
-        /// Altura sobre el papel a partir de la cual un vértice es «pieza» (mm).
+        /// Height above the paper from which a vertex is "part" (mm).
         public var partHeight = 1.5
-        /// Mínimo de área medida para fiarse (mm²): ~4 × 4 cm.
+        /// Minimum measured area to trust it (mm²): ~4 × 4 cm.
         public var minArea = 1500.0
         public var minTriangles = 150
         public init() {}
     }
 
-    /// Mide sobre la malla cruda (coordenadas del modelo, antes del recorte) con la estimación de la hoja.
+    /// Measures on the raw mesh (model coordinates, before cropping) with the sheet estimate.
     public static func fromSheet(mesh: TriangleMesh, estimate: MarkerScaleEstimate, options: Options = Options()) -> Measurement? {
         let k = 1000 * estimate.factor
         guard k > 0, estimate.sheetTranslationMillimeters.count == 3, estimate.residualRMSMillimeters < 3,
@@ -52,7 +52,7 @@ public enum SurfaceBias {
         func toSheet(_ p: SIMD3<Float>) -> SIMD3<Double> { rotation.act(k * SIMD3<Double>(p)) + t }
         let up = simd_normalize(rotation.inverse.act(SIMD3<Double>(0, 0, 1)))
 
-        // Huella de la pieza en planta (celdas de 2 mm), con margen.
+        // Part footprint seen from above (2 mm cells), with margin.
         let cell = 2.0
         func key(_ q: SIMD3<Double>) -> SIMD2<Int32> { SIMD2(Int32((q.x / cell).rounded(.down)), Int32((q.y / cell).rounded(.down))) }
         var part = Set<SIMD2<Int32>>()
@@ -67,7 +67,7 @@ public enum SurfaceBias {
             for dx in -r...r { for dy in -r...r where dx * dx + dy * dy <= r * r { footprint.insert(c &+ SIMD2(dx, dy)) } }
         }
 
-        // Borde de la malla (aristas de un solo triángulo), con margen.
+        // Mesh border (edges with a single triangle), with margin.
         var edgeCount: [UInt64: UInt8] = [:]
         for tIndex in 0..<mesh.triangleCount {
             let i = mesh.indices[3 * tIndex], j = mesh.indices[3 * tIndex + 1], l = mesh.indices[3 * tIndex + 2]
@@ -82,7 +82,7 @@ public enum SurfaceBias {
             for dx in -er...er { for dy in -er...er where dx * dx + dy * dy <= er * er { footprint.insert(c &+ SIMD2(dx, dy)) } }
         }
 
-        // Dentro del papel (lo común a A4 y Carta: 210 × 279 mm, con margen) y fuera de la huella.
+        // Inside the paper (what A4 and Letter have in common: 210 × 279 mm, with margin) and outside the footprint.
         let halfW = 105.0 - 4, halfH = 139.7 - 4
         let minCos = cos(options.maxTiltDegrees * .pi / 180)
         var samples: [(h: Double, w: Double)] = []
@@ -91,7 +91,7 @@ public enum SurfaceBias {
             let cross = SIMD3<Double>(simd_cross(b - a, c - a))
             let len = simd_length(cross)
             guard len > 0 else { continue }
-            // La orientación de la hoja en la malla da igual: «fuera» del papel es siempre hacia arriba.
+            // The orientation of the sheet in the mesh does not matter: "out" of the paper is always upward.
             guard abs(simd_dot(cross / len, up)) >= minCos else { continue }
             let q = toSheet((a + b + c) / 3)
             guard abs(q.z) < options.maxHeight, abs(q.x) < halfW, abs(q.y) < halfH, !footprint.contains(key(q)) else { continue }
@@ -102,7 +102,7 @@ public enum SurfaceBias {
         let median = weightedMedian(samples)
         let mad = weightedMedian(samples.map { (abs($0.h - median), $0.w) })
         return Measurement(millimeters: median, spreadMillimeters: 1.4826 * mad, areaSquareMillimeters: area,
-                           triangles: samples.count, source: "hoja", meshModified: nil, scaleFactor: estimate.factor,
+                           triangles: samples.count, source: "sheet", meshModified: nil, scaleFactor: estimate.factor,
                            measuredAt: Date())
     }
 
@@ -117,16 +117,16 @@ public enum SurfaceBias {
         return sorted.last?.h ?? 0
     }
 
-    // MARK: - Por sesión (con caché en exports/surface_bias.json)
+    // MARK: - Per session (cached in exports/surface_bias.json)
 
     nonisolated(unsafe) private static var withoutPaper: Set<String> = []
     private static let withoutPaperLock = NSLock()
 
     public static func url(for folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "surface_bias.json") }
 
-    /// La medida guardada si sigue valiendo para la malla y la escala de hoja actuales; si no, la recalcula.
-    /// `nil` sin hoja, sin malla o sin bastante hoja reconstruida.
-    /// - Parameter rawMesh: la malla cruda ya leída, para no volver a leer el OBJ.
+    /// The saved measurement if it is still valid for the current mesh and sheet scale; otherwise, recomputes it. `nil`
+    /// without a sheet, without a mesh or without enough reconstructed sheet.
+    /// - Parameter rawMesh: the raw mesh already read, so as not to read the OBJ again.
     public static func measure(folder: SessionFolder, rawMesh: TriangleMesh? = nil) -> Measurement? {
         guard let manifest = try? folder.readManifest(), let estimate = manifest.markerScale,
               let objURL = ReconOutputs.objURL(for: folder) else { return nil }
@@ -136,7 +136,7 @@ public enum SurfaceBias {
            cached.meshModified == modified, cached.scaleFactor == estimate.factor {
             return cached
         }
-        // «No hay bastante hoja reconstruida» también se recuerda: si no, cada consulta volvía a leer la malla entera.
+        // "Not enough reconstructed sheet" is also remembered: otherwise, every query read the whole mesh again.
         let key = "\(objURL.path)|\(modified?.timeIntervalSince1970 ?? 0)|\(estimate.factor)"
         if withoutPaperLock.withLock({ withoutPaper.contains(key) }) { return nil }
         guard let mesh = rawMesh ?? (try? OBJReader.read(url: objURL, includeTexturing: false))?.mesh,

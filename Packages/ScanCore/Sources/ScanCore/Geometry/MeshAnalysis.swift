@@ -1,17 +1,17 @@
 import Foundation
 import simd
 
-/// Topología de una malla: huecos, piezas sueltas, bordes problemáticos y volumen.
-/// Las medidas salen en las unidades de la malla (en el informe se usa la malla ya en mm, en el sistema del STL).
+/// Topology of a mesh: holes, loose pieces, problematic edges and volume. Measurements are in mesh units (the report uses
+/// the mesh already in mm, in the STL frame).
 public struct MeshAnalysis: Codable, Sendable, Equatable {
     public struct Hole: Codable, Sendable, Equatable {
         public var id: String
         public var edgeCount: Int
         public var perimeter: Double
-        /// Área aproximada del hueco (polígono del borde, método de Newell).
+        /// Approximate area of the hole (border polygon, Newell's method).
         public var area: Double
         public var centroid: Vector3
-        /// Normal aproximada del borde (hacia fuera si la malla está bien orientada).
+        /// Approximate normal of the border (outward if the mesh is well oriented).
         public var normal: Vector3
     }
 
@@ -22,7 +22,7 @@ public struct MeshAnalysis: Codable, Sendable, Equatable {
         public var boundsMin: Vector3
         public var boundsMax: Vector3
         public var isMain: Bool
-        /// Pieza suelta pequeña (< 2 % del área de la principal): típico ruido de reconstrucción.
+        /// Small loose piece (< 2% of the main one's area): typical reconstruction noise.
         public var isFloater: Bool
     }
 
@@ -35,7 +35,7 @@ public struct MeshAnalysis: Codable, Sendable, Equatable {
     public var holes: [Hole]
     public var components: [Component]
     public var surfaceArea: Double
-    /// Solo si la malla es cerrada (sin bordes ni aristas no-manifold).
+    /// Only if the mesh is closed (no borders or non-manifold edges).
     public var volume: Double?
     public var isWatertight: Bool
     public var boundsMin: Vector3
@@ -43,8 +43,8 @@ public struct MeshAnalysis: Codable, Sendable, Equatable {
 }
 
 public enum MeshAnalyzer {
-    /// - Parameter weldTolerance: distancia por debajo de la cual dos vértices se consideran el mismo
-    ///   (las costuras de UV duplican posiciones y se confundirían con huecos). Por defecto, 1e-5 de la diagonal.
+    /// - Parameter weldTolerance: distance below which two vertices are considered the same (UV seams duplicate positions
+    ///   and would be mistaken for holes). By default, 1e-5 of the diagonal.
     public static func analyze(_ input: TriangleMesh, weldTolerance: Double? = nil) -> MeshAnalysis {
         let b = input.bounds
         let diagonal = Double(simd_length(b.max - b.min))
@@ -52,7 +52,7 @@ public enum MeshAnalyzer {
         let n = mesh.triangleCount
         let p = mesh.positions.map { SIMD3<Double>($0) }
 
-        // Aristas: clave (min, max) → número de triángulos; aristas dirigidas para encadenar bordes.
+        // Edges: key (min, max) → number of triangles; directed edges to chain borders.
         var edgeCount: [UInt64: Int] = [:]
         edgeCount.reserveCapacity(n * 3 / 2)
         var degenerate = 0
@@ -61,8 +61,8 @@ public enum MeshAnalyzer {
         for t in 0..<n {
             let i0 = mesh.indices[3 * t], i1 = mesh.indices[3 * t + 1], i2 = mesh.indices[3 * t + 2]
             let a = p[Int(i0)], bb = p[Int(i1)], c = p[Int(i2)]
-            // Sin topología solo quedan los triángulos con vértices repetidos. Una astilla de área nula con tres
-            // vértices distintos sí une aristas: si no se contaran, una malla cerrada parecería tener huecos.
+            // Only triangles with repeated vertices are left without topology. A zero-area sliver with three distinct
+            // vertices does join edges: if they were not counted, a closed mesh would appear to have holes.
             if i0 == i1 || i1 == i2 || i0 == i2 { degenerate += 1; continue }
             let cr = simd_cross(bb - a, c - a)
             let triArea = simd_length(cr) / 2
@@ -77,7 +77,7 @@ public enum MeshAnalyzer {
         let boundary = edgeCount.filter { $0.value == 1 }
         let nonManifold = edgeCount.values.filter { $0 > 2 }.count
 
-        // Bordes dirigidos según el giro del triángulo, para recorrer cada hueco como un bucle.
+        // Borders directed according to the triangle winding, to walk each hole as a loop.
         var next: [UInt32: [UInt32]] = [:]
         for t in 0..<n {
             let tri = [mesh.indices[3 * t], mesh.indices[3 * t + 1], mesh.indices[3 * t + 2]]
@@ -113,7 +113,7 @@ public enum MeshAnalyzer {
                 }
                 let centroid = pts.reduce(.zero, +) / Double(pts.count)
                 let nl = simd_length(newell)
-                // El borde de un hueco gira al revés que la superficie: se invierte para que apunte hacia fuera.
+                // A hole's border winds opposite to the surface: it is reversed so that it points outward.
                 let normal = nl > 0 ? -newell / nl : SIMD3<Double>(0, 0, 0)
                 holes.append(MeshAnalysis.Hole(id: "", edgeCount: loop.count, perimeter: perimeter, area: nl / 2,
                                                centroid: Vector3(x: centroid.x, y: centroid.y, z: centroid.z),
@@ -123,7 +123,7 @@ public enum MeshAnalyzer {
         holes.sort { $0.perimeter > $1.perimeter }
         for i in holes.indices { holes[i].id = "H\(i + 1)" }
 
-        // Componentes conexas por vértices compartidos (unión-búsqueda).
+        // Connected components by shared vertices (union-find).
         var parent = Array(0..<mesh.positions.count)
         func find(_ x: Int) -> Int {
             var r = x
@@ -148,7 +148,7 @@ public enum MeshAnalyzer {
             for x in v { a.lo = simd_min(a.lo, x); a.hi = simd_max(a.hi, x) }
             acc[r] = a
         }
-        // Desempate fijo: con áreas iguales, el orden de un Dictionary cambiaría los ids K2/K3 entre ejecuciones.
+        // Fixed tie-break: with equal areas, a Dictionary's order would change the K2/K3 ids between runs.
         let sorted = acc.values.sorted {
             if $0.area != $1.area { return $0.area > $1.area }
             if $0.count != $1.count { return $0.count > $1.count }
@@ -179,7 +179,7 @@ public enum MeshAnalyzer {
         )
     }
 
-    /// Une vértices a menos de `tolerance` (rejilla espacial) y reindexa los triángulos.
+    /// Merges vertices closer than `tolerance` (spatial grid) and reindexes the triangles.
     public static func welded(_ mesh: TriangleMesh, tolerance: Double) -> TriangleMesh {
         var cells: [SIMD3<Int64>: [UInt32]] = [:]
         var positions: [SIMD3<Float>] = []

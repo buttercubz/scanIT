@@ -2,19 +2,20 @@ import Foundation
 import os
 import Security
 
-/// Entrada y salida estándar del servidor MCP. Las peticiones se atienden a la vez (una señal o una cancelación no esperan a la
-/// herramienta en marcha), y si ReconStudio se actualiza con la conversación abierta, el servidor se cambia solo por el nuevo.
+/// Standard input and output of the MCP server. Requests are served concurrently (a ping or a cancellation does not wait
+/// for the running tool), and if ReconStudio updates while the conversation is open, the server swaps itself for the new
+/// one.
 enum MCPStdio {
     private static let output = NSLock()
     static func send(_ line: String) { output.withLock { FileHandle.standardOutput.write(Data((line + "\n").utf8)) } }
 
-    /// Peticiones en marcha, por su `id`.
+    /// Requests in progress, by their `id`.
     final class InFlight: @unchecked Sendable {
         private let lock = NSLock()
         private var tasks: [String: Task<Void, Never>] = [:]
         private var waiting = 0
 
-        /// Una línea leída que aún no se ha repartido.
+        /// A line that has been read but not yet dispatched.
         func received() { lock.withLock { waiting += 1 } }
         func dispatched() { lock.withLock { waiting -= 1 } }
 
@@ -32,7 +33,7 @@ enum MCPStdio {
         var all: [Task<Void, Never>] { lock.withLock { Array(tasks.values) } }
     }
 
-    /// Reparte una línea. Vuelve enseguida: la respuesta sale por `send` cuando esté.
+    /// Dispatches a line. Returns right away: the response goes out through `send` when ready.
     static func dispatch(_ line: String, to server: MCPServer, _ inFlight: InFlight, send: @escaping @Sendable (String) -> Void) async {
         guard let message = try? JSONValue.parse(Data(line.utf8)) else {
             if let answer = await server.handle(line: line) { send(answer) }
@@ -45,14 +46,15 @@ enum MCPStdio {
         }
         guard let id = message["id"], id != .null else { return }
         inFlight.start(MCPServer.encode(id)) {
-            // A lo cancelado no se contesta.
+            // What was cancelled is not answered.
             if let answer = await server.answer(message), !Task.isCancelled { send(answer) }
         }
     }
 
     static func serve(root: URL) async {
-        FileHandle.standardError.write(Data("scanIT mcp · biblioteca: \(root.path)\n".utf8))
-        // Lo primero: con qué programa se arrancó. Mirarlo más tarde sería compararse con el que ya lo sustituyó.
+        FileHandle.standardError.write(Data("scanIT mcp · library: \(root.path)\n".utf8))
+        // First thing: which program it was started with. Looking later would mean comparing against the one that already
+        // replaced it.
         _ = Relay.shared
         let server = MCPServer(root: root, notify: send), inFlight = InFlight()
         if let handover = Relay.received() { await server.resume(handover) }
@@ -71,7 +73,7 @@ enum MCPStdio {
             await dispatch(line, to: server, inFlight, send: send)
             inFlight.dispatched()
         }
-        // Se cerró la entrada: se acaba lo que esté casi hecho, sin alargarlo.
+        // Input was closed: finish whatever is almost done, without dragging it out.
         let pending = inFlight.all
         guard !pending.isEmpty else { return }
         await withTaskGroup(of: Void.self) { group in
@@ -83,7 +85,8 @@ enum MCPStdio {
         }
     }
 
-    /// Lee líneas hasta que se cierra la entrada. `idle` se llama cuando lleva unos segundos sin llegar nada y no queda nada a medias.
+    /// Reads lines until input is closed. `idle` is called when nothing has arrived for a few seconds and nothing is left
+    /// half done.
     static func read(from fd: Int32 = STDIN_FILENO, every seconds: Double = 4, into line: (String) -> Void, idle: () -> Void) {
         var buffer = Data(), chunk = [UInt8](repeating: 0, count: 1 << 16)
         while true {
@@ -114,8 +117,9 @@ enum MCPStdio {
     }
 }
 
-/// El relevo: cuando el programa de este servidor cambia en el disco (se instaló otra versión), el proceso se convierte en el
-/// nuevo sin soltar la conversación. Antes había que cerrar la conversación con la IA y abrir otra para tener las novedades.
+/// The handover: when this server's program changes on disk (another version was installed), the process turns into the new
+/// one without dropping the conversation. Before, you had to close the conversation with the AI and open another to get the
+/// new features.
 struct Relay {
     struct Stamp: Equatable {
         var inode: UInt64
@@ -134,7 +138,7 @@ struct Relay {
 
     let path: String
     private let original: Stamp?
-    /// Lo visto la última vez: mientras se copia la app, el archivo sigue cambiando.
+    /// What was seen last time: while the app is being copied, the file keeps changing.
     private var candidate: Stamp?
 
     init(path: String) {
@@ -142,7 +146,7 @@ struct Relay {
         original = Stamp(path)
     }
 
-    /// Hay otra versión, entera (igual dos veces seguidas) y con la firma en regla.
+    /// There is another version, complete (same twice in a row) and with a valid signature.
     mutating func isUpdated(valid: (String) -> Bool = Self.isSigned) -> Bool {
         guard let original, let now = Stamp(path), now != original else { candidate = nil; return false }
         guard now == candidate else { candidate = now; return false }
@@ -150,7 +154,7 @@ struct Relay {
     }
 
     static func isSigned(_ path: String) -> Bool {
-        // La app entera si está dentro de una; si no, el ejecutable suelto.
+        // The whole app if it is inside one; otherwise the standalone executable.
         let app = path.range(of: ".app/Contents/MacOS/").map { String(path[..<$0.lowerBound]) + ".app" }
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: app ?? path) as CFURL, [], &code) == errSecSuccess, let code else { return false }
@@ -159,7 +163,7 @@ struct Relay {
 
     mutating func passOnIfUpdated(_ server: MCPServer) {
         guard isUpdated() else { return }
-        // Desde el hilo que lee: nadie más está leyendo la entrada, así que no se pierde nada.
+        // From the reading thread: nobody else is reading the input, so nothing is lost.
         let done = DispatchSemaphore(value: 0)
         nonisolated(unsafe) var handover: MCPServer.Handover?
         Task.detached { handover = await server.handover; done.signal() }
@@ -167,7 +171,7 @@ struct Relay {
         guard let handover, let data = try? JSONEncoder().encode(handover) else { return }
         setenv(Self.variable, String(decoding: data, as: UTF8.self), 1)
         execv(path, CommandLine.unsafeArgv)
-        // No se pudo: sigue este, que funciona igual que antes.
+        // It failed: this one carries on, working just as before.
         unsetenv(Self.variable)
         candidate = nil
     }

@@ -1,11 +1,11 @@
 import Foundation
 import simd
 
-/// Intersección rayo–malla con BVH. Se usa para elegir los 2 puntos de calibración en el visor
-/// y para comparar miles de rayos de profundidad LiDAR con la malla reconstruida.
+/// Ray–mesh intersection with a BVH. Used to pick the 2 calibration points in the viewer and to compare thousands of LiDAR
+/// depth rays with the reconstructed mesh.
 public final class RayMesh: Sendable {
     public struct Hit: Sendable, Equatable {
-        /// Parámetro del rayo: `punto = origen + distancia × dirección` (en unidades de `direction`).
+        /// Ray parameter: `point = origin + distance × direction` (in units of `direction`).
         public var distance: Float
         public var point: SIMD3<Float>
         public var triangle: Int
@@ -14,9 +14,9 @@ public final class RayMesh: Sendable {
     private struct Node: Sendable {
         var lo: SIMD3<Float>
         var hi: SIMD3<Float>
-        /// Hoja: primer triángulo en `order`; interno: índice del hijo izquierdo (el derecho es `left + 1`).
+        /// Leaf: first triangle in `order`; internal: index of the left child (the right one is `left + 1`).
         var start: Int32
-        /// > 0 en hojas.
+        /// > 0 on leaves.
         var count: Int32
     }
 
@@ -45,7 +45,7 @@ public final class RayMesh: Sendable {
             nodes.append(Node(lo: .zero, hi: .zero, start: 0, count: 0))
         } else {
             nodes.append(Node(lo: .zero, hi: .zero, start: 0, count: 0))
-            // Construcción iterativa: (nodo, inicio, fin).
+            // Iterative construction: (node, start, end).
             var stack: [(Int, Int, Int)] = [(0, 0, n)]
             while let (nodeIndex, start, end) = stack.popLast() {
                 var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
@@ -62,7 +62,7 @@ public final class RayMesh: Sendable {
                     nodes[nodeIndex] = Node(lo: lo, hi: hi, start: Int32(start), count: Int32(end - start))
                     continue
                 }
-                // Partición por el punto medio espacial; si queda un lado vacío, por mediana.
+                // Split at the spatial midpoint; if one side ends up empty, by the median.
                 let split = (cLo[axis] + cHi[axis]) / 2
                 var mid = start
                 for k in start..<end where centroids[Int(order[k])][axis] < split {
@@ -85,11 +85,11 @@ public final class RayMesh: Sendable {
         self.order = order
     }
 
-    /// Intersección más cercana con `distance` en `[minDistance, maxDistance]`. Doble cara.
+    /// Closest intersection with `distance` in `[minDistance, maxDistance]`. Double-sided.
     public func intersect(origin: SIMD3<Float>, direction: SIMD3<Float>,
                           minDistance: Float = 1e-6, maxDistance: Float = .greatestFiniteMagnitude) -> Hit? {
         guard mesh.triangleCount > 0 else { return nil }
-        // Evita 0 × ∞ = NaN en el test de cajas cuando una componente de la dirección es 0.
+        // Avoids 0 × ∞ = NaN in the box test when a component of the direction is 0.
         func safeInverse(_ x: Float) -> Float { 1 / (x == 0 ? Float.leastNormalMagnitude : x) }
         let invDir = SIMD3<Float>(safeInverse(direction.x), safeInverse(direction.y), safeInverse(direction.z))
         var best: Hit?

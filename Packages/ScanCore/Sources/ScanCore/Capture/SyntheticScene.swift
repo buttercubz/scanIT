@@ -10,27 +10,27 @@ import UIKit
 import AppKit
 #endif
 
-/// Escena sintética con verdad de terreno: una pieza texturizada de tamaño conocido (la "piedra" o una escuadra
-/// mecánica), opcionalmente apoyada sobre la hoja de calibración. La usan `scanit synth` (sesiones de prueba en el Mac)
-/// y la cámara simulada de CaptureApp en el simulador de iOS, donde no hay cámara real (siempre con la piedra).
+/// Synthetic scene with ground truth: a textured part of known size (the "rock" or a mechanical bracket), optionally
+/// resting on the calibration sheet. Used by `scanit synth` (test sessions on the Mac) and by CaptureApp's simulated camera
+/// in the iOS simulator, where there is no real camera (always with the rock).
 public final class SyntheticScene: @unchecked Sendable {
-    /// Pieza de la escena.
+    /// Part of the scene.
     public enum Part: String, Codable, Sendable, CaseIterable {
-        /// Canto rodado texturizado: superficie orgánica (la de siempre).
+        /// Textured river pebble: organic surface (the usual one).
         case rock
-        /// Escuadra mecánica (`SyntheticBracket`): caras planas, un agujero pasante y un saliente cilíndrico.
+        /// Mechanical bracket (`SyntheticBracket`): flat faces, a through hole and a cylindrical boss.
         case bracket
     }
 
     public struct Options: Sendable {
         public var part: Part = .rock
-        /// Radio nominal de la piedra en metros (solo `.rock`).
+        /// Nominal radius of the rock in meters (`.rock` only).
         public var radius: Float = 0.06
-        /// Medidas de la escuadra (solo `.bracket`).
+        /// Bracket measurements (`.bracket` only).
         public var bracket = SyntheticBracket()
-        /// Pieza apoyada sobre la hoja de calibración A4 (plano y = 0).
+        /// Part resting on the A4 calibration sheet (plane y = 0).
         public var withSheet = false
-        /// Escala real de la impresora (horizontal, vertical) para simular una hoja mal impresa.
+        /// Real printer scale (horizontal, vertical) to simulate a badly printed sheet.
         public var printScale: SIMD2<Double> = [1, 1]
         public var verticalFOVDegrees: Float = 45
 
@@ -38,14 +38,14 @@ public final class SyntheticScene: @unchecked Sendable {
     }
 
     public let options: Options
-    /// Altura del papel de la hoja (m): un poco por debajo de y = 0 para que no parpadee con la base de la piedra.
+    /// Height of the sheet paper (m): slightly below y = 0 so it does not flicker against the base of the rock.
     public static let sheetY: Float = -0.0002
 
-    /// Malla real de la pieza en metros (Y arriba), en el mismo sistema que las poses.
+    /// Real mesh of the part in meters (Y up), in the same frame as the poses.
     public let mesh: TriangleMesh
-    /// Punto al que miran las cámaras en órbita.
+    /// Point the orbiting cameras look at.
     public let target: SIMD3<Float>
-    /// Distancia por defecto de la órbita.
+    /// Default orbit distance.
     public let orbitDistance: Float
 
     private let renderer: SCNRenderer
@@ -72,12 +72,14 @@ public final class SyntheticScene: @unchecked Sendable {
             geometry = Self.scnGeometry(rock)
             texture = Self.makeTexture(size: 2048, rng: &rng)
         case .bracket:
-            // Con hoja, apoyada SOBRE el papel (que está en y = −0,2 mm para que no parpadee con la base de la piedra) y
-            // centrada como la piedra; sin hoja, centrada en el origen. Antes flotaba 0,2 mm sobre el papel y la base del
-            // STL, puesta en el papel reconstruido, salía 0,2 mm «baja» respecto a la verdad.
+            // With the sheet, resting ON the paper (which is at y = −0.2 mm so it does not flicker against the base of the
+            // rock) and centered like the rock; without the sheet, centered at the origin. It used to float 0.2 mm above
+            // the paper and the base of the STL, placed on the reconstructed paper, came out 0.2 mm "low" relative to the
+            // truth.
             let surface = o.bracket.surface(bottomY: o.withSheet ? Double(Self.sheetY) * 1000 : -o.bracket.totalHeight / 2)
             mesh = surface.closedMesh
-            // Con hoja, la misma órbita que la piedra (la que ve los marcadores); sin hoja, más cerca: es más pequeña.
+            // With the sheet, the same orbit as the rock (the one that sees the markers); without the sheet, closer: it is
+            // smaller.
             orbitDistance = o.withSheet ? 0.33 : 0.16
             geometry = Self.scnGeometry(surface)
             texture = Self.makeDenseTexture(size: surface.atlasSide, rng: &rng)
@@ -86,18 +88,18 @@ public final class SyntheticScene: @unchecked Sendable {
         rays = RayMesh(mesh: mesh)
         target = o.withSheet ? SIMD3<Float>(0, mesh.bounds.max.y * 0.35, 0) : .zero
 
-        // Material sin iluminación: color idéntico desde todas las vistas.
+        // Unlit material: identical color from every view.
         let scene = SCNScene()
         scene.background.contents = CGColor(gray: 0.5, alpha: 1)
         let material = SCNMaterial()
         material.diffuse.contents = texture
         material.lightingModel = .constant
         if o.part == .bracket {
-            // Atlas a ~12 px/mm visto a ~4 px/mm: con mipmaps la textura no parpadea entre vistas.
+            // Atlas at ~12 px/mm seen at ~4 px/mm: with mipmaps the texture does not flicker between views.
             material.diffuse.mipFilter = .linear
-            // Sombreado difuso con luces fijas en el mundo: sigue siendo idéntico desde todas las vistas (Lambert no
-            // depende del punto de vista), pero las caras planas se distinguen entre sí y el saliente y el agujero se
-            // leen, como en una foto real. La hoja sigue sin iluminación.
+            // Diffuse shading with lights fixed in the world: still identical from every view (Lambert does not depend on
+            // the viewpoint), but the flat faces can be told apart and the boss and the hole read as in a real photo. The
+            // sheet stays unlit.
             material.lightingModel = .lambert
             material.locksAmbientWithDiffuse = true
             let sun = SCNLight()
@@ -127,7 +129,7 @@ public final class SyntheticScene: @unchecked Sendable {
             sheetMaterial.isDoubleSided = true
             plane.materials = [sheetMaterial]
             let sheetNode = SCNNode(geometry: plane)
-            sheetNode.eulerAngles.x = -.pi / 2 // hoja: x → x, y (arriba de la página) → −z, normal → +y
+            sheetNode.eulerAngles.x = -.pi / 2 // sheet: x → x, y (top of the page) → −z, normal → +y
             sheetNode.simdPosition = [0, Self.sheetY, 0]
             scene.rootNode.addChildNode(sheetNode)
         }
@@ -144,10 +146,10 @@ public final class SyntheticScene: @unchecked Sendable {
         renderer.pointOfView = cameraNode
     }
 
-    // MARK: - Cámara
+    // MARK: - Camera
 
-    /// Pose (cámara → mundo, convención OpenGL) de una cámara en órbita mirando al objetivo.
-    /// `azimuth` en radianes; elevación en grados sobre el plano horizontal.
+    /// Pose (camera → world, OpenGL convention) of an orbiting camera looking at the target. `azimuth` in radians;
+    /// elevation in degrees above the horizontal plane.
     public func pose(azimuth: Float, elevationDegrees: Float, distance: Float? = nil) -> CameraPose {
         lock.lock()
         defer { lock.unlock() }
@@ -167,13 +169,14 @@ public final class SyntheticScene: @unchecked Sendable {
         #else
         let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
         #endif
-        guard let cg else { throw ScanCoreError.imageDecodingFailed("render sintético") }
+        guard let cg else { throw ScanCoreError.imageDecodingFailed("synthetic render") }
         return cg
     }
 
     private func place(azimuth: Float, elevationDegrees: Float, distance: Float?) {
         let el = elevationDegrees * .pi / 180
-        // Cerca del cenit se inclina un poco: `simdLook` no define la orientación mirando justo en vertical.
+        // Near the zenith it is tilted a little: `simdLook` does not define the orientation when looking exactly
+        // vertically.
         let clamped = max(-89 * Float.pi / 180, min(89 * Float.pi / 180, el))
         let eye = SIMD3<Float>(cos(clamped) * sin(azimuth), sin(clamped), cos(clamped) * cos(azimuth)) * (distance ?? orbitDistance)
         cameraNode.simdPosition = eye + target
@@ -191,20 +194,21 @@ public final class SyntheticScene: @unchecked Sendable {
         return Int((fy * 43.27 / Double(width * width + height * height).squareRoot()).rounded())
     }
 
-    /// Marcadores de la hoja que se verían enteros desde `pose`: dentro del encuadre, de frente y sin la pieza delante.
-    /// Sustituye al lector de códigos de Vision donde no hay red neuronal (simulador).
+    /// Sheet markers that would be seen whole from `pose`: inside the frame, facing the camera and without the part in
+    /// front. Replaces Vision's code reader where there is no neural network (simulator).
     public func visibleSheetMarkers(pose: CameraPose, width: Int, height: Int) -> Set<Int> {
         guard options.withSheet else { return [] }
         let k = intrinsics(width: width, height: height)
         let inverse = pose.quaternion.inverse
         var visible = Set<Int>()
         for marker in CalibrationSheet.markers {
-            // Hoja en el plano y = 0: x → x, arriba de la página → −z.
+            // Sheet in the plane y = 0: x → x, top of the page → −z.
             let world = SIMD3<Float>(Float(marker.center.x / 1000), 0, Float(-marker.center.y / 1000))
             let local = inverse.act(world - pose.translation)
             guard local.z < -0.02 else { continue }
             let u = k.cx + k.fx * Double(local.x / -local.z), v = k.cy - k.fy * Double(local.y / -local.z)
-            // Como el lector real: el código entero con margen y al menos ~120 px de lado (de más lejos o muy oblicuo no lo lee).
+            // Like the real reader: the whole code with margin and at least ~120 px per side (from farther away or very
+            // oblique it does not read it).
             let half = k.fx * 0.011 / Double(-local.z), margin = half * 1.5
             guard half > 60, u - margin > 0, u + margin < Double(width), v - margin > 0, v + margin < Double(height) else { continue }
             let toMarker = world - pose.translation, distance = simd_length(toMarker)
@@ -214,7 +218,7 @@ public final class SyntheticScene: @unchecked Sendable {
         return visible
     }
 
-    /// Profundidad tipo LiDAR exacta (metros a lo largo del rayo… distancia euclídea al impacto; 0 = sin impacto).
+    /// Exact LiDAR-style depth (meters along the ray… Euclidean distance to the hit; 0 = no hit).
     public func depth(pose: CameraPose, width: Int, height: Int) -> [Float] {
         let k = intrinsics(width: width, height: height)
         var depth = [Float](repeating: 0, count: width * height)
@@ -230,8 +234,8 @@ public final class SyntheticScene: @unchecked Sendable {
         return depth
     }
 
-    /// Máscara exacta de la pieza (255 = pieza) en el encuadre de `pose`; con `includeSheet`, también la hoja (lo que
-    /// entrega hoy un segmentador genérico de primer plano cuando la pieza está sobre la hoja).
+    /// Exact part mask (255 = part) in the frame of `pose`; with `includeSheet`, the sheet too (what a generic foreground
+    /// segmenter delivers today when the part is on the sheet).
     public func objectMask(pose: CameraPose, width: Int, height: Int, includeSheet: Bool = false) -> [UInt8] {
         let k = intrinsics(width: width, height: height)
         var mask = [UInt8](repeating: 0, count: width * height)
@@ -253,9 +257,9 @@ public final class SyntheticScene: @unchecked Sendable {
         return mask
     }
 
-    // MARK: - Objeto
+    // MARK: - Object
 
-    /// Esfera deformada (tipo canto rodado) con UV esféricas; radio nominal `radius`.
+    /// Deformed sphere (river-pebble type) with spherical UVs; nominal radius `radius`.
     public static func rock(radius: Float, segments: Int = 160, rings: Int = 80) -> TriangleMesh {
         var positions: [SIMD3<Float>] = []
         var indices: [UInt32] = []
@@ -289,7 +293,7 @@ public final class SyntheticScene: @unchecked Sendable {
         return SCNGeometry(sources: [vertices, texcoords], elements: [element])
     }
 
-    /// Escuadra: triángulos con vértices propios por cara y UV en el atlas (ver `SyntheticBracket.Surface`).
+    /// Bracket: triangles with own vertices per face and UVs in the atlas (see `SyntheticBracket.Surface`).
     static func scnGeometry(_ surface: SyntheticBracket.Surface) -> SCNGeometry {
         let vertices = SCNGeometrySource(vertices: surface.positions.map { SCNVector3($0.x, $0.y, $0.z) })
         let texcoords = SCNGeometrySource(textureCoordinates: surface.uvs.map { CGPoint(x: Double($0.x), y: Double($0.y)) })
@@ -298,7 +302,7 @@ public final class SyntheticScene: @unchecked Sendable {
         return SCNGeometry(sources: [vertices, normals, texcoords], elements: [element])
     }
 
-    /// Textura con muchos rasgos distintos (círculos de colores sobre ruido): lo que necesita la fotogrametría.
+    /// Texture with many distinct features (colored circles over noise): what photogrammetry needs.
     static func makeTexture(size: Int, rng: inout LCG) -> CGImage {
         let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -320,9 +324,9 @@ public final class SyntheticScene: @unchecked Sendable {
         return ctx.makeImage()!
     }
 
-    /// Variante densa para la escuadra: manchas grandes de fondo (ninguna zona lisa en las caras planas) y muchos más
-    /// rasgos de 0,4–3 mm a 12 px/mm. Una cara plana no tiene la curvatura de la piedra: lo que se empareja entre fotos
-    /// lo pone la textura.
+    /// Dense variant for the bracket: large background blotches (no smooth area on the flat faces) and many more features
+    /// of 0.4–3 mm at 12 px/mm. A flat face does not have the curvature of the rock: what gets matched between photos comes
+    /// from the texture.
     static func makeDenseTexture(size: Int, rng: inout LCG) -> CGImage {
         let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -353,7 +357,7 @@ public final class SyntheticScene: @unchecked Sendable {
     }
 }
 
-/// Generador congruencial reproducible (misma escena en cada ejecución).
+/// Reproducible congruential generator (same scene on every run).
 struct LCG {
     var state: UInt64
     init(seed: UInt64) { state = seed }

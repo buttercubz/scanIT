@@ -4,7 +4,7 @@ import Foundation
 import Testing
 @testable import ScanCore
 
-@Suite("Control de calidad MPS")
+@Suite("MPS quality control")
 struct QualityTests {
     @Test func sharpImageScoresHigherThanBlurred() throws {
         let scorer = try SharpnessScorer(analysisLongSide: 512)
@@ -25,7 +25,7 @@ struct QualityTests {
         let black = try scorer.score(cgImage: TestSupport.solid(size: 256, red: 0, green: 0, blue: 0))
         #expect(black.clippedLowFraction > 0.99)
         #expect(black.clippedHighFraction < 0.01)
-        // Rojo puro: canal R quemado, G y B a cero. Confirma que el histograma de MPS es planar por canal.
+        // Pure red: R channel clipped, G and B at zero. Confirms that the MPS histogram is planar per channel.
         let red = try scorer.score(cgImage: TestSupport.solid(size: 256, red: 1, green: 0, blue: 0))
         #expect(red.clippedHighFraction > 0.99)
         #expect(red.clippedLowFraction < 0.01)
@@ -73,7 +73,7 @@ struct QualityTests {
     }
 
     @Test func visionForegroundMaskSeparatesObjectFromBackground() async throws {
-        // Objeto texturizado en el centro sobre fondo gris liso, como una pieza sobre una mesa neutra.
+        // Textured object in the center on a plain gray background, like a part on a neutral table.
         let size = 768
         let ctx = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -84,7 +84,7 @@ struct QualityTests {
         ctx.draw(TestSupport.checkerboard(size: 300, cell: 20), in: CGRect(x: 234, y: 234, width: 300, height: 300))
         let image = ctx.makeImage()!
         guard let mask = try await ForegroundMasker.mask(for: image) else {
-            Issue.record("Vision no detectó primer plano")
+            Issue.record("Vision detected no foreground")
             return
         }
         let url = try TestSupport.temporaryDirectory().appending(path: "0001_mask.tif")
@@ -94,7 +94,7 @@ struct QualityTests {
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
         let p = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
         let row = CVPixelBufferGetBytesPerRow(buffer)
-        #expect(p[384 * row + 384] > 128)  // centro: pieza
-        #expect(p[20 * row + 20] < 128)    // esquina: fondo
+        #expect(p[384 * row + 384] > 128)  // center: part
+        #expect(p[20 * row + 20] < 128)    // corner: background
     }
 }

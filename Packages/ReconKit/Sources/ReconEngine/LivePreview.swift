@@ -5,23 +5,23 @@ import ScanCore
 import simd
 import UniformTypeIdentifiers
 
-/// Reconstrucción previa mientras se captura.
+/// Preview reconstruction while capturing.
 ///
-/// Con las fotos que el iPhone va sincronizando, el Mac reconstruye cada pocas tomas un modelo de baja resolución
-/// (detalle `preview`, fotos reducidas), calcula qué zonas han visto pocas cámaras y lo convierte en avisos concretos
-/// ("falta el lado +X", "8 fotos no se pudieron alinear"). Así los huecos de cobertura se descubren con la pieza
-/// todavía en la mesa, no al reconstruir al día siguiente.
+/// With the photos the iPhone keeps syncing, every few shots the Mac reconstructs a low-resolution model (`preview` detail,
+/// downscaled photos), works out which areas have been seen by few cameras and turns that into concrete advice ("the +X
+/// side is missing", "8 photos could not be aligned"). That way coverage gaps are discovered while the part is still on the
+/// table, not when reconstructing the next day.
 ///
-/// Todo se escribe en `exports/live/`: no toca el modelo final ni las escalas guardadas en `session.json`.
+/// Everything is written to `exports/live/`: it does not touch the final model or the scales stored in `session.json`.
 public enum LivePreview {
     public struct Options: Sendable, Equatable {
-        /// Fotos como máximo; si hay más se toma una muestra repartida por toda la sesión.
+        /// Maximum number of photos; if there are more, a sample spread over the whole session is taken.
         public var maxShots = 90
-        /// Lado largo al que se reducen las fotos (48 MP no aportan nada a un modelo de 25 000 triángulos).
+        /// Long side the photos are reduced to (48 MP adds nothing to a 25,000-triangle model).
         public var maxLongSide = 1600
-        /// Cada imagen que recibe el iPhone (ocupan unos 100 KB: por Wi‑Fi no se nota).
+        /// Each image the iPhone receives (about 100 KB each: not noticeable over Wi‑Fi).
         public var renderSize = CGSize(width: 1280, height: 1280)
-        /// Mínimo de fotos para intentarlo.
+        /// Minimum number of photos to attempt it.
         public var minimumShots = 10
 
         public init() {}
@@ -33,21 +33,21 @@ public enum LivePreview {
         public var objURL: URL
         public var triangles: Int
         public var coverage: CoverageReport?
-        /// Tamaño de la pieza en mm si ya hay escala métrica (LiDAR u hoja de calibración).
+        /// Part size in mm if there is already a metric scale (LiDAR or calibration sheet).
         public var sizeMillimeters: SIMD3<Double>?
         public var scaleSource: ScaleSource
-        /// Fotos de la muestra que RealityKit no pudo alinear.
+        /// Photos in the sample that RealityKit could not align.
         public var unalignedShots: [Int]
-        /// Recomendaciones, de más a menos importante.
+        /// Recommendations, from most to least important.
         public var hints: [String]
-        /// JPEG del modelo con el mapa de cobertura (verde = bien visto, rojo = casi sin fotos).
+        /// JPEG of the model with the coverage map (green = well seen, red = almost no photos).
         public var coverageJPEG: Data?
-        /// JPEG de la pieza con los colores de las fotos.
+        /// JPEG of the part with the colors from the photos.
         public var textureJPEG: Data?
-        /// La malla se pudo recortar a la pieza (sin mesa ni hoja).
+        /// The mesh could be cropped to the part (without table or sheet).
         public var cropped: Bool
         public var coverageImageURL: URL?
-        /// Vista desde la que se renderizó el mapa.
+        /// View the map was rendered from.
         public var view: ViewRenderer.View
     }
 
@@ -57,8 +57,8 @@ public enum LivePreview {
 
         public var errorDescription: String? {
             switch self {
-            case .notEnoughPhotos(let n, let needed): "Hay \(n) fotos; la vista previa 3D empieza con \(needed)"
-            case .noModel: "La vista previa no produjo ningún modelo: faltan fotos que se solapen"
+            case .notEnoughPhotos(let n, let needed): "There are \(n) photos; the 3D preview starts with \(needed)"
+            case .noModel: "The preview produced no model: overlapping photos are missing"
             }
         }
     }
@@ -67,7 +67,7 @@ public enum LivePreview {
         folder.exportsDirectory.appending(path: "live", directoryHint: .isDirectory)
     }
 
-    /// Muestra repartida de las fotos activas (conserva la primera y la última).
+    /// Spread sample of the active photos (keeps the first and the last).
     static func sample(_ shots: [ShotRecord], max: Int) -> [ShotRecord] {
         guard shots.count > max, max > 1 else { return shots }
         let step = Double(shots.count - 1) / Double(max - 1)
@@ -84,7 +84,7 @@ public enum LivePreview {
         return s
     }
 
-    /// - Parameter progress: fracción 0…1 y etapa.
+    /// - Parameter progress: fraction 0…1 and stage.
     public static func run(folder: SessionFolder, options: Options = Options(),
                            progress: (@Sendable (Double, String?) -> Void)? = nil) async throws -> Result {
         let manifest = try folder.readManifest()
@@ -94,7 +94,7 @@ public enum LivePreview {
         let out = outputDirectory(folder)
         let started = Date()
 
-        let runner = ReconRunner(folder: folder, settings: settings(options), outputDirectory: out, label: "vista previa",
+        let runner = ReconRunner(folder: folder, settings: settings(options), outputDirectory: out, label: "preview",
                                  shotIndices: Set(shots.map(\.index)))
         try await withTaskCancellationHandler {
             for try await event in runner.run() {
@@ -105,11 +105,11 @@ public enum LivePreview {
         }
         try Task.checkCancellation()
         guard let objURL = ReconOutputs.objURL(in: out) else { throw PreviewError.noModel }
-        progress?(0.88, "Cobertura")
+        progress?(0.88, "Coverage")
         let obj = try OBJReader.read(url: objURL, includeTexturing: true)
         guard obj.mesh.triangleCount > 0 else { throw PreviewError.noModel }
 
-        // Escala métrica de esta malla, sin guardarla: LiDAR si la sesión tiene profundidad; si no, la hoja.
+        // Metric scale of this mesh, without saving it: LiDAR if the session has depth; otherwise, the sheet.
         var scaled = manifest
         scaled.depthScale = nil
         scaled.markerScale = nil
@@ -120,7 +120,7 @@ public enum LivePreview {
            let report = try? DepthFusion.estimate(folder: folder, manifest: manifest, objURL: objURL, posesURL: posesURL, maxShots: 24) {
             scaled.depthScale = report.result.estimate
         }
-        // La hoja da la escala si no hay profundidad y, en el modo manual, además dónde acaba la mesa.
+        // The sheet gives the scale if there is no depth and, in manual mode, also where the table ends.
         var sheet: MarkerScaleEstimate?
         if scaled.depthScale == nil || manifest.guided == nil, await MarkerFusion.sessionHasSheet(folder: folder, manifest: manifest),
            let report = try? await MarkerFusion.estimate(folder: folder, manifest: manifest, posesURL: posesURL) {
@@ -128,8 +128,8 @@ public enum LivePreview {
             if scaled.depthScale == nil { scaled.markerScale = sheet }
         }
         let poses = (try? Data(contentsOf: posesURL)).flatMap { try? ScanJSON.decoder().decode(PoseFile.self, from: $0) }
-        // Solo la pieza: con la mesa entera, en el iPhone salía diminuta en medio, su tamaño era el de la mesa y la cobertura
-        // «completa» medía sobre todo mesa.
+        // Only the part: with the whole table, on the iPhone it came out tiny in the middle, its size was that of the table
+        // and "full" coverage was measuring mostly table.
         let isolated = table(manifest: manifest, sheet: sheet, poses: poses).flatMap { plane in
             poses.flatMap { piece(of: obj, above: plane.normal, offset: plane.offset, lookingAt: focus($0)) }
         }
@@ -146,7 +146,8 @@ public enum LivePreview {
         }
         try Task.checkCancellation()
 
-        // El render mira hacia la zona peor cubierta (sin contar la base, que no se ve con la pieza apoyada).
+        // The render looks toward the worst-covered area (not counting the base, which is not visible with the part resting
+        // on it).
         progress?(0.95, "Render")
         let worst = coverage?.report.regions.first { !isBase($0) }
         let view = worst.map { self.view(facing: $0.normal.simd) } ?? .iso
@@ -177,9 +178,9 @@ public enum LivePreview {
             coverageJPEG: jpeg, textureJPEG: texture, cropped: isolated != nil, coverageImageURL: imageURL, view: view)
     }
 
-    /// Plano por el que separar la pieza de la mesa en el borrador (unidades del modelo): 5 mm por encima de la hoja o de la
-    /// mesa que midió el iPhone. La malla rápida deja el papel varios milímetros por encima de donde está; perder un poco de
-    /// base no importa en una vista de paso.
+    /// Plane for separating the part from the table in the draft (model units): 5 mm above the sheet or the table the
+    /// iPhone measured. The quick mesh leaves the paper several millimeters above where it is; losing a bit of base does
+    /// not matter in a passing view.
     static func table(manifest: SessionManifest, sheet: MarkerScaleEstimate?, poses: PoseFile?) -> (normal: SIMD3<Double>, offset: Double)? {
         if let sheet, let (n, offsetMM, k) = CropVolume.sheetPlane(sheet) { return (n, (offsetMM + 5) / k) }
         guard let guided = manifest.guided, let pass = guided.passes.first(where: { !$0.flipped }) ?? guided.passes.first, let height = pass.tableHeight,
@@ -189,7 +190,7 @@ public enum LivePreview {
         return (n, simd_dot(n, a.toModel(SIMD3(pass.center.x, height, pass.center.z))) + 0.005 * a.scale)
     }
 
-    /// El punto al que apuntan todas las cámaras: ahí está la pieza, la haya situado bien el iPhone o no.
+    /// The point all the cameras aim at: that is where the part is, whether or not the iPhone located it correctly.
     static func focus(_ poses: PoseFile) -> SIMD3<Double> {
         var A = simd_double3x3(), b = SIMD3<Double>.zero
         for e in poses.entries {
@@ -201,18 +202,18 @@ public enum LivePreview {
         return abs(A.determinant) > 1e-9 ? A.inverse * b : poses.entries.map { SIMD3<Double>($0.pose.translation) }.reduce(.zero, +) / Double(max(1, poses.entries.count))
     }
 
-    /// Lo que queda por encima del plano y pertenece a la pieza: el trozo que está donde miran las cámaras y los que tiene justo
-    /// encima. `nil` si no queda casi nada.
+    /// What remains above the plane and belongs to the part: the chunk that is where the cameras look and those directly
+    /// above it. `nil` if almost nothing remains.
     static func piece(of obj: OBJModel, above n: SIMD3<Double>, offset: Double, lookingAt focus: SIMD3<Double>) -> OBJModel? {
         let p = obj.mesh.positions.map { SIMD3<Double>($0) }, count = obj.mesh.triangleCount
-        // Los vértices repetidos en las costuras de la textura son el mismo punto.
+        // Vertices duplicated at the texture seams are the same point.
         var first: [SIMD3<Float>: Int] = [:], parent = Array(p.indices)
         for (i, v) in obj.mesh.positions.enumerated() { if let k = first[v] { parent[i] = k } else { first[v] = i } }
         func root(_ x: Int) -> Int { var x = x; while parent[x] != x { parent[x] = parent[parent[x]]; x = parent[x] }; return x }
         let kept = (0..<count).filter { t in (0..<3).allSatisfy { simd_dot(n, p[Int(obj.mesh.indices[3 * t + $0])]) > offset } }
         guard kept.count >= 100 else { return nil }
         for t in kept { let a = root(Int(obj.mesh.indices[3 * t])); for k in 1..<3 { parent[root(Int(obj.mesh.indices[3 * t + k]))] = a } }
-        // Cada trozo: cuántos triángulos y a qué distancia pasa del eje vertical por el punto de mira.
+        // Each chunk: how many triangles and how far it passes from the vertical axis through the look-at point.
         let up = simd_normalize(n)
         func across(_ v: SIMD3<Double>) -> SIMD3<Double> { v - simd_dot(v, up) * up }
         struct Group { var triangles = 0; var nearest = Double.infinity; var sum = SIMD3<Double>.zero }
@@ -236,7 +237,7 @@ public enum LivePreview {
         out.mesh = TriangleMesh(positions: obj.mesh.positions, indices: mine.flatMap { t in (0..<3).map { obj.mesh.indices[3 * t + $0] } })
         if obj.cornerUVIndices.count == 3 * count { out.cornerUVIndices = mine.flatMap { t in (0..<3).map { obj.cornerUVIndices[3 * t + $0] } } }
         if obj.triangleMaterials.count == count { out.triangleMaterials = mine.map { obj.triangleMaterials[$0] } }
-        // Sin vértices sueltos: la caja (tamaño y encuadre) sale de ellos.
+        // No loose vertices: the box (size and framing) comes from them.
         var remap = [UInt32](repeating: .max, count: p.count), positions: [SIMD3<Float>] = []
         for k in out.mesh.indices.indices {
             let i = Int(out.mesh.indices[k])
@@ -247,11 +248,11 @@ public enum LivePreview {
         return out
     }
 
-    // MARK: - Avisos
+    // MARK: - Advice
 
     static func isBase(_ region: CoverageReport.Region) -> Bool { region.normal.z < -0.7 }
 
-    /// Vista canónica que mira de frente a una normal del sistema de la pieza.
+    /// Canonical view that looks head-on at a normal in the part frame.
     static func view(facing normal: SIMD3<Double>) -> ViewRenderer.View {
         let candidates: [(ViewRenderer.View, SIMD3<Double>)] = [
             (.top, [0, 0, 1]), (.bottom, [0, 0, -1]), (.front, [0, -1, 0]), (.back, [0, 1, 0]), (.left, [-1, 0, 0]), (.right, [1, 0, 0]),
@@ -259,20 +260,20 @@ public enum LivePreview {
         return candidates.max { simd_dot($0.1, normal) < simd_dot($1.1, normal) }?.0 ?? .iso
     }
 
-    /// Avisos accionables para quien está capturando. Pura: se prueba sin reconstruir nada.
+    /// Actionable advice for whoever is capturing. Pure: it is tested without reconstructing anything.
     public static func hints(manifest: SessionManifest, used: Int, unaligned: [Int], coverage: CoverageReport?) -> [String] {
         var out: [String] = []
         if !unaligned.isEmpty, used > 0 {
             let list = unaligned.prefix(6).map { "#\($0)" }.joined(separator: ", ") + (unaligned.count > 6 ? "…" : "")
             if Double(unaligned.count) > 0.3 * Double(used) {
-                out.append("\(unaligned.count) de \(used) fotos no se pudieron alinear (\(list)): solapa más entre tomas (≥ 70 %) y evita fondos que cambien")
+                out.append("\(unaligned.count) of \(used) photos could not be aligned (\(list)): overlap shots more (≥ 70%) and avoid changing backgrounds")
             } else {
-                out.append("Sin alinear: \(list). Repite esa zona con más solapamiento")
+                out.append("Not aligned: \(list). Retake that area with more overlap")
             }
         }
         var baseHint: String?
         if let c = coverage {
-            // Varias zonas del mismo lado se cuentan juntas: un aviso por dirección.
+            // Several areas on the same side are counted together: one piece of advice per direction.
             var areaByDirection: [String: Double] = [:], viewsByDirection: [String: Int] = [:], order: [String] = []
             var baseArea = 0.0, topArea = 0.0, topViews = 0
             for region in c.regions {
@@ -288,23 +289,23 @@ public enum LivePreview {
                 }
             }
             if topArea > 0 {
-                out.append(String(format: "Falta la parte de arriba (%.0f cm², máx. %d fotos): haz el anillo «Superior»", topArea, topViews))
+                out.append(String(format: "The top is missing (%.0f cm², max. %d photos): do the “Top” ring", topArea, topViews))
             }
             for direction in order.sorted(by: { areaByDirection[$0]! > areaByDirection[$1]! }).prefix(3) {
-                out.append(String(format: "Zona poco vista: %@ (%.0f cm², máx. %d fotos). Añade fotos desde ese lado",
+                out.append(String(format: "Area barely seen: %@ (%.0f cm², max. %d photos). Add photos from that side",
                                   direction, areaByDirection[direction]!, viewsByDirection[direction] ?? 0))
             }
             if baseArea > 0 {
-                baseHint = String(format: "La base no se ve (%.0f cm²): si la necesitas, voltea la pieza y haz la pasada «Volteada»", baseArea)
+                baseHint = String(format: "The base is not visible (%.0f cm²): if you need it, flip the part and do the “Flipped” pass", baseArea)
             }
             if topArea == 0, order.isEmpty, c.fractionWellSeen >= 0.85, unaligned.isEmpty {
-                out.append(String(format: "Cobertura completa de lo visible (%.0f %% con 3 cámaras o más)", c.fractionWellSeen * 100))
+                out.append(String(format: "Full coverage of what is visible (%.0f%% with 3 cameras or more)", c.fractionWellSeen * 100))
             }
         }
-        // Anillos sin empezar: aviso barato que no depende de la reconstrucción.
+        // Rings not started: cheap advice that does not depend on the reconstruction.
         let rings = Set(manifest.activeShots.map(\.ring))
-        if rings == [.low] { out.append("Solo hay anillo bajo: añade el de 45° para ver las caras superiores") }
-        // La base va al final: con la pieza apoyada nunca se ve y no es lo primero que hay que corregir.
+        if rings == [.low] { out.append("There is only a low ring: add the 45° one to see the top faces") }
+        // The base goes last: with the part resting on it, it is never seen and is not the first thing to fix.
         if let baseHint { out.append(baseHint) }
         return out
     }
@@ -317,13 +318,13 @@ public enum LivePreview {
     }
 }
 
-/// Decide cuándo rehacer la vista previa de la sesión que se está capturando y redacta lo que se le cuenta al iPhone.
-/// Lo usan ReconStudio y `scanit serve`; no depende de la interfaz.
+/// Decides when to redo the preview of the session being captured and writes what the iPhone is told. Used by ReconStudio
+/// and `scanit serve`; it does not depend on the interface.
 public actor LiveCoordinator {
     public struct Policy: Sendable, Equatable {
-        /// Primera vista previa al llegar a estas fotos…
+        /// First preview upon reaching this many photos…
         public var firstAt = 12
-        /// …y después cada vez que haya al menos estas fotos nuevas (o un 25 % más, lo que sea mayor).
+        /// …and after that every time there are at least this many new photos (or 25% more, whichever is greater).
         public var every = 8
 
         public init() {}
@@ -332,7 +333,7 @@ public actor LiveCoordinator {
     public struct Update: Sendable {
         public var folder: SessionFolder
         public var feedback: LiveFeedback
-        /// Imágenes para el iPhone (`feedback.imageSizes` dice cómo se reparten), solo cuando acaba de terminar una vista previa.
+        /// Images for the iPhone (`feedback.imageSizes` says how they are split), only when a preview has just finished.
         public var image: Data?
         public var result: LivePreview.Result?
         public var isRunning: Bool
@@ -350,7 +351,7 @@ public actor LiveCoordinator {
     private var lastProgressSent = Date.distantPast
     private var lastProgress = 0.0
 
-    /// - Parameter isBusy: si devuelve `true` (p. ej. hay una reconstrucción completa en marcha) no se lanza la vista previa.
+    /// - Parameter isBusy: if it returns `true` (e.g. a full reconstruction is running) the preview is not launched.
     public init(options: LivePreview.Options = .init(), policy: Policy = .init(), isBusy: @escaping @Sendable () -> Bool = { false },
                 onUpdate: @escaping @Sendable (Update) -> Void) {
         self.options = options
@@ -361,7 +362,7 @@ public actor LiveCoordinator {
 
     public var isRunning: Bool { task != nil }
 
-    /// Una sesión acaba de sincronizar una tanda de archivos.
+    /// A session has just synced a batch of files.
     public func sessionSynced(_ synced: SessionFolder) {
         if folder != synced {
             task?.cancel()
@@ -376,7 +377,7 @@ public actor LiveCoordinator {
         startIfNeeded(manifest: manifest)
     }
 
-    /// Fuerza una vista previa ahora (botón de la interfaz).
+    /// Forces a preview now (interface button).
     public func refresh() {
         guard let folder, let manifest = try? folder.readManifest(), task == nil else { return }
         lastPreviewShots = 0
@@ -402,7 +403,7 @@ public actor LiveCoordinator {
         lastProgress = 0
         emit(manifest: manifest, progress: 0, image: nil, fresh: nil)
         let options = options
-        // La tarea retiene al coordinador solo mientras dura la vista previa.
+        // The task retains the coordinator only while the preview lasts.
         task = Task {
             do {
                 let result = try await LivePreview.run(folder: folder, options: options) { fraction, _ in
@@ -438,7 +439,7 @@ public actor LiveCoordinator {
         }
         guard let manifest = try? folder.readManifest() else { return }
         emit(manifest: manifest, progress: nil, image: image, fresh: fresh)
-        // Mientras se reconstruía pueden haber llegado suficientes fotos para otra pasada.
+        // While it was reconstructing, enough photos may have arrived for another run.
         startIfNeeded(manifest: manifest)
     }
 
@@ -456,15 +457,15 @@ public actor LiveCoordinator {
         }
         if image != nil, let fresh { feedback.imageSizes = [fresh.textureJPEG, fresh.coverageJPEG].compactMap { $0?.count } }
         if progress != nil || task != nil {
-            feedback.status = "Reconstruyendo la vista previa 3D con \(min(lastPreviewShots, options.maxShots)) fotos…"
+            feedback.status = "Reconstructing the 3D preview with \(min(lastPreviewShots, options.maxShots)) photos…"
             feedback.previewProgress = progress ?? lastProgress
         } else if let lastError {
-            feedback.status = "Vista previa 3D: \(lastError)"
+            feedback.status = "3D preview: \(lastError)"
         } else if let r = lastResult {
-            feedback.status = String(format: "Vista previa 3D con %d fotos (%.0f s)", r.shotsUsed, r.seconds)
+            feedback.status = String(format: "3D preview with %d photos (%.0f s)", r.shotsUsed, r.seconds)
         } else {
             let needed = max(policy.firstAt, options.minimumShots)
-            feedback.status = active < needed ? "La vista previa 3D empieza con \(needed) fotos (van \(active))" : nil
+            feedback.status = active < needed ? "The 3D preview starts with \(needed) photos (\(active) so far)" : nil
         }
         onUpdate(Update(folder: folder, feedback: feedback, image: image, result: fresh, isRunning: task != nil))
     }

@@ -6,38 +6,37 @@ import ScanCore
 import simd
 import UniformTypeIdentifiers
 
-/// `scanit synth`: genera una sesión sintética con verdad de terreno para probar el pipeline completo
-/// sin iPhone: una pieza texturizada de tamaño conocido (la "piedra" o, con `--part bracket`, una escuadra mecánica con
-/// agujero y saliente), fotografiada en anillos con SceneKit, y opcionalmente profundidad tipo LiDAR exacta (rayos contra
-/// la malla real) con intrínsecos.
+/// `scanit synth`: generates a synthetic session with ground truth to test the complete pipeline without an iPhone: a
+/// textured part of known size (the "stone" or, with `--part bracket`, a mechanical bracket with a hole and a boss),
+/// photographed in rings with SceneKit, and optionally exact LiDAR-like depth (rays against the real mesh) with intrinsics.
 enum Synth {
     struct Options {
         var part: SyntheticScene.Part = .rock
         var views = 72
         var width = 1600
         var height = 1200
-        var radius: Float = 0.06 // 12 cm de diámetro nominal (solo la piedra)
+        var radius: Float = 0.06 // 12 cm nominal diameter (stone only)
         var withDepth = true
         var depthSource: DepthSource = .lidar
         var depthWidth = 256
         var depthHeight = 192
         var verticalFOVDegrees: Float = 45
-        /// Pieza apoyada sobre la hoja de calibración (A4); cámaras solo por encima de la mesa.
+        /// Part resting on the calibration sheet (A4); cameras only above the table.
         var withSheet = false
-        /// Escala real de la impresora (horizontal, vertical) para simular una hoja mal impresa.
+        /// Actual printer scale (horizontal, vertical) to simulate a badly printed sheet.
         var printScale: SIMD2<Double> = [1, 1]
-        /// Captura guiada simulada: poses tipo ARKit (mundo con rumbo y origen arbitrarios, Y por la gravedad), con un
-        /// error de escala de la IMU y ruido, y los datos de la pieza que mediría el iPhone.
+        /// Simulated guided capture: ARKit-like poses (world with arbitrary heading and origin, Y along gravity), with an
+        /// IMU scale error and noise, and the part data the iPhone would measure.
         var arkit = false
         var arkitScaleError = 0.0
         var arkitNoiseMeters = 0.0015
-        /// Máscaras por foto (`masks/`): exactas de la pieza o de pieza + hoja (como el segmentador genérico).
+        /// Per-photo masks (`masks/`): exact ones of the part, or of part + sheet (like the generic segmenter).
         var masks: MaskKind?
     }
 
     enum MaskKind: String { case part, sheet }
 
-    /// Generador determinista (mismas poses en cada ejecución).
+    /// Deterministic generator (same poses on every run).
     struct RNG {
         var state: UInt64
         mutating func next() -> Double {
@@ -57,39 +56,39 @@ enum Synth {
         var sizeMillimeters: [Float]
         var views: Int
         var withDepth: Bool
-        /// Con hoja: lo que mediría el calibre entre A–B y C–D, y la pieza en el sistema de la hoja (mm).
+        /// With sheet: what the calipers would measure between A–B and C–D, and the part in the sheet frame (mm).
         var sheetMeasuredHorizontalMillimeters: Double?
         var sheetMeasuredVerticalMillimeters: Double?
         var sizeInSheetFrameMillimeters: [Float]?
-        /// Solo con la escuadra: sus medidas nominales en el sistema de truth_mm.stl.
+        /// Only with the bracket: its nominal measurements in the truth_mm.stl frame.
         var bracket: BracketTruth?
     }
 
-    /// Medidas nominales de la escuadra en el sistema de `truth_mm.stl` (mm, Z arriba, centrada en XY y apoyada en
-    /// Z = 0): lo que una validación compara con lo medido en el STL reconstruido una vez alineado.
+    /// Nominal measurements of the bracket in the `truth_mm.stl` frame (mm, Z up, centered in XY and resting on Z = 0):
+    /// what a validation compares with what is measured on the reconstructed STL once aligned.
     struct BracketTruth: Codable {
-        var frame = "truth_mm.stl: mm, Z arriba, centrada en XY, cara inferior en Z = 0"
-        /// Placa: [largo X, ancho Y, grosor Z] y sus esquinas.
+        var frame = "truth_mm.stl: mm, Z up, centered in XY, bottom face at Z = 0"
+        /// Plate: [length X, width Y, thickness Z] and its corners.
         var plateSizeMillimeters: [Double]
         var plateMinMillimeters: [Double]
         var plateMaxMillimeters: [Double]
-        /// Agujero pasante vertical (eje paralelo a Z): diámetro, centro [x, y] del eje y tramo [z0, z1].
+        /// Vertical through hole (axis parallel to Z): diameter, axis center [x, y] and span [z0, z1].
         var holeDiameterMillimeters: Double
         var holeCenterMillimeters: [Double]
         var holeZRangeMillimeters: [Double]
-        /// Saliente cilíndrico sobre la placa: diámetro, altura sobre la cara superior, centro [x, y] del eje y tramo [z0, z1].
+        /// Cylindrical boss on the plate: diameter, height above the top face, axis center [x, y] and span [z0, z1].
         var bossDiameterMillimeters: Double
         var bossHeightMillimeters: Double
         var bossCenterMillimeters: [Double]
         var bossZRangeMillimeters: [Double]
-        /// Distancia entre los ejes del agujero y del saliente.
+        /// Distance between the axes of the hole and the boss.
         var holeToBossAxisDistanceMillimeters: Double
-        /// Volumen con círculos exactos y el de la malla facetada de la verdad.
+        /// Volume with exact circles and that of the faceted truth mesh.
         var volumeCubicMillimeters: Double
         var facetedVolumeCubicMillimeters: Double
         var circleSegments: Int
-        var modelling = "una sola malla cerrada (género 1) orientada hacia fuera: la pared del saliente arranca del borde "
-            + "de un hueco circular de la cara superior (sin cáscaras solapadas ni caras internas); polígonos inscritos"
+        var modelling = "a single closed mesh (genus 1) oriented outward: the boss wall starts from the edge "
+            + "of a circular opening in the top face (no overlapping shells or internal faces); inscribed polygons"
     }
 
     static func run(into root: URL, options o: Options) throws {
@@ -102,8 +101,8 @@ enum Synth {
         let scene = try SyntheticScene(options: sceneOptions)
         let mesh = scene.mesh
 
-        var manifest = SessionManifest(name: "Sintética\(o.part == .bracket ? " escuadra" : "") \(o.views) vistas"
-                                           + "\(o.withDepth ? " + LiDAR" : "")\(o.withSheet ? " + hoja" : "")",
+        var manifest = SessionManifest(name: "Synthetic\(o.part == .bracket ? " bracket" : "") \(o.views) views"
+                                           + "\(o.withDepth ? " + LiDAR" : "")\(o.withSheet ? " + sheet" : "")",
                                        captureMode: .heif48, depthSource: o.withDepth ? o.depthSource : .none,
                                        depthStrategy: o.withDepth ? .perPhoto : nil, source: "synth")
         let folder = try SessionFolder.create(at: root, manifest: manifest)
@@ -114,7 +113,7 @@ enum Synth {
         let perRing = max(1, o.views / elevations.count)
         let start = Date()
         var index = 0
-        // Mundo de ARKit de la pasada: girado en rumbo y desplazado respecto a la escena, con la escala de la IMU.
+        // ARKit world of the pass: rotated in heading and offset relative to the scene, with the IMU scale.
         var rng = RNG(state: 2026)
         let heading = rng.next() * 2 * .pi
         let arkitRotation = simd_double3x3(simd_quatd(angle: heading, axis: [0, 1, 0]))
@@ -172,7 +171,7 @@ enum Synth {
                 }
                 if o.withDepth {
                     let pose = scene.pose(azimuth: azimuth, elevationDegrees: elevation)
-                    // Con la misma orientación que la foto (en el iPhone la profundidad se gira a la de la foto).
+                    // With the same orientation as the photo (on the iPhone the depth is rotated to the photo's).
                     let (dw, dh) = (o.width >= o.height) == (o.depthWidth >= o.depthHeight) ? (o.depthWidth, o.depthHeight) : (o.depthHeight, o.depthWidth)
                     let depth = scene.depth(pose: pose, width: dw, height: dh)
                     let depthPath = SessionFolder.depthFileName(index: index)
@@ -184,7 +183,7 @@ enum Synth {
             }
         }
         if o.arkit {
-            // Lo que mediría el iPhone de la pieza (con el mismo error de escala que la IMU y un 10 % de margen).
+            // What the iPhone would measure of the part (with the same scale error as the IMU and a 10% margin).
             let extent = bounds.max - bounds.min
             manifest.guided = GuidedCaptureInfo(passes: [.init(
                 id: 1, flipped: false, center: Vector3(x: objectCenter.x, y: objectCenter.y, z: objectCenter.z),
@@ -196,7 +195,7 @@ enum Synth {
         }
         try folder.writeManifest(manifest)
 
-        // Verdad de terreno fuera del contrato (solo para validar).
+        // Ground truth outside the contract (only for validation).
         let b = mesh.bounds
         let truthDir = root.appending(path: "truth", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: truthDir, withIntermediateDirectories: true)
@@ -205,7 +204,7 @@ enum Synth {
                           sizeMillimeters: [size.x, size.y, size.z], views: index, withDepth: o.withDepth,
                           sheetMeasuredHorizontalMillimeters: o.withSheet ? CalibrationSheet.nominalCheckDistance * o.printScale.x : nil,
                           sheetMeasuredVerticalMillimeters: o.withSheet ? CalibrationSheet.nominalCheckDistance * o.printScale.y : nil,
-                          // Sistema de la hoja: x = x, y = −z, z = y (altura sobre la hoja).
+                          // Sheet frame: x = x, y = −z, z = y (height above the sheet).
                           sizeInSheetFrameMillimeters: o.withSheet ? [size.x, size.z, size.y] : nil,
                           bracket: o.part == .bracket ? bracketTruth(sceneOptions.bracket, bounds: b) : nil)
         let e = JSONEncoder()
@@ -214,12 +213,12 @@ enum Synth {
         try STLWriter.writeBinary(mesh: mesh, to: truthDir.appending(path: "truth_mm.stl"), options: .millimeters(calibrationFactor: 1))
     }
 
-    /// Medidas nominales de la escuadra llevadas al sistema de `truth_mm.stl`.
+    /// Nominal measurements of the bracket brought into the `truth_mm.stl` frame.
     static func bracketTruth(_ k: SyntheticBracket, bounds b: (min: SIMD3<Float>, max: SIMD3<Float>)) -> BracketTruth {
         let toSTL = stlFrame(bounds: b)
-        // Sistema de la pieza (mm, Y arriba, huella centrada en XZ) → escena (m): la cara inferior es el punto más bajo.
+        // Part frame (mm, Y up, footprint centered in XZ) → scene (m): the bottom face is the lowest point.
         func scene(_ x: Double, _ y: Double, _ z: Double) -> SIMD3<Double> { SIMD3(x / 1000, Double(b.min.y) + y / 1000, z / 1000) }
-        func round(_ v: Double) -> Double { (v * 1e4).rounded() / 1e4 + 0 } // el STL va en Float: fuera el ruido (y el −0)
+        func round(_ v: Double) -> Double { (v * 1e4).rounded() / 1e4 + 0 } // the STL stores Float: drop the noise (and the −0)
         let lo = toSTL(scene(-k.plateLength / 2, 0, k.plateWidth / 2)), hi = toSTL(scene(k.plateLength / 2, k.plateThickness, -k.plateWidth / 2))
         let hole0 = toSTL(scene(k.holeCenter.x, 0, k.holeCenter.y)), hole1 = toSTL(scene(k.holeCenter.x, k.plateThickness, k.holeCenter.y))
         let boss0 = toSTL(scene(k.bossCenter.x, k.plateThickness, k.bossCenter.y)), boss1 = toSTL(scene(k.bossCenter.x, k.totalHeight, k.bossCenter.y))
@@ -234,8 +233,8 @@ enum Synth {
             volumeCubicMillimeters: round(k.volume), facetedVolumeCubicMillimeters: round(k.facetedVolume), circleSegments: k.segments)
     }
 
-    /// Lo mismo que hace `STLWriter` con `.millimeters(calibrationFactor: 1)`: (x, y, z) → (x, −z, y) en mm, centrado en
-    /// XY y apoyado en Z = 0 según los límites de la malla.
+    /// The same as what `STLWriter` does with `.millimeters(calibrationFactor: 1)`: (x, y, z) → (x, −z, y) in mm, centered
+    /// in XY and resting on Z = 0 according to the mesh bounds.
     static func stlFrame(bounds b: (min: SIMD3<Float>, max: SIMD3<Float>)) -> (SIMD3<Double>) -> SIMD3<Double> {
         let lo = SIMD3<Double>(Double(b.min.x), -Double(b.max.z), Double(b.min.y)) * 1000
         let hi = SIMD3<Double>(Double(b.max.x), -Double(b.min.z), Double(b.max.y)) * 1000

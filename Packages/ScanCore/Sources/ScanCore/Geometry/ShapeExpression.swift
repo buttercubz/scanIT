@@ -1,6 +1,6 @@
 import Foundation
 
-/// Un número del modelo de formas: un valor fijo o una expresión con los parámetros del modelo ("ancho/2 - chaflan").
+/// A number of the shape model: a fixed value or an expression with the model's parameters ("width/2 - chamfer").
 public enum ShapeNumber: Codable, Sendable, Hashable, ExpressibleByFloatLiteral, ExpressibleByIntegerLiteral, ExpressibleByStringLiteral {
     case value(Double)
     case expression(String)
@@ -30,7 +30,7 @@ public enum ShapeNumber: Codable, Sendable, Hashable, ExpressibleByFloatLiteral,
         }
     }
 
-    /// Parámetros que aparecen en la expresión.
+    /// Parameters that appear in the expression.
     public var names: Set<String> {
         if case .expression(let e) = self { ShapeExpression.names(in: e) } else { [] }
     }
@@ -42,7 +42,7 @@ public struct ShapeError: Error, LocalizedError, Equatable {
     public var errorDescription: String? { message }
 }
 
-/// Expresiones aritméticas: + − * / ^, paréntesis, `pi` y sqrt, abs, sin, cos, tan (grados), min, max.
+/// Arithmetic expressions: + − * / ^, parentheses, `pi` and sqrt, abs, sin, cos, tan (degrees), min, max.
 public enum ShapeExpression {
     static let functions: Set<String> = ["sqrt", "abs", "sin", "cos", "tan", "min", "max"]
 
@@ -60,8 +60,8 @@ public enum ShapeExpression {
         var p = Parser(text: Array(text), parameters: parameters, source: text)
         let v = try p.sum()
         p.skipSpaces()
-        guard p.i == p.text.count else { throw ShapeError("no entiendo «\(text)» a partir de «\(String(p.text[p.i...]))»") }
-        guard v.isFinite else { throw ShapeError("«\(text)» no da un número") }
+        guard p.i == p.text.count else { throw ShapeError("I don't understand “\(text)” from “\(String(p.text[p.i...]))” on") }
+        guard v.isFinite else { throw ShapeError("“\(text)” does not give a number") }
         return v
     }
 
@@ -83,7 +83,7 @@ public enum ShapeExpression {
         mutating func sum() throws -> Double {
             depth += 1
             defer { depth -= 1 }
-            guard depth < 40 else { throw ShapeError("«\(source)» tiene demasiados paréntesis") }
+            guard depth < 40 else { throw ShapeError("“\(source)” has too many parentheses") }
             var v = try product()
             while true {
                 if take("+") { v += try product() } else if take("-") { v -= try product() } else { return v }
@@ -106,26 +106,26 @@ public enum ShapeExpression {
 
         mutating func atom() throws -> Double {
             skipSpaces()
-            guard i < text.count else { throw ShapeError("«\(source)» está incompleta") }
+            guard i < text.count else { throw ShapeError("“\(source)” is incomplete") }
             if take("(") {
                 let v = try sum()
-                guard take(")") else { throw ShapeError("falta un paréntesis en «\(source)»") }
+                guard take(")") else { throw ShapeError("a parenthesis is missing in “\(source)”") }
                 return v
             }
             if text[i].isNumber || text[i] == "." {
                 var s = ""
                 while i < text.count, text[i].isNumber || text[i] == "." { s.append(text[i]); i += 1 }
-                guard let v = Double(s) else { throw ShapeError("«\(s)» no es un número en «\(source)»") }
+                guard let v = Double(s) else { throw ShapeError("“\(s)” is not a number in “\(source)”") }
                 return v
             }
             var name = ""
             while i < text.count, text[i].isLetter || text[i].isNumber || text[i] == "_" { name.append(text[i]); i += 1 }
-            guard !name.isEmpty else { throw ShapeError("no entiendo «\(text[i])» en «\(source)»") }
+            guard !name.isEmpty else { throw ShapeError("I don't understand “\(text[i])” in “\(source)”") }
             if ShapeExpression.functions.contains(name) {
-                guard take("(") else { throw ShapeError("falta «(» tras \(name) en «\(source)»") }
+                guard take("(") else { throw ShapeError("missing “(” after \(name) in “\(source)”") }
                 var args = [try sum()]
                 while take(",") { args.append(try sum()) }
-                guard take(")") else { throw ShapeError("falta «)» en «\(source)»") }
+                guard take(")") else { throw ShapeError("missing “)” in “\(source)”") }
                 switch name {
                 case "sqrt": return args[0].squareRoot()
                 case "abs": return Swift.abs(args[0])
@@ -139,7 +139,7 @@ public enum ShapeExpression {
             if name == "pi" { return .pi }
             guard let v = parameters[name] else {
                 let known = parameters.keys.sorted().prefix(30).joined(separator: ", ")
-                throw ShapeError("«\(source)» usa «\(name)», que no está en params (\(known.isEmpty ? "no hay ninguno" : known))")
+                throw ShapeError("“\(source)” uses “\(name)”, which is not in params (\(known.isEmpty ? "there are none" : known))")
             }
             return v
         }

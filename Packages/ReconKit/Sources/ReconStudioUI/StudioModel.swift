@@ -9,7 +9,7 @@ import ScanCore
 import simd
 import UserNotifications
 
-/// Estado de ReconStudio: biblioteca de sesiones, receptor Wi‑Fi, captura en vivo, QA, cola de reconstrucción y escala.
+/// ReconStudio state: session library, Wi‑Fi receiver, live capture, QA, reconstruction queue and scale.
 @MainActor
 @Observable
 public final class StudioModel {
@@ -17,14 +17,14 @@ public final class StudioModel {
         public var id: URL { folder.root }
         public var folder: SessionFolder
         public var manifest: SessionManifest
-        /// Hay una malla OBJ reconstruida (necesaria para escala, STL y diagnóstico).
+        /// There is a reconstructed OBJ mesh (needed for scale, STL and diagnosis).
         public var hasModel = false
         public var hasUSDZ = false
-        /// Fecha de la malla: cambia con cada reconstrucción, y con ella todo lo que dependa de sus coordenadas.
+        /// Mesh date: changes with every reconstruction, and with it everything that depends on its coordinates.
         public var meshStamp: Date?
-        /// Último proceso automático (`exports/auto.json`).
+        /// Last automatic processing (`exports/auto.json`).
         public var autoReport: AutoReport?
-        /// Ese proceso corresponde a la captura actual y el STL sigue ahí.
+        /// That processing matches the current capture and the STL is still there.
         public var autoUpToDate = false
         public var hasSTL = false
 
@@ -42,7 +42,7 @@ public final class StudioModel {
         case idle
         case running(label: String)
         case finished
-        /// Terminó, pero con avisos (alguna salida falló).
+        /// It finished, but with warnings (some output failed).
         case finishedWithWarnings(String)
         case cancelled
         case failed(String)
@@ -61,7 +61,7 @@ public final class StudioModel {
         public var text: String
     }
 
-    /// Aviso inferior, con una acción opcional (p. ej. abrir la sesión recién recibida sin robar la selección).
+    /// Bottom notice, with an optional action (e.g. open the just-received session without stealing the selection).
     public struct Banner: Equatable {
         public var text: String
         public var actionTitle: String?
@@ -72,25 +72,25 @@ public final class StudioModel {
         case openSession(URL)
         case showLive
         case reveal(URL)
-        /// Devolver de la Papelera un escaneo recién movido allí (en la Papelera, a su sitio).
+        /// Bring back from the Trash a scan just moved there (in the Trash, to where it was).
         case restoreFromTrash(trashed: URL, original: URL)
         case cancelProcessing(URL)
-        /// Atender la petición de volver a procesar que dejó la IA.
+        /// Handle the request to process again that the AI left.
         case acceptProcessingRequest(URL)
         case process(URL)
-        /// Imprimir la reconstrucción nueva en lugar de la pieza que se conservó.
+        /// Print the new reconstruction instead of the part that was kept.
         case useNewScan(URL)
     }
 
-    /// Lo que se ve en el centro de la ventana para la sesión elegida.
+    /// What is shown in the center of the window for the selected session.
     public enum DetailMode: String, CaseIterable, Identifiable {
         case model, photos, diagnostics
         public var id: String { rawValue }
         public var title: String {
             switch self {
-            case .model: "Modelo"
-            case .photos: "Fotos"
-            case .diagnostics: "Diagnóstico"
+            case .model: "Model"
+            case .photos: "Photos"
+            case .diagnostics: "Diagnosis"
             }
         }
         public var symbol: String {
@@ -102,43 +102,44 @@ public final class StudioModel {
         }
     }
 
-    /// Progreso del proceso automático de una sesión.
+    /// Progress of a session's automatic processing.
     public struct AutoProgress: Equatable {
         public var stage: AutoPipeline.Stage
         public var fraction: Double
         public var detail: String?
     }
 
-    /// Carpeta de una transferencia que nunca llegó a completarse (sin `session.json`).
+    /// Folder of a transfer that never completed (without `session.json`).
     public struct IncompleteTransfer: Identifiable, Equatable, Sendable {
         public var id: URL { url }
         public var url: URL
         public var bytes: Int64
     }
 
-    /// Lo que se sabe de la captura que un iPhone está haciendo ahora mismo.
+    /// What is known about the capture an iPhone is doing right now.
     public struct LiveCapture {
         public var deviceName: String
         public var isConnected = true
         public var state: LiveCaptureState?
-        /// Carpeta de la sesión en el Mac, cuando ya ha llegado alguna foto.
+        /// Session folder on the Mac, once a photo has arrived.
         public var sessionRoot: URL?
         public var feedback: LiveFeedback?
-        /// Mapa de cobertura de la última vista previa 3D.
+        /// Coverage map of the last 3D preview.
         public var coverage: CGImage?
         public var previewRunning = false
-        /// Cambia cuando hay un modelo de vista previa nuevo que cargar en el visor.
+        /// Changes when there is a new preview model to load in the viewer.
         public var previewModelStamp: Date?
         public var previewSeconds: Double?
         public var previewTriangles: Int?
     }
 
-    // MARK: Biblioteca
+    // MARK: Library
 
     public var sessionsRoot: URL
     public var sessions: [SessionItem] = []
     public var selectedID: URL? {
-        // El panel de la IA sigue montado al cambiar de escaneo: que enseñe el nuevo enseguida, sin esperar a la vigilancia.
+        // The AI panel stays mounted when switching scans: have it show the new one right away, without waiting for the
+        // watcher.
         didSet { if selectedID != oldValue, let folder = selected?.folder { ai.load(folder: folder) } }
     }
     public var selected: SessionItem? { sessions.first { $0.id == selectedID } }
@@ -146,16 +147,16 @@ public final class StudioModel {
     public var incompleteTransfers: [IncompleteTransfer] = []
     public var isImporting = false
     public var detailMode: DetailMode = .model {
-        // Las pestañas siguen montadas al ocultarse: la evolución no debe seguir andando sin que se vea.
+        // Tabs stay mounted when hidden: the evolution must not keep playing while not visible.
         didSet { if detailMode != .model, evolution?.playing == true { evolution?.playing = false } }
     }
     public var showInspector = true
-    /// Puntos marcados en el visor para el calibre o una cota (coordenadas del modelo).
+    /// Points marked in the viewer for the calipers or a dimension (model coordinates).
     public var pickedPoints: [SIMD3<Float>] = []
 
-    // MARK: Proceso automático
+    // MARK: Automatic processing
 
-    /// Procesar solo (de las fotos al STL) cada captura que el iPhone da por terminada.
+    /// Process on its own (from photos to STL) every capture the iPhone marks as finished.
     public var autoProcess = UserDefaults.standard.object(forKey: "autoProcess") as? Bool ?? true {
         didSet { UserDefaults.standard.set(autoProcess, forKey: "autoProcess") }
     }
@@ -165,33 +166,33 @@ public final class StudioModel {
     private var autoRun: AutoPipeline.Run?
     private var lastFeedbackSent: (stage: AutoPipeline.Stage, fraction: Double)?
 
-    // MARK: Receptor Wi‑Fi
+    // MARK: Wi‑Fi receiver
 
     public var pairingCode: String
     public var serviceName: String
     public var isServerRunning = false
-    public var serverStatus = "Detenido"
+    public var serverStatus = "Stopped"
     public var transferLog: [TransferLine] = []
     public var receivedBytes: Int64 = 0
     var server: TransferServer?
-    /// Conexiones de archivos abiertas por sesión (un envío usa varias; se registra una sola línea).
+    /// File connections open per session (one transfer uses several; a single line is logged).
     private var fileLanes: [UUID: Int] = [:]
     private var didAutostart = false
     private var restartAttempts = 0
 
-    // MARK: Captura en vivo
+    // MARK: Live capture
 
-    /// Mallas y capas que el visor ya cargó (ver `ViewerCache`).
+    /// Meshes and layers the viewer already loaded (see `ViewerCache`).
     @ObservationIgnored let viewerCache = ViewerCache()
-    /// Conexión del enlace en vivo de ahora.
+    /// Current live link connection.
     @ObservationIgnored private var livePeer: String?
-    /// Tarea del proceso automático (cancelarla para también los pasos que no son la reconstrucción).
+    /// Automatic processing task (cancelling it also stops the steps that are not the reconstruction).
     @ObservationIgnored private var autoTask: Task<Void, Never>?
 
     public var live: LiveCapture? {
         didSet {
-            // Resúmenes que solo cambian cuando hay algo nuevo: la raíz y las filas de la barra lateral leen estos, no
-            // `live` (que cambia con cada estado que manda el iPhone, varias veces por segundo).
+            // Summaries that only change when there is something new: the root and the sidebar rows read these, not `live`
+            // (which changes with every state the iPhone sends, several times per second).
             let active = live != nil
             if liveActive != active { liveActive = active }
             let root = live?.isConnected == true ? live?.sessionRoot : nil
@@ -199,16 +200,16 @@ public final class StudioModel {
         }
     }
     public private(set) var liveActive = false
-    /// Sesión que el iPhone está capturando ahora mismo (conectado).
+    /// Session the iPhone is capturing right now (connected).
     public private(set) var liveCaptureRoot: URL?
-    /// Último fotograma de la cámara del iPhone. Va aparte de `live` a propósito: llega 8 veces por segundo y, dentro de
-    /// `live`, cada fotograma volvía a dibujar la ventana entera (la raíz, la barra lateral y cada fila leen `live`).
+    /// Last frame from the iPhone camera. Kept apart from `live` on purpose: it arrives 8 times per second and, inside
+    /// `live`, every frame redrew the whole window (the root, the sidebar and every row read `live`).
     public var livePreviewImage: CGImage?
-    /// El panel de detalle muestra la captura en vivo en vez de la sesión seleccionada.
+    /// The detail panel shows the live capture instead of the selected session.
     public var showLive = false {
         didSet { if showLive, !oldValue { decodePendingPreview() } }
     }
-    /// Último fotograma sin decodificar mientras nadie mira la cámara (no se gasta nada en él).
+    /// Last undecoded frame while nobody is watching the camera (nothing is spent on it).
     @ObservationIgnored private var pendingPreviewJPEG: Data?
     @ObservationIgnored private var decodingPreview = false
     private var coordinator: LiveCoordinator?
@@ -219,10 +220,10 @@ public final class StudioModel {
 
     public var quality: [Int: FrameQuality] = [:]
     public var qaProgress: Double?
-    /// Recalculando las máscaras de la pieza (0…1).
+    /// Recomputing the part masks (0…1).
     public var partMasksProgress: Double?
 
-    // MARK: Reconstrucción
+    // MARK: Reconstruction
 
     public var settings = ReconSettings.defaults()
     public var phase: ReconPhase = .idle
@@ -234,38 +235,38 @@ public final class StudioModel {
     public var lastBench: BenchRecord?
     public var queue: [URL] = []
     private var runner: ReconRunner?
-    /// Sesión que se está reconstruyendo (o cuyas escalas se están recalculando tras reconstruir).
+    /// Session being reconstructed (or whose scales are being recomputed after reconstructing).
     public private(set) var runningSessionID: URL?
 
     public let memoryTier = ReconSettings.memoryTier()
 
-    /// Diagnóstico y actividad de la IA conectada en la sesión seleccionada.
+    /// Diagnosis and activity of the connected AI in the selected session.
     public let ai = AIModel()
-    /// Lo que la IA conectada puede hacer (lo lee el servidor MCP en cada llamada).
+    /// What the connected AI is allowed to do (the MCP server reads it on every call).
     public var aiPermissions: AIPermissions {
         didSet { try? aiPermissions.save(sessionsRoot) }
     }
-    /// Enseñar en el visor el borrador del modelo mientras la IA lo dibuja.
+    /// Show the model draft in the viewer while the AI draws it.
     public var followAI: Bool = UserDefaults.standard.object(forKey: "followAI") as? Bool ?? true {
         didSet { UserDefaults.standard.set(followAI, forKey: "followAI") }
     }
-    /// La ventana para grabar un vídeo de demostración está abierta.
+    /// The window for recording a demo video is open.
     public var showDemoVideo = false
-    /// La ventana para conectar una IA está abierta.
+    /// The window for connecting an AI is open.
     public var showConnectAI = false
 
-    /// Otra cosa que enseñar en el visor en lugar de la pieza actual: el borrador de la IA o la pieza en otro momento.
+    /// Something else to show in the viewer instead of the current part: the AI's draft or the part at another moment.
     public struct StagePreview: Equatable, Sendable {
         public enum Source: Hashable, Sendable {
             case draft, history(String)
-            /// La pieza en un momento, pintada según cuánto cambió desde otro.
+            /// The part at one moment, painted by how much it changed since another.
             case change(from: String, to: String)
         }
         public var session: URL
         public var source: Source
         public var title: String
     }
-    /// Recorrido por los momentos de la pieza en el visor (nil: se ve la de ahora).
+    /// Walk through the part's moments in the viewer (nil: the current one is shown).
     public struct EvolutionView: Equatable, Sendable {
         public enum Mode: String, CaseIterable, Sendable { case shape, change, total }
         public var session: URL
@@ -275,17 +276,17 @@ public final class StudioModel {
     }
     public var evolution: EvolutionView?
 
-    /// Los momentos del escaneo que se ve.
+    /// The moments of the scan being viewed.
     public var evolutionSteps: [EvolutionStep] { ai.folder == selected?.folder ? ai.steps : [] }
 
-    /// Abre el recorrido en un momento (o desde el principio, andando).
+    /// Opens the walkthrough at a moment (or from the beginning, playing).
     public func showEvolution(at step: String? = nil) {
         guard let id = selectedID, let first = evolutionSteps.first else { return }
         detailMode = .model
         evolution = .init(session: id, step: step ?? first.id, mode: evolution?.mode ?? .shape, playing: step == nil && evolutionSteps.count > 1)
     }
 
-    /// Adelante o atrás; al llegar al final se para.
+    /// Forward or back; it stops on reaching the end.
     public func moveEvolution(_ n: Int) {
         let steps = evolutionSteps
         guard let now = evolution, let i = steps.firstIndex(where: { $0.id == now.step }) else { return }
@@ -293,27 +294,27 @@ public final class StudioModel {
         evolution?.step = steps[next].id
         if next == steps.count - 1 { evolution?.playing = false }
     }
-    /// Punto señalado en el visor (mm, sistema del STL).
+    /// Point marked in the viewer (mm, STL system).
     public var stageMark: SIMD3<Double>?
 
-    /// Lo que manda en el visor: lo que eligió el usuario o, si la IA está dibujando, su borrador.
+    /// What rules in the viewer: what the user chose or, if the AI is drawing, its draft.
     public var stagePreview: StagePreview? {
         if let e = evolution, e.session == selectedID, let i = evolutionSteps.firstIndex(where: { $0.id == e.step }) {
             let steps = evolutionSteps
-            // El primero no tiene con qué compararse.
+            // The first one has nothing to compare with.
             let source: StagePreview.Source = e.mode == .shape || i == 0 ? .history(e.step) : .change(from: steps[e.mode == .change ? i - 1 : 0].id, to: e.step)
             return StagePreview(session: e.session, source: source, title: steps[i].title)
         }
         guard followAI, let id = selectedID, ai.isLive, ai.draftStamp != nil,
               let last = ai.activity?.steps.last(where: { ["build_model", "edit_model", "fit_model", "apply_model", "use_model", "import_model", "undo_edit", "edit_mesh", "clean_remnants", "apply_print_fix", "perfect_shape"].contains($0.tool) }),
-              // Mientras se aplica (unos segundos) sigue el borrador: es lo que va a quedar.
+              // While it is being applied (a few seconds) the draft stays: it is what will remain.
               ["build_model", "edit_model", "fit_model"].contains(last.tool) || (last.tool == "apply_model" && last.finishedAt == nil) else { return nil }
-        return StagePreview(session: id, source: .draft, title: "Borrador de \(ai.activity?.clientName ?? "la IA")")
+        return StagePreview(session: id, source: .draft, title: "Draft by \(ai.activity?.clientName ?? "the AI")")
     }
 
-    // MARK: Hoja de calibración y escala
+    // MARK: Calibration sheet and scale
 
-    /// Medidas de la hoja impresa con el calibre (se recuerdan entre sesiones: es la misma hoja).
+    /// Caliper measurements of the printed sheet (remembered across sessions: it is the same sheet).
     public var sheetMeasuredHorizontal = UserDefaults.standard.string(forKey: "sheetMeasuredHorizontal") ?? "" {
         didSet { UserDefaults.standard.set(sheetMeasuredHorizontal, forKey: "sheetMeasuredHorizontal") }
     }
@@ -321,7 +322,7 @@ public final class StudioModel {
         didSet { UserDefaults.standard.set(sheetMeasuredVertical, forKey: "sheetMeasuredVertical") }
     }
     public var markerProgress: Double?
-    /// Asistente de la hoja de calibración abierto.
+    /// Calibration sheet assistant open.
     public var showSheetWizard = false
     public var lidarBusy = false
     public var exportBusy = false
@@ -332,12 +333,12 @@ public final class StudioModel {
                                     measuredVerticalMillimeters: parse(sheetMeasuredVertical))
     }
 
-    /// Texto de aviso si las medidas tecleadas de la hoja no son creíbles o se desvían mucho del nominal.
+    /// Warning text if the typed sheet measurements are not believable or deviate far from nominal.
     public var sheetWarning: String? {
         let info = sheetInfo
         do { try info.validate() } catch { return error.localizedDescription }
         if let d = info.maxDeviation, d > 0.02 {
-            return String(format: "La hoja se desvía un %.1f %% del tamaño nominal: comprueba la medida (lo habitual es 0,5–1,5 %%).", d * 100)
+            return String(format: "The sheet deviates %.1f%% from nominal size: check the measurement (0.5–1.5%% is usual).", d * 100)
         }
         return nil
     }
@@ -355,19 +356,20 @@ public final class StudioModel {
         let code = defaults.string(forKey: "pairingCode") ?? TransferServer.makePairingCode()
         defaults.set(code, forKey: "pairingCode")
         pairingCode = code
-        // `-serviceName` (argumento de arranque) da otro nombre en la red: una copia de pruebas no se confunde con la real.
+        // `-serviceName` (launch argument) gives another name on the network: a test copy is not confused with the real
+        // one.
         serviceName = defaults.string(forKey: "serviceName") ?? "ReconStudio · \(Host.current().localizedName ?? "Mac")"
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        // Se deshizo un cambio o se corrigió una medida desde la app: STL, visor y estado de impresión al día.
+        // A change was undone or a measurement corrected from the app: STL, viewer and print status up to date.
         ai.onModelEdited = { [weak self] folder in
             guard let self else { return }
-            // Lo cambió esta app: que la vigilancia de cambios de fuera no lo anuncie como de la IA.
+            // This app changed it: keep the watcher for outside changes from announcing it as the AI's.
             self.externalStamps[folder.root] = Self.externalStamps(folder)
             self.refresh(folder.root)
             self.cropRevision += 1
-            if let item = self.sessions.first(where: { $0.id == folder.root }) { self.rebuildSTL(item, because: "el cambio en la pieza") }
+            if let item = self.sessions.first(where: { $0.id == folder.root }) { self.rebuildSTL(item, because: "the change to the part") }
         }
-        // Carpetas de trabajo que RealityKit dejó de ejecuciones anteriores cerradas a medias.
+        // Working folders that RealityKit left behind from earlier runs that closed midway.
         Task.detached(priority: .utility) { ReconRunner.sweepStaleWorkFolders() }
         reload()
         watchExternalChanges()
@@ -375,10 +377,11 @@ public final class StudioModel {
         resumeInterrupted()
     }
 
-    /// La app se cerró a mitad de un proceso: se retoma. Antes el escaneo se quedaba en «Error» sin decir por qué.
+    /// The app closed in the middle of processing: it is resumed. Before, the scan stayed in "Error" without saying why.
     private func resumeInterrupted() {
         for item in sessions {
-            // Si no está terminado porque lo está haciendo otro (otra copia de la app, `scanit auto`), no es asunto nuestro.
+            // If it is not finished because someone else is doing it (another copy of the app, `scanit auto`), it is none
+            // of our business.
             guard let r = item.autoReport, r.finishedAt == nil, !AutoPipeline.isRunning(item.folder) else { continue }
             if autoProcess, r.shouldResume, item.manifest.captureFinishedAt != nil || item.manifest.guided == nil {
                 enqueueAuto(item.id, announce: false)
@@ -389,22 +392,22 @@ public final class StudioModel {
         }
     }
 
-    // MARK: - Cambios desde fuera (la IA conectada por MCP, u otra copia de la app)
+    // MARK: - Outside changes (the AI connected over MCP, or another copy of the app)
 
-    /// Fechas de lo que cambia otro programa al retocar una sesión: el manifiesto (preparación, recorte, cotas), la lista
-    /// de cambios de la IA y el STL.
+    /// Dates of what another program changes when touching up a session: the manifest (preparation, crop, dimensions), the
+    /// AI's change list and the STL.
     @ObservationIgnored private var externalStamps: [URL: [Date?]] = [:]
     @ObservationIgnored private var externalWatch: Task<Void, Never>?
     @ObservationIgnored private var externalTick = 0
 
-    // MARK: Fotos que faltan (ver PhotoRequestViews)
+    // MARK: Missing photos (see PhotoRequestViews)
 
-    /// La petición de cada escaneo que la tiene.
+    /// The request of each scan that has one.
     var photoRequests: [URL: PhotoRequest] = [:]
     var preparingPhotoRequest = false
-    /// Ya mandadas al iPhone que está conectado.
+    /// Already sent to the connected iPhone.
     @ObservationIgnored var deliveredPhotoRequests: Set<UUID> = []
-    /// Fotos pedidas que han llegado y esperan a sumarse a su escaneo.
+    /// Requested photos that have arrived and are waiting to be added to their scan.
     @ObservationIgnored var arrivedPhotos: Set<SessionFolder> = []
 
     nonisolated private static func externalStamps(_ folder: SessionFolder) -> [Date?] {
@@ -413,13 +416,14 @@ public final class StudioModel {
         }
     }
 
-    /// Cada medio segundo mira la sesión en pantalla (y cada pocos segundos las demás) y, si otro programa la cambió, pone al día el visor,
-    /// la comprobación para imprimir y la lista de cambios, y avisa de qué cambió. Lo que hace la propia app no cuenta.
+    /// Every half second it looks at the session on screen (and every few seconds the others) and, if another program
+    /// changed it, updates the viewer, the print check and the change list, and reports what changed. What the app itself
+    /// does does not count.
     private func watchExternalChanges() {
         externalWatch?.cancel()
         externalWatch = Task { [weak self] in
             while !Task.isCancelled {
-                // Medio segundo solo cuando importa: con la app delante o una IA trabajando. En segundo plano, cada dos.
+                // Half a second only when it matters: with the app in front or an AI working. In the background, every two.
                 try? await Task.sleep(for: .seconds(NSApp?.isActive == true || self?.ai.isLive == true ? 0.5 : 2))
                 if let folder = self?.selected?.folder { self?.ai.load(folder: folder) }
                 self?.ai.poll()
@@ -438,7 +442,7 @@ public final class StudioModel {
             let now = Self.externalStamps(item.folder)
             let before = externalStamps[item.id]
             externalStamps[item.id] = now
-            // Primera vez, sin cambios, o lo está cambiando esta app (proceso, STL): nada que hacer.
+            // First time, no changes, or this app is changing it (processing, STL): nothing to do.
             guard let before, before != now, !refreshingSTL.contains(item.id), !isQueuedOrProcessing(item.id),
                   runningSessionID != item.id else { continue }
             let editsChanged = before[1] != now[1]
@@ -449,27 +453,27 @@ public final class StudioModel {
                 cropRevision += 1
             }
             guard let last = log.last else { continue }
-            let what = last.undone ? "deshizo \(last.id) «\(last.title)»" : "aplicó \(last.id) «\(last.title)»"
-            let who = last.author ?? "La IA"
+            let what = last.undone ? "undid \(last.id) “\(last.title)”" : "applied \(last.id) “\(last.title)”"
+            let who = last.author ?? "The AI"
             let size = last.after.map(\.sizeMillimeters).flatMap { $0.count == 3 ? String(format: " · %.1f × %.1f × %.1f mm", $0[0], $0[1], $0[2]) : nil } ?? ""
             if item.id == selectedID {
                 say("\(who) \(what)\(size)")
             } else {
-                say("\(who) \(what) en «\(item.manifest.name)»", actionTitle: "Abrir", action: .openSession(item.id))
+                say("\(who) \(what) in “\(item.manifest.name)”", actionTitle: "Open", action: .openSession(item.id))
             }
         }
     }
 
-    /// La IA pidió volver a procesar: se hace solo si el usuario le permite cambiar la pieza; si no,
-    /// se le pregunta con un aviso.
+    /// The AI asked to process again: it is done on its own only if the user allows it to change the part; otherwise, the
+    /// user is asked with a notice.
     private func handle(_ request: ProcessingRequest, for item: SessionItem) {
         guard aiPermissions.edits else {
             var request = request
             request.status = .rejected
-            request.message = "el usuario no permite que la IA cambie la pieza: decide él desde el aviso de la app"
+            request.message = "the user does not allow the AI to change the part: the user decides from the app's notice"
             try? request.save(item.folder)
-            say("La IA pide volver a procesar «\(item.manifest.name)»" + (request.reason.isEmpty ? "" : ": \(request.reason)"),
-                actionTitle: "Procesar", action: .acceptProcessingRequest(item.id))
+            say("The AI asks to process “\(item.manifest.name)” again" + (request.reason.isEmpty ? "" : ": \(request.reason)"),
+                actionTitle: "Process", action: .acceptProcessingRequest(item.id))
             return
         }
         acceptProcessingRequest(item.id, byUser: false)
@@ -479,7 +483,7 @@ public final class StudioModel {
         guard let item = sessions.first(where: { $0.id == id }), var request = ProcessingRequest.load(item.folder) else { return }
         guard !isQueuedOrProcessing(id), runningSessionID != id else {
             request.status = .rejected
-            request.message = "ya se estaba procesando: espera a que termine y vuelve a pedirlo si hace falta"
+            request.message = "it was already processing: wait for it to finish and ask again if needed"
             try? request.save(item.folder)
             return
         }
@@ -496,21 +500,21 @@ public final class StudioModel {
         }
         if let detail = request.detail.flatMap(ReconSettings.Detail.init(rawValue:)) { detailOverride[id] = detail }
         request.status = .accepted
-        request.message = byUser ? "el usuario la aceptó; en cola en ReconStudio" : "en cola en ReconStudio"
+        request.message = byUser ? "the user accepted it; queued in ReconStudio" : "queued in ReconStudio"
         try? request.save(item.folder)
-        let what = "volver a procesar «\(item.manifest.name)»" + (request.detail.map { " (detalle \($0))" } ?? "")
-            + (request.excludePhotos.isEmpty ? "" : " sin \(request.excludePhotos.count) foto(s)")
-        log.append(LogLine(kind: .info, text: "IA → \(what)" + (request.reason.isEmpty ? "" : ": \(request.reason)")))
+        let what = "process “\(item.manifest.name)” again" + (request.detail.map { " (detail \($0))" } ?? "")
+            + (request.excludePhotos.isEmpty ? "" : " without \(request.excludePhotos.count) photo(s)")
+        log.append(LogLine(kind: .info, text: "AI → \(what)" + (request.reason.isEmpty ? "" : ": \(request.reason)")))
         process(id)
-        say("La IA pidió \(what)", actionTitle: id == selectedID ? nil : "Abrir", action: id == selectedID ? nil : .openSession(id))
+        say("The AI asked to \(what)", actionTitle: id == selectedID ? nil : "Open", action: id == selectedID ? nil : .openSession(id))
     }
 
-    /// Añade las fotos (con su máscara y su profundidad) de otro escaneo de la misma pieza a este, para reconstruirlo todo
-    /// junto: p. ej. un escaneo con el TrueDepth de la cámara frontal sobre el escaneo normal.
+    /// Adds the photos (with their mask and depth) from another scan of the same part to this one, to reconstruct
+    /// everything together: e.g. a scan with the front camera's TrueDepth on top of the normal scan.
     func mergeSessions(into destination: URL, from source: URL) {
         guard !isQueuedOrProcessing(destination), runningSessionID != destination,
               let dest = sessions.first(where: { $0.id == destination }), let src = sessions.first(where: { $0.id == source }) else {
-            say("No se puede combinar mientras se procesa")
+            say("Cannot combine while processing")
             return
         }
         let to = dest.folder, from = src.folder
@@ -519,16 +523,16 @@ public final class StudioModel {
                 let report = try await Task.detached(priority: .userInitiated) { try SessionMerge.merge(into: to, from: from) }.value
                 refresh(destination)
                 ai.invalidate(folder: to)
-                log.append(LogLine(kind: .info, text: "«\(dest.manifest.name)» ← «\(src.manifest.name)»: \(report.text)"))
-                say("Añadidas a «\(dest.manifest.name)»: \(report.text). Procésalo para reconstruirlo todo junto",
-                    actionTitle: "Procesar", action: .process(destination))
+                log.append(LogLine(kind: .info, text: "“\(dest.manifest.name)” ← “\(src.manifest.name)”: \(report.text)"))
+                say("Added to “\(dest.manifest.name)”: \(report.text). Process it to reconstruct everything together",
+                    actionTitle: "Process", action: .process(destination))
             } catch {
-                say("No se pudo combinar: \(error.localizedDescription)")
+                say("Could not combine: \(error.localizedDescription)")
             }
         }
     }
 
-    // MARK: - Biblioteca
+    // MARK: - Library
 
     private static func makeItem(_ url: URL) -> SessionItem? {
         let folder = SessionFolder(root: url)
@@ -549,7 +553,7 @@ public final class StudioModel {
         let dirs = (try? FileManager.default.contentsOfDirectory(at: sessionsRoot, includingPropertiesForKeys: [.isDirectoryKey],
                                                                  options: [.skipsHiddenFiles])) ?? []
         let all = dirs.compactMap(Self.makeItem).sorted { $0.manifest.createdAt > $1.manifest.createdAt }
-        // Las fotos que faltaban de otro escaneo no son un escaneo: se suman a él (salvo que ya no esté).
+        // The missing photos from another scan are not a scan: they are added to it (unless it no longer exists).
         let known = Set(all.map(\.manifest.sessionID))
         sessions = all.filter { $0.manifest.complements.map { !known.contains($0) } ?? true }
         arrivedPhotos = Set(all.filter { i in
@@ -559,13 +563,13 @@ public final class StudioModel {
         scanIncompleteTransfers(dirs)
         if selected == nil {
             selectedID = nil
-            select(sessions.first?.id) // carga también sus ajustes guardados
+            select(sessions.first?.id) // also loads its saved settings
         } else {
             loadCachedQuality()
         }
     }
 
-    /// Relee una sola sesión del disco (la añade si es nueva, la quita si ya no existe).
+    /// Rereads a single session from disk (adds it if new, removes it if it no longer exists).
     public func refresh(_ id: URL) {
         let index = sessions.firstIndex { $0.id == id }
         guard let item = Self.makeItem(id), !(item.manifest.complements.map { target in sessions.contains { $0.manifest.sessionID == target } } ?? false) else {
@@ -587,22 +591,23 @@ public final class StudioModel {
         refreshSTLIfScaleChanged(item)
     }
 
-    /// Sesiones cuyo STL se está rehaciendo con la escala nueva.
+    /// Sessions whose STL is being rebuilt with the new scale.
     private var refreshingSTL: Set<URL> = []
-    /// Escala con la que ya falló rehacer el STL de cada sesión: no se reintenta (ni se repite el aviso) con la misma.
+    /// Scale at which rebuilding each session's STL already failed: not retried (nor is the notice repeated) with the same
+    /// one.
     private var failedSTLRefresh: [URL: Double] = [:]
 
-    /// Si la escala cambió después del proceso (hoja recalculada, calibre, otra fuente preferida), el STL se rehace
-    /// solo en un segundo. Antes «Mostrar el STL» daba el archivo con la escala vieja mientras el inspector ya
-    /// enseñaba la nueva, y solo ⌘E lo corregía.
+    /// If the scale changed after processing (sheet recomputed, calipers, another preferred source), the STL is rebuilt on
+    /// its own in a second. Before, "Show the STL" gave the file with the old scale while the inspector already showed the
+    /// new one, and only ⌘E fixed it.
     private func refreshSTLIfScaleChanged(_ item: SessionItem) {
         guard AutoPipeline.stlScaleIsStale(item.autoReport, manifest: item.manifest),
               failedSTLRefresh[item.id] != item.manifest.effectiveScale.factor else { return }
-        rebuildSTL(item, because: "la escala nueva")
+        rebuildSTL(item, because: "the new scale")
     }
 
-    /// Rehace el STL del proceso (sin reconstruir, en un segundo) cuando cambia algo que lo define: la escala, el
-    /// recorte de la pieza o cómo se apoya. Si no, «Mostrar el STL» daría el archivo de antes.
+    /// Rebuilds the processing STL (without reconstructing, in a second) when something that defines it changes: the scale,
+    /// the part crop or how it rests. Otherwise, "Show the STL" would give the previous file.
     private func rebuildSTL(_ item: SessionItem, because reason: String) {
         guard item.hasSTL, item.autoReport?.succeeded == true, !refreshingSTL.contains(item.id),
               !isQueuedOrProcessing(item.id), runningSessionID != item.id else { return }
@@ -619,21 +624,21 @@ public final class StudioModel {
                 let size = String(format: "%.1f × %.1f × %.1f mm", stl.sizeMillimeters[0], stl.sizeMillimeters[1], stl.sizeMillimeters[2])
                 let tolerance = ScalePrecision.estimate(current.manifest)
                     .map { "±" + ScalePrecision.mm($0.millimeters(over: stl.sizeMillimeters.max() ?? 0)) }
-                log.append(LogLine(kind: .output, text: "STL rehecho con \(reason): \(size)" + (tolerance.map { " (\($0))" } ?? "")))
-                say("STL actualizado con \(reason): \(size)")
-                // Si el iPhone sigue mirando este escaneo, que vea la medida buena.
+                log.append(LogLine(kind: .output, text: "STL rebuilt with \(reason): \(size)" + (tolerance.map { " (\($0))" } ?? "")))
+                say("STL updated with \(reason): \(size)")
+                // If the iPhone is still looking at this scan, let it see the right measurement.
                 server?.sendFeedback(LiveFeedback(sessionID: sessionID, receivedShots: shots,
-                                                  status: "STL listo en el Mac · \(size)" + (tolerance.map { " · \($0)" } ?? ""),
+                                                  status: "STL ready on the Mac · \(size)" + (tolerance.map { " · \($0)" } ?? ""),
                                                   hints: [], sizeMillimeters: stl.sizeMillimeters))
             } catch {
                 failedSTLRefresh[id] = factor
-                log.append(LogLine(kind: .warning, text: "No se pudo rehacer el STL con \(reason): \(error.localizedDescription). Usa Exportar para imprimir (⌘E)."))
+                log.append(LogLine(kind: .warning, text: "Could not rebuild the STL with \(reason): \(error.localizedDescription). Use Export for printing (⌘E)."))
             }
         }
     }
 
     public func select(_ id: URL?) {
-        // Un clic en el hueco vacío de la lista no deselecciona: se quedaría la app sin nada que mostrar.
+        // A click on the empty space of the list does not deselect: the app would be left with nothing to show.
         guard let id else {
             if sessions.isEmpty { selectedID = nil; quality = [:] }
             return
@@ -654,7 +659,7 @@ public final class StudioModel {
     private func loadCachedQuality() {
         guard let s = selected else { quality = [:]; return }
         let folder = s.folder, shots = s.manifest.shots, id = s.id
-        // Cientos de `meta/*.json`: fuera del hilo principal.
+        // Hundreds of `meta/*.json`: off the main thread.
         Task {
             let loaded = await Task.detached(priority: .userInitiated) { () -> [Int: FrameQuality] in
                 var q: [Int: FrameQuality] = [:]
@@ -669,13 +674,13 @@ public final class StudioModel {
         }
     }
 
-    /// Importa una carpeta: una sesión completa (con `session.json`) o fotos sueltas (AirDrop, app Cámara).
-    /// Copiar y calcular el SHA-256 de cientos de fotos tarda: se hace fuera del hilo principal.
+    /// Imports a folder: a complete session (with `session.json`) or loose photos (AirDrop, Camera app). Copying and
+    /// computing the SHA-256 of hundreds of photos takes a while: it is done off the main thread.
     public func importFolder(_ url: URL) {
         guard !isImporting else { return }
         isImporting = true
         let destination = sessionsRoot.appending(path: "\(url.lastPathComponent)-\(UUID().uuidString.prefix(6))", directoryHint: .isDirectory)
-        say("Importando «\(url.lastPathComponent)»…")
+        say("Importing “\(url.lastPathComponent)”…")
         Task {
             let result = await Task.detached(priority: .userInitiated) { () -> Result<Void, any Error> in
                 let fm = FileManager.default
@@ -687,7 +692,7 @@ public final class StudioModel {
                     }
                     return .success(())
                 } catch {
-                    try? fm.removeItem(at: destination) // nada a medias en la biblioteca
+                    try? fm.removeItem(at: destination) // nothing half-done in the library
                     return .failure(error)
                 }
             }.value
@@ -696,9 +701,9 @@ public final class StudioModel {
             case .success:
                 refresh(destination.standardizedFileURL)
                 select(destination.standardizedFileURL)
-                say("Importada «\(url.lastPathComponent)»")
+                say("Imported “\(url.lastPathComponent)”")
             case .failure(let error):
-                say("No se pudo importar: \(error.localizedDescription)")
+                say("Could not import: \(error.localizedDescription)")
             }
         }
     }
@@ -725,20 +730,20 @@ public final class StudioModel {
         banner = nil
     }
 
-    // MARK: - Borrar escaneos
+    // MARK: - Deleting scans
 
-    /// Mueve el escaneo a la Papelera: se recupera con «Deshacer» o desde el Finder. No se puede mientras se procesa
-    /// (la reconstrucción seguiría escribiendo en él) ni mientras llega del iPhone.
+    /// Moves the scan to the Trash: it is recovered with "Undo" or from the Finder. Not possible while it is processing
+    /// (the reconstruction would keep writing into it) or while it is arriving from the iPhone.
     public func trashSession(_ id: URL? = nil) {
         guard let id = id ?? selectedID, let item = sessions.first(where: { $0.id == id }) else { return }
         let name = item.manifest.name
         if runningSessionID == id {
-            say("«\(name)» se está procesando: cancélalo antes de moverlo a la Papelera",
-                actionTitle: "Cancelar proceso", action: .cancelProcessing(id))
+            say("“\(name)” is processing: cancel it before moving it to the Trash",
+                actionTitle: "Cancel processing", action: .cancelProcessing(id))
             return
         }
         if live?.isConnected == true, live?.sessionRoot == id, live?.state?.cancelled != true {
-            say("«\(name)» está llegando del iPhone ahora mismo: termina o cancela la captura antes")
+            say("“\(name)” is arriving from the iPhone right now: finish or cancel the capture first")
             return
         }
         autoQueue.removeAll { $0 == id }
@@ -748,12 +753,12 @@ public final class StudioModel {
         do {
             try FileManager.default.trashItem(at: id, resultingItemURL: &trashed)
         } catch {
-            say("No se pudo mover «\(name)» a la Papelera: \(error.localizedDescription)")
+            say("Could not move “\(name)” to the Trash: \(error.localizedDescription)")
             return
         }
         ai.invalidate(folder: item.folder)
         if wasSelected {
-            // El siguiente de la lista (o el anterior si era el último), no el primero: como en el Finder o Fotos.
+            // The next one in the list (or the previous if it was the last), not the first: as in the Finder or Photos.
             let index = sessions.firstIndex { $0.id == id } ?? 0
             let rest = sessions.filter { $0.id != id }
             selectedID = nil
@@ -761,9 +766,9 @@ public final class StudioModel {
         }
         refresh(id)
         if let trashed = trashed as URL? {
-            say("«\(name)» está en la Papelera", actionTitle: "Deshacer", action: .restoreFromTrash(trashed: trashed, original: id))
+            say("“\(name)” is in the Trash", actionTitle: "Undo", action: .restoreFromTrash(trashed: trashed, original: id))
         } else {
-            say("«\(name)» está en la Papelera")
+            say("“\(name)” is in the Trash")
         }
     }
 
@@ -773,12 +778,12 @@ public final class StudioModel {
             refresh(original)
             select(original)
         } catch {
-            say("No se pudo recuperar de la Papelera: \(error.localizedDescription). Está en la Papelera del Finder.",
-                actionTitle: "Mostrar", action: .reveal(trashed))
+            say("Could not recover from the Trash: \(error.localizedDescription). It is in the Finder's Trash.",
+                actionTitle: "Show", action: .reveal(trashed))
         }
     }
 
-    // MARK: - Transferencias incompletas
+    // MARK: - Incomplete transfers
 
     private func scanIncompleteTransfers(_ dirs: [URL]) {
         let receiving = Set(fileLanes.keys.map(\.uuidString))
@@ -794,10 +799,10 @@ public final class StudioModel {
         }
     }
 
-    /// Borra las carpetas de transferencias que se cortaron y nunca se completaron.
+    /// Deletes the folders of transfers that were cut off and never completed.
     ///
-    /// La lista es de cuando se miró: desde entonces el iPhone puede haber seguido y terminado el envío, y entonces ya es un
-    /// escaneo entero. Se comprueba otra vez, y van a la Papelera.
+    /// The list is from when it was looked at: since then the iPhone may have gone on and finished sending, and then it is
+    /// a whole scan. It is checked again, and they go to the Trash.
     public func deleteIncompleteTransfers() {
         let receiving = Set(fileLanes.keys.map(\.uuidString))
         let urls = incompleteTransfers.map(\.url).filter { !SessionFolder(root: $0).hasManifest && !receiving.contains($0.lastPathComponent) }
@@ -805,14 +810,14 @@ public final class StudioModel {
         Task.detached(priority: .utility) { for url in urls { try? FileManager.default.trashItem(at: url, resultingItemURL: nil) } }
     }
 
-    // MARK: - Receptor Wi‑Fi
+    // MARK: - Wi‑Fi receiver
 
-    /// Arranca el receptor al abrir la app, una sola vez (no cada vez que se abre una ventana).
+    /// Starts the receiver when the app opens, only once (not every time a window opens).
     public func autostartReceiver() {
         guard !didAutostart else { return }
         didAutostart = true
-        // `-autostartReceiver NO` al lanzar evita abrir el puerto (útil en pruebas).
-        // Los argumentos de arranque llegan como texto ("NO"): `bool(forKey:)` los interpreta bien.
+        // `-autostartReceiver NO` at launch avoids opening the port (useful in tests). Launch arguments arrive as text
+        // ("NO"): `bool(forKey:)` interprets them correctly.
         let d = UserDefaults.standard
         if d.object(forKey: "autostartReceiver") == nil || d.bool(forKey: "autostartReceiver") { startServer() }
     }
@@ -821,26 +826,26 @@ public final class StudioModel {
         guard server == nil else { return }
         let server = TransferServer(sessionsRoot: sessionsRoot, serviceName: serviceName, pairingCode: pairingCode, keyring: keyring)
         let slot = previewSlot
-        // Para pruebas: `-advertiseReceiver NO` no anuncia por Bonjour y `-receiverPort N` fija el puerto.
+        // For tests: `-advertiseReceiver NO` does not advertise over Bonjour and `-receiverPort N` sets the port.
         let defaults = UserDefaults.standard
         let advertise = defaults.object(forKey: "advertiseReceiver") == nil || defaults.bool(forKey: "advertiseReceiver")
         let port = UInt16(exactly: defaults.integer(forKey: "receiverPort")).flatMap { $0 > 0 ? NWEndpoint.Port(rawValue: $0) : nil } ?? .any
         do {
             try server.start(port: port, advertise: advertise) { [weak self, weak server] event in
-                // Los fotogramas de la vista previa llegan varias veces por segundo: solo el último viaja al hilo principal.
+                // Preview frames arrive several times per second: only the latest travels to the main thread.
                 if case .receiver(let e, _) = event, case .livePreview(let jpeg, _, _) = e.kind {
                     if slot.put(jpeg) { Task { @MainActor in self?.consumePreview() } }
                     return
                 }
                 Task { @MainActor in
-                    // Avisos de un receptor ya sustituido (p. ej. al regenerar el código) no cuentan.
+                    // Notices from an already replaced receiver (e.g. after regenerating the code) do not count.
                     guard let self, let server, self.server === server else { return }
                     self.handle(event)
                 }
             }
             self.server = server
             isServerRunning = true
-            serverStatus = "Iniciando…"
+            serverStatus = "Starting…"
         } catch {
             serverStatus = "Error: \(error.localizedDescription)"
         }
@@ -850,15 +855,16 @@ public final class StudioModel {
         server?.stop()
         server = nil
         isServerRunning = false
-        serverStatus = "Detenido"
+        serverStatus = "Stopped"
         fileLanes = [:]
         endLive()
     }
 
-    /// Claves propias de los iPhones emparejados, en el Llavero.
+    /// Own keys of the paired iPhones, in the Keychain.
     ///
-    /// Solo con la app firmada por un equipo: con la firma suelta de una compilación de desarrollo, que cambia cada vez, macOS pide
-    /// permiso al usuario para leer su propia clave y la app se queda parada hasta que conteste. Esas usan el código y ya está.
+    /// Only with the app signed by a team: with the ad hoc signature of a development build, which changes every time,
+    /// macOS asks the user for permission to read its own key and the app stays stopped until they answer. Those use the
+    /// code and that's it.
     @ObservationIgnored private lazy var keyring: LinkKeyring = {
         guard let id = Bundle.main.bundleIdentifier, LinkKeychain.isTeamSigned else { return LinkKeyring(saved: nil) { _ in } }
         let service = "\(id).enlace", account = "iphones"
@@ -876,13 +882,13 @@ public final class StudioModel {
         switch event {
         case .listening(let port):
             restartAttempts = 0
-            serverStatus = "Escuchando" + (port.map { " en el puerto \($0)" } ?? "")
+            serverStatus = "Listening" + (port.map { " on port \($0)" } ?? "")
         case .stopped(let error):
-            // Solo llega si el receptor se cae solo (cambio de red, reposo): se reintenta un par de veces.
+            // Only arrives if the receiver stops on its own (network change, sleep): it is retried a couple of times.
             server?.stop()
             server = nil
             isServerRunning = false
-            serverStatus = error.map { "Detenido: \($0)" } ?? "Detenido"
+            serverStatus = error.map { "Stopped: \($0)" } ?? "Stopped"
             fileLanes = [:]
             endLive()
             if error != nil, restartAttempts < 3 {
@@ -900,23 +906,23 @@ public final class StudioModel {
                 if hello.isLive {
                     livePeer = peer
                     live = LiveCapture(deviceName: hello.deviceName)
-                    appendTransfer("● En vivo: \(hello.deviceName)")
-                    if !showLive { say("\(hello.deviceName) está capturando en vivo", actionTitle: "Ver", action: .showLive) }
+                    appendTransfer("● Live: \(hello.deviceName)")
+                    if !showLive { say("\(hello.deviceName) is capturing live", actionTitle: "View", action: .showLive) }
                     startCoordinator()
                     deliveredPhotoRequests = []
-                    // El canal se da de alta justo después de este aviso.
+                    // The channel is registered right after this notice.
                     Task { try? await Task.sleep(for: .milliseconds(600)); self.deliverPhotoRequests() }
                 } else {
                     let lanes = fileLanes[hello.sessionID, default: 0]
                     fileLanes[hello.sessionID] = lanes + 1
                     if lanes == 0, live?.isConnected != true {
                         let size = hello.totalBytes > 0
-                            ? " (\(hello.fileCount) archivos, \(ByteCountFormatter.string(fromByteCount: hello.totalBytes, countStyle: .file)))" : ""
-                        appendTransfer("↓ \(hello.deviceName): «\(hello.sessionName)»\(size)")
+                            ? " (\(hello.fileCount) files, \(ByteCountFormatter.string(fromByteCount: hello.totalBytes, countStyle: .file)))" : ""
+                        appendTransfer("↓ \(hello.deviceName): “\(hello.sessionName)”\(size)")
                     }
                 }
             case .rejected(let reason):
-                appendTransfer("✗ Rechazado \(peer): \(reason)")
+                appendTransfer("✗ Rejected \(peer): \(reason)")
             case .chunk(let bytes):
                 receivedBytes += Int64(bytes)
             case .fileStored:
@@ -933,15 +939,15 @@ public final class StudioModel {
                     photoRequestProgress(state)
                 }
             case .livePreview:
-                break // se atiende en `consumePreview`
+                break // handled in `consumePreview`
             case .disconnected(let hello):
                 guard let hello else { break }
                 if hello.isLive {
-                    // Tras un corte breve el iPhone ya se ha vuelto a enlazar cuando el Mac da por muerto el enlace viejo: ese
-                    // aviso tardío daba la captura por terminada con el iPhone aún disparando.
+                    // After a brief drop the iPhone has already reconnected by the time the Mac gives up on the old link:
+                    // that late notice ended the capture with the iPhone still shooting.
                     guard livePeer == nil || livePeer == peer else { break }
                     livePeer = nil
-                    appendTransfer("○ Fin del enlace en vivo con \(hello.deviceName)")
+                    appendTransfer("○ Live link with \(hello.deviceName) ended")
                     endLive()
                 } else if let lanes = fileLanes[hello.sessionID] {
                     fileLanes[hello.sessionID] = lanes > 1 ? lanes - 1 : nil
@@ -961,9 +967,9 @@ public final class StudioModel {
         return r.shouldResume || (r.fingerprint != now && r.skippedFingerprint != now)
     }
 
-    /// Una sesión terminó de llegar (envío completo) o de sincronizar una tanda (captura en vivo).
+    /// A session finished arriving (full transfer) or syncing a batch (live capture).
     private func sessionSynced(_ folder: SessionFolder) {
-        // Fotos que se habían pedido: no son un escaneo nuevo, se suman al suyo cuando están todas.
+        // Photos that had been requested: they are not a new scan, they are added to theirs once all are in.
         if let m = try? folder.readManifest(), let target = m.complements, sessions.contains(where: { $0.manifest.sessionID == target }) {
             guard m.captureFinishedAt != nil, !PhotoRequests.isAbsorbed(m, among: sessions.map(\.manifest)) else { return }
             arrivedPhotos.insert(folder)
@@ -973,37 +979,37 @@ public final class StudioModel {
         let isNew = !sessions.contains { $0.id == folder.root }
         refresh(folder.root)
         adoptSheetMeasurements(from: folder)
-        // El iPhone dio la captura por terminada: de las fotos al STL sin que nadie toque nada.
-        // Solo si estas fotos no se han procesado ya: volver a mandar un escaneo no rehace lo que se canceló aquí ni pisa una
-        // reconstrucción hecha a mano.
+        // The iPhone marked the capture as finished: from photos to STL without anyone touching anything. Only if these
+        // photos have not been processed already: sending a scan again does not redo what was cancelled here or overwrite a
+        // reconstruction done by hand.
         if autoProcess, let item = sessions.first(where: { $0.id == folder.root }), item.manifest.captureFinishedAt != nil,
            needsProcessing(item), autoRunningID != item.id, !autoQueue.contains(item.id) {
             enqueueAuto(item.id, announce: false)
         }
         let name = sessions.first { $0.id == folder.root }?.manifest.name ?? folder.root.lastPathComponent
         if live?.isConnected == true {
-            // Captura en vivo: cada foto dispara este aviso. No se anuncia ni se cambia la selección.
+            // Live capture: every photo fires this notice. It is not announced and the selection does not change.
             live?.sessionRoot = folder.root
             if let coordinator { Task { await coordinator.sessionSynced(folder) } }
             return
         }
-        appendTransfer("✓ Sesión completa: \(name)")
+        appendTransfer("✓ Session complete: \(name)")
         if selected == nil {
             select(folder.root)
-            say("Sesión recibida del iPhone")
+            say("Session received from the iPhone")
         } else if selectedID == folder.root {
             loadCachedQuality()
-            say("«\(name)» actualizada desde el iPhone")
+            say("“\(name)” updated from the iPhone")
         } else {
-            // No se roba la selección: puede haber puntos de calibre a medio marcar en otra sesión.
-            say(isNew ? "Sesión recibida: «\(name)»" : "«\(name)» actualizada desde el iPhone", actionTitle: "Abrir", action: .openSession(folder.root))
+            // The selection is not stolen: there may be caliper points half marked in another session.
+            say(isNew ? "Session received: “\(name)”" : "“\(name)” updated from the iPhone", actionTitle: "Open", action: .openSession(folder.root))
         }
     }
 
-    // MARK: - Captura en vivo
+    // MARK: - Live capture
 
-    /// Solo se decodifica si se está viendo la cámara, fuera del hilo principal y ya lista para dibujar; si llegan
-    /// fotogramas mientras se decodifica uno, se salta al último.
+    /// Decoded only if the camera is being watched, off the main thread and ready to draw; if frames arrive while one is
+    /// being decoded, it skips to the latest.
     private func consumePreview() {
         guard let jpeg = previewSlot.take(), live != nil else { return }
         pendingPreviewJPEG = jpeg
@@ -1050,7 +1056,7 @@ public final class StudioModel {
         server?.sendFeedback(update.feedback, image: update.image)
     }
 
-    /// Rehace ahora la vista previa 3D de la captura en vivo.
+    /// Rebuilds the 3D preview of the live capture now.
     public func refreshLivePreview() {
         guard let coordinator else { return }
         Task { await coordinator.refresh() }
@@ -1066,7 +1072,7 @@ public final class StudioModel {
         coordinator = nil
     }
 
-    /// Cierra el panel en vivo y abre la sesión que se estaba capturando.
+    /// Closes the live panel and opens the session that was being captured.
     public func openLiveSession() {
         guard let root = live?.sessionRoot else { showLive = false; return }
         refresh(root)
@@ -1078,7 +1084,7 @@ public final class StudioModel {
         if live?.isConnected == false { live = nil }
     }
 
-    // MARK: - QA y poda
+    // MARK: - QA and pruning
 
     public func runQA(prune: Bool) {
         guard let s = selected, qaProgress == nil else { return }
@@ -1095,37 +1101,37 @@ public final class StudioModel {
                 let q = try await Task.detached(priority: .userInitiated) {
                     try QualityAnalyzer.analyze(folder: folder, progress: report)
                 }.value
-                // El resultado es de la sesión para la que se lanzó, no de la que esté ahora en pantalla.
+                // The result belongs to the session it was launched for, not to the one now on screen.
                 if selectedID == id { quality = q }
                 if prune {
                     var kept = 0, total = 0
-                    // La poda se decide sobre el manifest actual (pudo cambiar durante el análisis) y se guarda en la
-                    // misma operación.
+                    // Pruning is decided on the current manifest (it may have changed during the analysis) and saved in the
+                    // same operation.
                     try folder.updateManifest { m in
                         let decisions = Curation.prune(shots: m.shots, quality: q)
                         Curation.apply(decisions, to: &m)
                         total = m.shots.count
                         kept = m.shots.filter { !$0.excluded }.count
                     }
-                    say("Poda automática: se quedan \(kept) de \(total) fotos")
+                    say("Automatic pruning: \(kept) of \(total) photos kept")
                 }
                 refresh(id)
             } catch {
-                say("QA falló: \(error.localizedDescription)")
+                say("QA failed: \(error.localizedDescription)")
             }
             qaProgress = nil
         }
     }
 
-    // MARK: - Máscaras de la pieza
+    // MARK: - Part masks
 
-    /// Recalcula la máscara de la pieza de cada foto (no la de la hoja entera). Con una reconstrucción ya hecha, mira
-    /// alrededor de la pieza reconstruida; si no, alrededor de lo que midió el iPhone. Se usan al volver a procesar.
+    /// Recomputes the part mask of each photo (not that of the whole sheet). With a reconstruction already done, it looks
+    /// around the reconstructed part; otherwise, around what the iPhone measured. They are used when processing again.
     public func regeneratePartMasks() {
         guard let s = selected, partMasksProgress == nil, qaProgress == nil else { return }
-        // La reconstrucción lee las máscaras foto a foto: cambiarlas a mitad mezclaría unas y otras.
+        // The reconstruction reads the masks photo by photo: changing them midway would mix old and new.
         if case .running = phase {
-            say("Espera a que termine el proceso en curso para aislar la pieza")
+            say("Wait for the current processing to finish before isolating the part")
             return
         }
         partMasksProgress = 0
@@ -1140,35 +1146,35 @@ public final class StudioModel {
             do {
                 let (r, carve) = try await Task.detached(priority: .userInitiated) {
                     let r = try await PartMasks.regenerate(folder: folder, progress: report)
-                    // Con las siluetas nuevas, la malla ya reconstruida pierde los restos de hoja pegados a la base.
+                    // With the new silhouettes, the already reconstructed mesh loses the sheet remnants stuck to the base.
                     return (r, try? SilhouetteCarve.build(folder: folder))
                 }.value
                 let total = r.shots.count + r.failed.count
-                var text = r.failed.isEmpty ? "Pieza aislada en las \(total) fotos"
-                    : "Pieza aislada en \(r.shots.count) de \(total) fotos (las demás conservan su máscara)"
+                var text = r.failed.isEmpty ? "Part isolated in all \(total) photos"
+                    : "Part isolated in \(r.shots.count) of \(total) photos (the rest keep their mask)"
                 if let carve, carve.removedPartVertices > 0 {
-                    text += "; quitados de la malla los restos de hoja pegados a la base"
+                    text += "; sheet remnants stuck to the base removed from the mesh"
                 }
-                say(text + ". Las máscaras se usarán al volver a procesar")
+                say(text + ". The masks will be used when processing again")
                 refresh(id)
                 if let carve, carve.removedPartVertices > 0 {
                     ai.invalidate(folder: folder)
                     cropRevision += 1
-                    if let item = sessions.first(where: { $0.id == id }) { rebuildSTL(item, because: "sin restos de hoja") }
+                    if let item = sessions.first(where: { $0.id == id }) { rebuildSTL(item, because: "without sheet remnants") }
                 }
             } catch {
-                say("No se pudieron recalcular las máscaras: \(error.localizedDescription)")
+                say("Could not recompute the masks: \(error.localizedDescription)")
             }
             partMasksProgress = nil
         }
     }
 
-    /// Guarda un cambio en `session.json` de la sesión seleccionada; si falla, lo dice.
+    /// Saves a change to the selected session's `session.json`; if it fails, it says so.
     @discardableResult
     private func mutateSelected(invalidating: Bool = false, _ body: (inout SessionManifest) -> Void) -> Bool {
         guard let s = selected else { return false }
-        // Volver a poner el mismo valor (un selector que se reafirma al redibujarse) no es un cambio: no se guarda ni
-        // se da por desfasado el diagnóstico.
+        // Setting the same value again (a picker that reasserts itself on redraw) is not a change: it is not saved and the
+        // diagnosis is not marked stale.
         var probe = s.manifest
         body(&probe)
         if probe == s.manifest { return true }
@@ -1178,7 +1184,7 @@ public final class StudioModel {
             if invalidating { ai.invalidate(folder: s.folder) }
             return true
         } catch {
-            say("No se pudo guardar el cambio: \(error.localizedDescription)")
+            say("Could not save the change: \(error.localizedDescription)")
             return false
         }
     }
@@ -1197,11 +1203,11 @@ public final class StudioModel {
         }
     }
 
-    // MARK: - Cola de reconstrucción
+    // MARK: - Reconstruction queue
 
     public var isReconstructing: Bool { if case .running = phase { true } else { false } }
 
-    /// La sesión seleccionada es la que se está reconstruyendo: su malla va a cambiar.
+    /// The selected session is the one being reconstructed: its mesh is going to change.
     public var selectedIsReconstructing: Bool { runningSessionID != nil && runningSessionID == selectedID }
 
     public func enqueueRecon() {
@@ -1210,12 +1216,12 @@ public final class StudioModel {
             try FileManager.default.createDirectory(at: s.folder.exportsDirectory, withIntermediateDirectories: true)
             try settings.save(to: s.folder.exportsDirectory.appending(path: "recon_settings.json"))
         } catch {
-            say("No se pudieron guardar los ajustes: \(error.localizedDescription)")
+            say("Could not save the settings: \(error.localizedDescription)")
         }
         if runningSessionID == s.id {
-            say("«\(s.manifest.name)» ya se está reconstruyendo")
+            say("“\(s.manifest.name)” is already being reconstructed")
         } else if queue.contains(s.id) {
-            say("«\(s.manifest.name)» ya está en la cola")
+            say("“\(s.manifest.name)” is already in the queue")
         } else {
             queue.append(s.id)
         }
@@ -1246,7 +1252,7 @@ public final class StudioModel {
         stage = nil
         remaining = nil
         downsamplingAlert = false
-        log = [LogLine(kind: .info, text: "«\(item.manifest.name)»: \(settings.summary)")]
+        log = [LogLine(kind: .info, text: "“\(item.manifest.name)”: \(settings.summary)")]
 
         Task {
             var record: BenchRecord?
@@ -1258,15 +1264,15 @@ public final class StudioModel {
                 if record?.cancelled == true {
                     phase = .cancelled
                 } else {
-                    // La malla es nueva: el diagnóstico y lo calculado antes ya no vale.
+                    // The mesh is new: the diagnosis and anything computed before are no longer valid.
                     ai.invalidate(folder: item.folder)
                     refresh(id)
-                    // Las escalas se recalculan una detrás de otra y ANTES de pasar a la siguiente de la cola: en paralelo
-                    // competirían por memoria con la siguiente reconstrucción y se pisarían al guardar.
+                    // Scales are recomputed one after another and BEFORE moving to the next in the queue: in parallel they
+                    // would compete for memory with the next reconstruction and overwrite each other when saving.
                     if ReconOutputs.objURL(for: item.folder) != nil, settings.outputs.poses {
-                        stage = "Calculando la escala"
+                        stage = "Computing the scale"
                         if item.manifest.guided != nil {
-                            // La escala de ARKit y el recorte de la pieza salen de esta alineación.
+                            // The ARKit scale and the part crop come from this alignment.
                             let folder = item.folder
                             _ = await Task.detached(priority: .userInitiated) { try? ARKitScale.estimateAndStore(folder: folder) }.value
                             refresh(id)
@@ -1277,7 +1283,7 @@ public final class StudioModel {
                         }
                     }
                     if let errors = record?.errors, !errors.isEmpty {
-                        phase = .finishedWithWarnings("\(errors.count) salida(s) con error: \(errors[0])")
+                        phase = .finishedWithWarnings("\(errors.count) output(s) with errors: \(errors[0])")
                     } else {
                         phase = .finished
                     }
@@ -1288,7 +1294,7 @@ public final class StudioModel {
                 phase = .failed(error.localizedDescription)
                 log.append(LogLine(kind: .error, text: error.localizedDescription))
             }
-            if phase == .cancelled { log.append(LogLine(kind: .info, text: "Cancelada: se conserva el modelo anterior")) }
+            if phase == .cancelled { log.append(LogLine(kind: .info, text: "Cancelled: the previous model is kept")) }
             self.runner = nil
             runningSessionID = nil
             reconBusy.value = false
@@ -1300,22 +1306,22 @@ public final class StudioModel {
     private func apply(_ event: ReconEvent) {
         switch event {
         case .started(let n, _):
-            log.append(LogLine(kind: .info, text: "\(n) fotos activas"))
+            log.append(LogLine(kind: .info, text: "\(n) active photos"))
         case .progress(let f, let s, let r):
             progress = f
             if let s { stage = s }
             remaining = r
         case .invalidSample(let id, let reason):
-            log.append(LogLine(kind: .warning, text: "Foto #\(id) no válida: \(reason)"))
+            log.append(LogLine(kind: .warning, text: "Photo #\(id) not valid: \(reason)"))
         case .skippedSample(let id):
-            log.append(LogLine(kind: .warning, text: "Foto #\(id) omitida"))
+            log.append(LogLine(kind: .warning, text: "Photo #\(id) skipped"))
         case .sampleLoadFailed(let id, let reason):
-            log.append(LogLine(kind: .warning, text: "No se pudo cargar #\(id): \(reason)"))
+            log.append(LogLine(kind: .warning, text: "Could not load #\(id): \(reason)"))
         case .automaticDownsampling:
             downsamplingAlert = true
-            log.append(LogLine(kind: .error, text: "RealityKit redujo las fotos por presión de memoria"))
+            log.append(LogLine(kind: .error, text: "RealityKit downsized the photos due to memory pressure"))
         case .stitchingIncomplete:
-            log.append(LogLine(kind: .warning, text: "Unión incompleta: faltan fotos que conecten partes del objeto"))
+            log.append(LogLine(kind: .warning, text: "Incomplete stitching: photos connecting parts of the object are missing"))
         case .outputWritten(let url):
             log.append(LogLine(kind: .output, text: url.lastPathComponent))
         case .requestFailed(let m):
@@ -1325,25 +1331,25 @@ public final class StudioModel {
         case .finished(let record):
             lastBench = record
             if !record.cancelled {
-                log.append(LogLine(kind: .info, text: String(format: "Terminado en %.0f s · memoria pico %.1f GB",
+                log.append(LogLine(kind: .info, text: String(format: "Finished in %.0f s · peak memory %.1f GB",
                                                              record.wallSeconds, Double(record.peakMemoryBytes) / 1_073_741_824)))
             }
         }
     }
 
-    // MARK: - Proceso automático
+    // MARK: - Automatic processing
 
-    /// Procesa (de las fotos al STL) la sesión indicada o la seleccionada.
-    // MARK: - Biblioteca: búsqueda y orden
+    /// Processes (from photos to STL) the given session or the selected one.
+    // MARK: - Library: search and sort
 
     public enum LibrarySort: String, CaseIterable {
         case newest, oldest, name, status
         var title: String {
             switch self {
-            case .newest: "Más recientes"
-            case .oldest: "Más antiguos"
-            case .name: "Nombre"
-            case .status: "Estado (pendientes primero)"
+            case .newest: "Newest first"
+            case .oldest: "Oldest first"
+            case .name: "Name"
+            case .status: "Status (pending first)"
             }
         }
     }
@@ -1353,7 +1359,7 @@ public final class StudioModel {
         didSet { UserDefaults.standard.set(librarySort.rawValue, forKey: "librarySort") }
     }
 
-    /// Escaneos de la barra lateral: filtrados por la búsqueda (nombre) y en el orden elegido.
+    /// Sidebar scans: filtered by the search (name) and in the chosen order.
     public var visibleSessions: [SessionItem] {
         let query = librarySearch.trimmingCharacters(in: .whitespaces)
         let found = query.isEmpty ? sessions : sessions.filter { $0.manifest.name.localizedStandardContains(query) }
@@ -1370,22 +1376,22 @@ public final class StudioModel {
         enqueueAuto(id, announce: true)
     }
 
-    /// Detalle de reconstrucción pedido para el próximo proceso de una sesión (p. ej. por la IA).
+    /// Reconstruction detail requested for a session's next processing (e.g. by the AI).
     private var detailOverride: [URL: ReconSettings.Detail] = [:]
 
-    /// Imprime la reconstrucción nueva en lugar de la pieza que se conservó al volver a procesar (se deshace en la línea de tiempo).
+    /// Prints the new reconstruction instead of the part that was kept when processing again (undone in the timeline).
     public func useNewScan(_ id: URL) {
         guard let item = sessions.first(where: { $0.id == id }) else { return }
         let folder = item.folder
         evolution = nil
         Task {
-            let result = await Task.detached(priority: .userInitiated) { Result { try AssistantEditLog.useNewScan(folder, author: "Tú") } }.value
+            let result = await Task.detached(priority: .userInitiated) { Result { try AssistantEditLog.useNewScan(folder, author: "You") } }.value
             switch result {
             case .success:
                 ai.invalidate(folder: folder)
                 ai.onModelEdited?(folder)
-                say("Se usa el escaneo nuevo. La pieza de antes sigue en la línea de tiempo")
-            case .failure(let error): say("No se pudo cambiar al escaneo nuevo: \(error.localizedDescription)")
+                say("Using the new scan. The previous part is still in the timeline")
+            case .failure(let error): say("Could not switch to the new scan: \(error.localizedDescription)")
             }
         }
     }
@@ -1393,15 +1399,15 @@ public final class StudioModel {
     private func enqueueAuto(_ id: URL, announce: Bool) {
         guard sessions.contains(where: { $0.id == id }) else { return }
         if autoRunningID == id || autoQueue.contains(id) {
-            if announce { say("Esta sesión ya se está procesando") }
+            if announce { say("This session is already processing") }
             return
         }
         autoQueue.append(id)
         startNextIfIdle()
-        if announce, autoRunningID != id { say("En cola para procesar") }
+        if announce, autoRunningID != id { say("Queued for processing") }
     }
 
-    /// Cancela el proceso automático en marcha (o lo quita de la cola).
+    /// Cancels the running automatic processing (or removes it from the queue).
     public func cancelProcessing(_ id: URL? = nil) {
         let target = id ?? selectedID
         if let target, autoQueue.contains(target) {
@@ -1412,8 +1418,8 @@ public final class StudioModel {
         autoTask?.cancel()
     }
 
-    /// RealityKit usa toda la memoria que encuentra, y con poca reduce las fotos (sale peor modelo): se suelta lo que solo es
-    /// para mirar y se para la vista previa en vivo, que es otra reconstrucción.
+    /// RealityKit uses all the memory it finds, and with little it downsizes the photos (the model comes out worse): what
+    /// is only for viewing is released and the live preview, which is another reconstruction, is stopped.
     private func makeRoomForReconstruction() {
         viewerCache.clear()
         if let coordinator { Task { await coordinator.cancel() } }
@@ -1441,7 +1447,7 @@ public final class StudioModel {
         downsamplingAlert = false
         autoProgress = AutoProgress(stage: .quality, fraction: 0, detail: nil)
         lastFeedbackSent = nil
-        log = [LogLine(kind: .info, text: "«\(item.manifest.name)»: proceso automático")]
+        log = [LogLine(kind: .info, text: "“\(item.manifest.name)”: automatic processing")]
         let sessionID = item.manifest.sessionID, shots = item.manifest.shots.count
         autoTask = Task {
             var outcome: Result<AutoReport, any Error>
@@ -1464,11 +1470,11 @@ public final class StudioModel {
         autoProgress = AutoProgress(stage: p.stage, fraction: p.fraction, detail: p.detail)
         progress = p.fraction
         stage = p.stage.displayName + (p.detail.map { " · \($0)" } ?? "")
-        // Al iPhone, si sigue enlazado: solo cambios de paso o avances de un 4 % (no saturar el canal en vivo).
+        // To the iPhone, if still paired: only step changes or 4% advances (do not saturate the live channel).
         if lastFeedbackSent == nil || lastFeedbackSent!.stage != p.stage || p.fraction - lastFeedbackSent!.fraction >= 0.04 {
             lastFeedbackSent = (p.stage, p.fraction)
             server?.sendFeedback(LiveFeedback(sessionID: sessionID, receivedShots: shots,
-                                              status: "Procesando en el Mac · \(p.stage.displayName) \(Int(p.fraction * 100)) %",
+                                              status: "Processing on the Mac · \(p.stage.displayName) \(Int(p.fraction * 100))%",
                                               previewProgress: p.fraction))
         }
     }
@@ -1488,40 +1494,40 @@ public final class StudioModel {
         case .success(let report):
             phase = report.warnings.isEmpty ? .finished : .finishedWithWarnings(report.warnings[0])
             let size = report.stl.map { String(format: "%.1f × %.1f × %.1f mm", $0.sizeMillimeters[0], $0.sizeMillimeters[1], $0.sizeMillimeters[2]) } ?? ""
-            let scale = report.scale.map { Self.scaleName($0.source).lowercased() } ?? "sin escala"
-            // Precisión esperada sobre el lado mayor de la pieza, según de dónde salió la escala.
+            let scale = report.scale.map { Self.scaleName($0.source).lowercased() } ?? "no scale"
+            // Expected accuracy on the part's longest side, based on where the scale came from.
             let manifest = (try? item.folder.readManifest()) ?? item.manifest
             let precision = ScalePrecision.estimate(manifest)
             let tolerance = precision.map { p in report.stl.map { "±" + ScalePrecision.mm(p.millimeters(over: $0.sizeMillimeters.max() ?? 0)) } ?? "" } ?? ""
-            log.append(LogLine(kind: .output, text: "STL listo: \(size) (escala: \(scale)\(tolerance.isEmpty ? "" : ", " + tolerance))"))
+            log.append(LogLine(kind: .output, text: "STL ready: \(size) (scale: \(scale)\(tolerance.isEmpty ? "" : ", " + tolerance))"))
             if let precision, precision.sourcesDisagree {
-                log.append(LogLine(kind: .warning, text: "Las fuentes de escala difieren un \(ScalePrecision.percent(precision.disagreement ?? 0)), más de lo esperable: revisa la hoja o el calibre en Escala"))
+                log.append(LogLine(kind: .warning, text: "The scale sources differ by \(ScalePrecision.percent(precision.disagreement ?? 0)), more than expected: check the sheet or the calipers in Scale"))
             }
             for w in report.warnings { log.append(LogLine(kind: .warning, text: w)) }
             if AssistantEditLog.newerScan(AssistantEditLog.load(item.folder)) {
-                log.append(LogLine(kind: .info, text: "Se conserva la pieza que ya estaba hecha, recolocada sobre la reconstrucción nueva"))
-                say("«\(name)» vuelta a procesar. Se conserva la pieza que ya estaba hecha", actionTitle: "Usar el escaneo nuevo", action: .useNewScan(id))
+                log.append(LogLine(kind: .info, text: "The part that was already made is kept, repositioned on the new reconstruction"))
+                say("“\(name)” processed again. The part that was already made is kept", actionTitle: "Use the new scan", action: .useNewScan(id))
             } else {
-                say("«\(name)» lista para imprimir: \(size)", actionTitle: "Mostrar STL", action: .reveal(item.folder.scaledSTLURL))
+                say("“\(name)” ready to print: \(size)", actionTitle: "Show STL", action: .reveal(item.folder.scaledSTLURL))
             }
-            notify(title: "STL listo", body: "«\(name)» · \(size)\(tolerance.isEmpty ? "" : " " + tolerance) · escala \(scale)")
+            notify(title: "STL ready", body: "“\(name)” · \(size)\(tolerance.isEmpty ? "" : " " + tolerance) · scale \(scale)")
             server?.sendFeedback(LiveFeedback(sessionID: item.manifest.sessionID, receivedShots: item.manifest.shots.count,
-                                              status: "STL listo en el Mac · \(size)\(tolerance.isEmpty ? "" : " · " + tolerance)", hints: report.warnings,
+                                              status: "STL ready on the Mac · \(size)\(tolerance.isEmpty ? "" : " · " + tolerance)", hints: report.warnings,
                                               sizeMillimeters: report.stl?.sizeMillimeters))
         case .failure(let error):
             let cancelled = error is CancellationError
             phase = cancelled ? .cancelled : .failed(error.localizedDescription)
-            log.append(LogLine(kind: cancelled ? .info : .error, text: cancelled ? "Proceso cancelado" : error.localizedDescription))
+            log.append(LogLine(kind: cancelled ? .info : .error, text: cancelled ? "Processing cancelled" : error.localizedDescription))
             if !cancelled {
-                say("No se pudo procesar «\(name)»: \(error.localizedDescription)", actionTitle: "Ver", action: .openSession(id))
+                say("Could not process “\(name)”: \(error.localizedDescription)", actionTitle: "View", action: .openSession(id))
                 server?.sendFeedback(LiveFeedback(sessionID: item.manifest.sessionID, receivedShots: item.manifest.shots.count,
-                                                  status: "No se pudo procesar en el Mac: \(error.localizedDescription)"))
+                                                  status: "Could not process on the Mac: \(error.localizedDescription)"))
             }
         }
         startNextIfIdle()
     }
 
-    /// Aviso del sistema (solo con la app empaquetada: `swift run` no tiene identificador de bundle).
+    /// System notification (only with the packaged app: `swift run` has no bundle identifier).
     private func notify(title: String, body: String) {
         guard Bundle.main.bundleIdentifier != nil else { return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, _ in
@@ -1534,10 +1540,10 @@ public final class StudioModel {
         }
     }
 
-    /// El iPhone descartó el escaneo: la carpeta va a la Papelera (se puede recuperar desde el Finder).
+    /// The iPhone discarded the scan: the folder goes to the Trash (it can be recovered from the Finder).
     private func discardCancelled(sessionID: UUID, device: String?) {
         let url = sessionsRoot.appending(path: sessionID.uuidString, directoryHint: .isDirectory)
-        let name = sessions.first { $0.id == url }?.manifest.name ?? "escaneo"
+        let name = sessions.first { $0.id == url }?.manifest.name ?? "scan"
         if autoRunningID == url { autoRun?.cancel(); autoTask?.cancel() }
         autoQueue.removeAll { $0 == url }
         queue.removeAll { $0 == url }
@@ -1546,15 +1552,15 @@ public final class StudioModel {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         do {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-            appendTransfer("🗑 \(device ?? "El iPhone") descartó «\(name)»: está en la Papelera")
-            say("Escaneo descartado en el iPhone: «\(name)» está en la Papelera")
+            appendTransfer("🗑 \(device ?? "The iPhone") discarded “\(name)”: it is in the Trash")
+            say("Scan discarded on the iPhone: “\(name)” is in the Trash")
         } catch {
-            appendTransfer("✗ No se pudo mover «\(name)» a la Papelera: \(error.localizedDescription)")
+            appendTransfer("✗ Could not move “\(name)” to the Trash: \(error.localizedDescription)")
         }
         refresh(url)
     }
 
-    /// Recortar (o no) la pieza con el volumen de la captura guiada al exportar y diagnosticar.
+    /// Crop (or not) the part with the guided capture volume when exporting and diagnosing.
     public func setCropEnabled(_ enabled: Bool) {
         guard let s = selected else { return }
         do {
@@ -1563,23 +1569,24 @@ public final class StudioModel {
             refresh(s.id)
             cropRevision += 1
             if let item = sessions.first(where: { $0.id == s.id }) {
-                rebuildSTL(item, because: enabled ? "la pieza aislada" : "la malla entera")
+                rebuildSTL(item, because: enabled ? "the isolated part" : "the whole mesh")
             }
         } catch {
-            say("No se pudo guardar el recorte: \(error.localizedDescription)")
+            say("Could not save the crop: \(error.localizedDescription)")
         }
     }
 
-    /// Cambia cuando cambia el recorte (el visor recarga la capa de la pieza aislada).
+    /// Changes when the crop changes (the viewer reloads the isolated part layer).
     public var cropRevision = 0
 
-    /// Lo consulta la interfaz cada vez que se dibuja: el guardado, si es de esta malla (calcularlo puede leerla entera).
+    /// The interface queries it every time it draws: the saved one, if it is for this mesh (computing it may read the whole
+    /// mesh).
     public func cropVolume(for item: SessionItem) -> CropVolume? {
         if let saved = CropVolume.load(item.folder), let mesh = item.meshStamp, saved.builtAt >= mesh { return saved }
         return PartGeometry.currentCrop(folder: item.folder, manifest: item.manifest, alignment: ARKitAlignmentFile.load(item.folder))
     }
 
-    // MARK: - Escala y exportación
+    // MARK: - Scale and export
 
     public func estimateLiDARScale(for folder: SessionFolder? = nil, quiet: Bool = false) async {
         guard let folder = folder ?? selected?.folder, !lidarBusy else { return }
@@ -1588,21 +1595,21 @@ public final class StudioModel {
         do {
             let report = try await Task.detached { try DepthFusion.estimateAndStore(folder: folder) }.value
             let e = report.result.estimate
-            let text = String(format: "Escala LiDAR ×%.4f · residuo RMS %.2f mm (P90 %.2f mm) · %d tomas",
+            let text = String(format: "LiDAR scale ×%.4f · RMS residual %.2f mm (P90 %.2f mm) · %d shots",
                               e.factor, e.residualRMSMillimeters, e.residualP90Millimeters, e.shotsUsed)
             log.append(LogLine(kind: .info, text: text))
             if !quiet { say(text) }
             ai.invalidate(folder: folder)
             refresh(folder.root)
         } catch {
-            log.append(LogLine(kind: .warning, text: "Escala LiDAR: \(error.localizedDescription)"))
-            if !quiet { say("Escala LiDAR: \(error.localizedDescription)") }
+            log.append(LogLine(kind: .warning, text: "LiDAR scale: \(error.localizedDescription)"))
+            if !quiet { say("LiDAR scale: \(error.localizedDescription)") }
         }
     }
 
     public func estimateMarkerScale(for folder: SessionFolder? = nil, quiet: Bool = false) async {
         guard let folder = folder ?? selected?.folder, markerProgress == nil else { return }
-        // Sin medidas tecleadas aquí, se usan las guardadas en la sesión (si las hay).
+        // Without measurements typed here, those saved in the session are used (if any).
         let sheet: CalibrationSheetInfo? = sheetInfo.isMeasured ? sheetInfo : nil
         markerProgress = 0
         defer { markerProgress = nil }
@@ -1615,30 +1622,31 @@ public final class StudioModel {
         do {
             let r = try await MarkerFusion.estimateAndStore(folder: folder, sheet: sheet, progress: report)
             let e = r.result.estimate
-            let text = String(format: "Escala por hoja ×%.5f · residuo %.2f mm · %d marcadores en %d fotos",
+            let text = String(format: "Sheet scale ×%.5f · residual %.2f mm · %d markers in %d photos",
                               e.factor, e.residualRMSMillimeters, e.markersUsed, r.framesWithMarkers)
-                + (e.checks.map { String(format: " · comprobada con marcadores apartados ±%.2f %%", $0.scaleRMS * 100) } ?? "")
+                + (e.checks.map { String(format: " · checked with held-out markers ±%.2f%%", $0.scaleRMS * 100) } ?? "")
             log.append(LogLine(kind: .info, text: text))
             if !quiet { say(text) }
             ai.invalidate(folder: folder)
             refresh(folder.root)
         } catch {
-            log.append(LogLine(kind: .warning, text: "Hoja de calibración: \(error.localizedDescription)"))
-            if !quiet { say("Hoja de calibración: \(error.localizedDescription)") }
+            log.append(LogLine(kind: .warning, text: "Calibration sheet: \(error.localizedDescription)"))
+            if !quiet { say("Calibration sheet: \(error.localizedDescription)") }
         }
     }
 
-    /// Si el iPhone midió la hoja y aquí aún no se ha medido, se adoptan sus medidas: es la misma hoja impresa.
+    /// If the iPhone measured the sheet and it has not been measured here yet, its measurements are adopted: it is the same
+    /// printed sheet.
     private func adoptSheetMeasurements(from folder: SessionFolder) {
         guard !sheetInfo.isMeasured, let remote = sessions.first(where: { $0.id == folder.root })?.manifest.calibrationSheet,
               remote.printCheck?.isUsable == true, let h = remote.measuredHorizontalMillimeters, let v = remote.measuredVerticalMillimeters
         else { return }
         sheetMeasuredHorizontal = String(format: "%.2f", h)
         sheetMeasuredVertical = String(format: "%.2f", v)
-        log.append(LogLine(kind: .info, text: String(format: "Medidas de la hoja recibidas del iPhone: A–B %.2f mm · C–D %.2f mm", h, v)))
+        log.append(LogLine(kind: .info, text: String(format: "Sheet measurements received from the iPhone: A–B %.2f mm · C–D %.2f mm", h, v)))
     }
 
-    /// Precisión de la escala de una sesión sobre el lado mayor de su STL («±0,2 % · ±0,2 mm en 109 mm»).
+    /// Accuracy of a session's scale on the longest side of its STL ("±0.2% · ±0.2 mm in 109 mm").
     public static func precisionText(_ item: SessionItem) -> String? {
         guard let p = ScalePrecision.estimate(item.manifest) else { return nil }
         return p.describe(longestSide: item.autoReport?.stl?.sizeMillimeters.max())
@@ -1646,37 +1654,37 @@ public final class StudioModel {
 
     public func saveSheetPDF(paper: CalibrationSheet.Paper) {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "scanIT-hoja-calibracion-\(paper.rawValue).pdf"
+        panel.nameFieldStringValue = "scanIT-calibration-sheet-\(paper.rawValue).pdf"
         panel.allowedContentTypes = [.pdf]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try CalibrationSheet.writePDF(to: url, paper: paper)
             NSWorkspace.shared.open(url)
-            say("Imprime la hoja al 100 % (tamaño real) y mide A–B y C–D")
+            say("Print the sheet at 100% (actual size) and measure A–B and C–D")
         } catch {
-            say("No se pudo guardar el PDF: \(error.localizedDescription)")
+            say("Could not save the PDF: \(error.localizedDescription)")
         }
     }
 
-    // MARK: - Pieza de referencia (precisión sin calibre)
+    // MARK: - Reference part (accuracy without calipers)
 
     public var referenceChecks: [URL: ReferencePart.Report] = [:]
     public var checkingReference: Set<URL> = []
 
-    /// Guarda el STL de la pieza de referencia para imprimirla.
+    /// Saves the reference part STL to print it.
     public func saveReferenceSTL() {
         let panel = NSSavePanel()
-        panel.title = "Pieza de referencia"
-        panel.nameFieldStringValue = "scanIT-pieza-referencia.stl"
+        panel.title = "Reference part"
+        panel.nameFieldStringValue = "scanIT-reference-part.stl"
         panel.allowedContentTypes = [UTType(filenameExtension: "stl") ?? .data]
-        panel.message = "Placa 70 × 45 × 12 mm con agujero Ø10 y resalte Ø16 × 14. Imprímela, píntale puntos con rotulador y escanéala sobre la hoja."
+        panel.message = "70 × 45 × 12 mm plate with a Ø10 hole and a Ø16 × 14 boss. Print it, mark dots on it with a marker pen and scan it on the sheet."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try ReferencePart.writeSTL(to: url)
-            say("Pieza de referencia guardada: imprímela, píntale puntos con rotulador y escanéala con la captura guiada",
-                actionTitle: "Mostrar", action: .reveal(url))
+            say("Reference part saved: print it, mark dots on it with a marker pen and scan it with guided capture",
+                actionTitle: "Show", action: .reveal(url))
         } catch {
-            say("No se pudo guardar el STL: \(error.localizedDescription)")
+            say("Could not save the STL: \(error.localizedDescription)")
         }
     }
 
@@ -1684,7 +1692,7 @@ public final class StudioModel {
         referenceChecks[item.id] ?? ReferencePart.load(item.folder)
     }
 
-    /// Mide el escaneo de la pieza de referencia (el STL tal como se exporta) y lo compara con su diseño.
+    /// Measures the reference part scan (the STL as exported) and compares it with its design.
     public func compareWithReference(_ item: SessionItem) {
         guard !checkingReference.contains(item.id) else { return }
         checkingReference.insert(item.id)
@@ -1696,24 +1704,24 @@ public final class StudioModel {
                 referenceChecks[id] = report
                 ai.invalidate(folder: folder)
                 if let e = report.meanAbsoluteError {
-                    log.append(LogLine(kind: .output, text: String(format: "Pieza de referencia: error medio %.2f mm", e)))
+                    log.append(LogLine(kind: .output, text: String(format: "Reference part: mean error %.2f mm", e)))
                 }
             } catch {
-                say("No se pudo comparar: \(error.localizedDescription)")
+                say("Could not compare: \(error.localizedDescription)")
             }
         }
     }
 
     public func calibrate(a: SIMD3<Float>, b: SIMD3<Float>, millimeters: Double) {
         guard selected != nil else { return }
-        // Durante una reconstrucción la malla en pantalla es la antigua: sus coordenadas no valdrán para la nueva.
-        guard !selectedIsReconstructing else { say("Espera a que termine la reconstrucción para calibrar"); return }
+        // During a reconstruction the mesh on screen is the old one: its coordinates will not be valid for the new one.
+        guard !selectedIsReconstructing else { say("Wait for the reconstruction to finish before calibrating"); return }
         do {
             let cal = try Calibration.make(pointA: a, pointB: b, measuredMillimeters: millimeters)
             guard mutateSelected(invalidating: true, { $0.calibration = cal }), let m = selected?.manifest else { return }
-            var text = String(format: "Calibre: ×%.5f", cal.factor)
+            var text = String(format: "Calipers: ×%.5f", cal.factor)
             if let other = m.availableScales.first(where: { $0.source != .caliper }), let d = m.scaleDifference(other.source, .caliper) {
-                text += String(format: " · diferencia con %@ %.2f %%", Self.scaleName(other.source).lowercased(), d * 100)
+                text += String(format: " · difference from %@ %.2f%%", Self.scaleName(other.source).lowercased(), d * 100)
             }
             say(text)
         } catch {
@@ -1723,15 +1731,15 @@ public final class StudioModel {
 
     public static func scaleName(_ s: ScaleSource) -> String {
         switch s {
-        case .none: "Sin escala (unidades de RealityKit)"
-        case .markers: "Hoja de calibración"
-        case .lidar: "Profundidad (LiDAR o TrueDepth)"
-        case .caliper: "Calibre"
-        case .arkit: "ARKit (trayectoria)"
+        case .none: "No scale (RealityKit units)"
+        case .markers: "Calibration sheet"
+        case .lidar: "Depth (LiDAR or TrueDepth)"
+        case .caliper: "Calipers"
+        case .arkit: "ARKit (trajectory)"
         }
     }
 
-    // MARK: - Cotas conocidas
+    // MARK: - Known dimensions
 
     public func addKnownDimension(name: String, kind: KnownDimension.Kind, nominal: String, tolerance: String,
                                   anchors: [SIMD3<Float>], axis: String?) {
@@ -1741,7 +1749,7 @@ public final class StudioModel {
             m.knownDimensions.append(KnownDimension(id: m.nextDimensionID, name: name, kind: kind, nominalMillimeters: value,
                                                     toleranceMillimeters: tol, anchors: anchors.map { Vector3($0) }, axis: axis))
         }
-        if saved { say("Cota añadida: genera el diagnóstico para comprobarla") }
+        if saved { say("Dimension added: run the diagnosis to check it") }
     }
 
     public func deleteKnownDimension(_ id: String) {
@@ -1749,24 +1757,25 @@ public final class StudioModel {
     }
 
     public func setPreferredScale(_ source: ScaleSource?) {
-        // Elegir la que ya manda no cambia nada (antes se guardaba igualmente y borraba lo calculado).
+        // Choosing the one already in charge changes nothing (before, it was saved anyway and discarded what had been
+        // computed).
         guard let current = selected?.manifest, source != current.effectiveScale.source else { return }
         mutateSelected(invalidating: true) { $0.preferredScaleSource = source }
     }
 
-    /// Orientar la pieza como estaba sobre la hoja (se guarda en la sesión: STL y diagnóstico usan lo mismo).
+    /// Orient the part as it was on the sheet (saved in the session: STL and diagnosis use the same).
     public func setAlignToSheet(_ align: Bool) {
         guard mutateSelected(invalidating: true, { $0.alignToSheet = align }),
               let item = selected else { return }
-        rebuildSTL(item, because: align ? "la pieza apoyada como sobre la hoja" : "la orientación del modelo")
+        rebuildSTL(item, because: align ? "the part resting as on the sheet" : "the model orientation")
     }
 
-    // MARK: - Imprimir: formato, material y ajustes
+    // MARK: - Printing: format, material and settings
 
     public enum ExportFormat: String, CaseIterable, Identifiable, Sendable {
         case stl, threeMF = "3mf"
         public var id: String { rawValue }
-        public var title: String { self == .stl ? "STL" : "3MF (en mm)" }
+        public var title: String { self == .stl ? "STL" : "3MF (in mm)" }
         public var fileExtension: String { rawValue }
     }
 
@@ -1776,7 +1785,7 @@ public final class StudioModel {
     public var printMaterial = PrintMaterial(rawValue: UserDefaults.standard.string(forKey: "printMaterial") ?? "") ?? .pla {
         didSet { UserDefaults.standard.set(printMaterial.rawValue, forKey: "printMaterial") }
     }
-    /// Contracción del material a compensar (%) y holgura XY (mm, como la «compensación XY» del laminador).
+    /// Material shrinkage to compensate (%) and XY clearance (mm, like the slicer's "XY compensation").
     public var shrinkXYPercent = UserDefaults.standard.double(forKey: "shrinkXYPercent") {
         didSet { UserDefaults.standard.set(shrinkXYPercent, forKey: "shrinkXYPercent") }
     }
@@ -1787,20 +1796,20 @@ public final class StudioModel {
         didSet { UserDefaults.standard.set(xyOffsetMillimeters, forKey: "xyOffsetMillimeters") }
     }
 
-    /// Preparación para imprimir de la sesión elegida (reparar, compensar la superficie, cotas, enderezar). Se guarda
-    /// en la sesión y rehace el STL: el STL, el 3MF, la estimación y la IA usan siempre lo mismo.
+    /// Print preparation of the selected session (repair, compensate the surface, dimensions, straighten). Saved in the
+    /// session and rebuilds the STL: the STL, the 3MF, the estimate and the AI always use the same.
     public func setPrintPrep(_ prep: PrintPrep) {
         guard let s = selected, (s.manifest.printPrep ?? PrintPrep()) != prep,
               mutateSelected(invalidating: true, { $0.printPrep = prep }),
               let item = sessions.first(where: { $0.id == s.id }) else { return }
-        rebuildSTL(item, because: "la preparación para imprimir")
+        rebuildSTL(item, because: "the print preparation")
     }
-    /// Pared mínima que sale sólida (0,8 mm = dos perímetros con boquilla de 0,4).
+    /// Minimum wall that comes out solid (0.8 mm = two perimeters with a 0.4 nozzle).
     public var minWallThickness = UserDefaults.standard.object(forKey: "minWallThickness") as? Double ?? 0.8 {
         didSet { UserDefaults.standard.set(minWallThickness, forKey: "minWallThickness") }
     }
 
-    /// Comprobación para imprimir de cada sesión (y dónde están las paredes finas, en el sistema del modelo, para el visor).
+    /// Print check of each session (and where the thin walls are, in the model system, for the viewer).
     public struct PrintStatus: Sendable {
         public var check: MeshRepair.PrintCheck
         public var thinPointsInModel: [SIMD3<Float>]
@@ -1808,11 +1817,11 @@ public final class StudioModel {
         public var prep: PrintPrepReport
     }
     public var printStatus: [URL: PrintStatus] = [:]
-    /// Con qué ajustes se calculó cada `printStatus` (para no repetirlo al volver a la pestaña).
+    /// The settings each `printStatus` was computed with (so as not to repeat it when returning to the tab).
     @ObservationIgnored var printStatusKeys: [URL: AnyHashable] = [:]
 
-    /// Calcula la comprobación (reparación + paredes finas) y la estimación con los ajustes de ahora, y deja la
-    /// comprobación en `exports/print_check.json` (la IA la lee).
+    /// Computes the check (repair + thin walls) and the estimate with the current settings, and leaves the check in
+    /// `exports/print_check.json` (the AI reads it).
     nonisolated static func computePrintStatus(folder: SessionFolder, minWall: Double, material: PrintMaterial,
                                                adjust: PrintAdjust.Options) throws -> PrintStatus {
         let prepared = try PrintPart.prepare(folder: folder)
@@ -1820,8 +1829,8 @@ public final class StudioModel {
         let (repaired, check) = MeshRepair.printCheck(part.mesh, minWallThickness: minWall)
         try? ScanJSON.encoder().encode(check).write(to: folder.exportsDirectory.appending(path: "print_check.json"), options: .atomic)
         let frame = part.frame
-        // La malla preparada está apoyada en la cama: se deshace ese apoyo para pintar cada marca donde está la pared fina
-        // en el visor (antes salían desplazadas en altura lo que se bajó la pieza).
+        // The prepared mesh rests on the bed: that resting is undone to paint each mark where the thin wall is in the
+        // viewer (before, they came out shifted in height by however much the part was lowered).
         let thin = check.thinRegions.map { r -> SIMD3<Float> in
             let q = SIMD3<Double>(r.thinnestPoint.x, r.thinnestPoint.y, r.thinnestPoint.z + prepared.bedShift)
             return SIMD3<Float>(frame.rotation.inverse.act(q - frame.translation) / frame.scale)
@@ -1847,8 +1856,9 @@ public final class StudioModel {
         .compensatingShrinkage(xyPercent: shrinkXYPercent, zPercent: shrinkZPercent, xyOffset: xyOffsetMillimeters)
     }
 
-    /// Laminadores instalados (Bambu Studio, OrcaSlicer, PrusaSlicer, Cura); se consultan al abrir el panel.
-    /// Se busca al arrancar y al volver a la app (se pudo instalar uno), no en cada dibujo: preguntar al sistema tarda unos milisegundos.
+    /// Installed slicers (Bambu Studio, OrcaSlicer, PrusaSlicer, Cura); queried when the panel opens. Searched at launch
+    /// and on returning to the app (one may have been installed), not on every draw: asking the system takes a few
+    /// milliseconds.
     public private(set) var installedSlicers: [SlicerApps.Installed] = SlicerApps.installed()
 
     private func watchSlicers() {
@@ -1861,7 +1871,7 @@ public final class StudioModel {
         }
     }
 
-    /// Escribe la pieza para imprimir (mm, Z arriba, apoyada), con los ajustes de impresión.
+    /// Writes the part for printing (mm, Z up, resting on the bed), with the print settings.
     nonisolated static func writePrintFile(folder: SessionFolder, format: ExportFormat, adjust: PrintAdjust.Options,
                                            to url: URL) throws -> (size: SIMD3<Float>, triangles: Int, source: ScaleSource) {
         let part = try PrintPart.prepare(folder: folder).part
@@ -1874,27 +1884,27 @@ public final class StudioModel {
             return (hi - lo, summary.triangleCount, part.frame.source)
         case .stl:
             let options = STLWriter.Options(scale: 1, convertYUpToZUp: false, placeOnBed: false,
-                                            header: "scanIT \(part.name) mm" + (adjust.isIdentity ? "" : " ajustada"))
+                                            header: "scanIT \(part.name) mm" + (adjust.isIdentity ? "" : " fitted"))
             let summary = try STLWriter.writeBinary(mesh: mesh, to: url, options: options)
             return (summary.size, summary.triangleCount, part.frame.source)
         }
     }
 
-    /// Guarda la pieza donde elija el usuario, con el nombre del escaneo, en el formato elegido (STL o 3MF).
+    /// Saves the part wherever the user chooses, with the scan name, in the chosen format (STL or 3MF).
     public func exportSTL() {
         guard let s = selected, !exportBusy else { return }
-        guard !selectedIsReconstructing else { say("Espera a que termine la reconstrucción para exportar"); return }
+        guard !selectedIsReconstructing else { say("Wait for the reconstruction to finish before exporting"); return }
         let format = exportFormat
         let panel = NSSavePanel()
-        panel.title = "Exportar para imprimir"
-        panel.prompt = "Exportar"
+        panel.title = "Export for printing"
+        panel.prompt = "Export"
         panel.allowedContentTypes = [UTType(filenameExtension: format.fileExtension) ?? .data]
         panel.nameFieldStringValue = Self.fileName(for: s.manifest.name) + "." + format.fileExtension
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         panel.message = s.manifest.effectiveScale.source == .none
-            ? "Sin escala métrica: las medidas no serán milímetros reales. Usa la hoja, el LiDAR o el calibre."
-            : "\(format.title), en milímetros, Z arriba y apoyada en la cama" + (printAdjust.isIdentity ? "." : ", con tus ajustes de impresión.")
+            ? "No metric scale: measurements will not be real millimeters. Use the sheet, the LiDAR or the calipers."
+            : "\(format.title), in millimeters, Z up and resting on the bed" + (printAdjust.isIdentity ? "." : ", with your print settings.")
         let folder = s.folder, adjust = printAdjust
         panel.begin { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
@@ -1910,21 +1920,21 @@ public final class StudioModel {
             do {
                 let r = try await Task.detached { try Self.writePrintFile(folder: folder, format: format, adjust: adjust, to: url) }.value
                 let size = String(format: "%.1f × %.1f × %.1f mm", r.size.x, r.size.y, r.size.z)
-                log.append(LogLine(kind: .output, text: "«\(url.lastPathComponent)»: \(size) · \(r.triangles) triángulos"))
+                log.append(LogLine(kind: .output, text: "“\(url.lastPathComponent)”: \(size) · \(r.triangles) triangles"))
                 if let then {
                     await then(url)
                 } else {
-                    say(r.source == .none ? "«\(url.lastPathComponent)» guardado (\(size)) — SIN escala métrica"
-                                          : "«\(url.lastPathComponent)» guardado: \(size)",
-                        actionTitle: reveal ? "Mostrar" : nil, action: reveal ? .reveal(url) : nil)
+                    say(r.source == .none ? "“\(url.lastPathComponent)” saved (\(size)) — NO metric scale"
+                                          : "“\(url.lastPathComponent)” saved: \(size)",
+                        actionTitle: reveal ? "Show" : nil, action: reveal ? .reveal(url) : nil)
                 }
             } catch {
-                say("No se pudo exportar: \(error.localizedDescription)")
+                say("Could not export: \(error.localizedDescription)")
             }
         }
     }
 
-    /// Exporta y abre en el laminador elegido (el archivo queda en la carpeta exports de la sesión).
+    /// Exports and opens in the chosen slicer (the file stays in the session's exports folder).
     public func openInSlicer(_ app: SlicerApp) {
         guard let s = selected, !exportBusy else { return }
         let format = exportFormat
@@ -1932,22 +1942,22 @@ public final class StudioModel {
         writeForPrint(folder: s.folder, format: format, adjust: printAdjust, to: url, reveal: false) { [weak self] url in
             do {
                 try await SlicerApps.open(url, with: app)
-                self?.say("Abierto en \(app.name)")
+                self?.say("Opened in \(app.name)")
             } catch {
-                self?.say("No se pudo abrir \(app.name): \(error.localizedDescription)")
+                self?.say("Could not open \(app.name): \(error.localizedDescription)")
             }
         }
     }
 
-    /// Nombre de archivo a partir del nombre del escaneo (sin «/» ni «:», que el Finder no admite).
+    /// File name from the scan name (without "/" or ":", which the Finder does not allow).
     static func fileName(for name: String) -> String {
         let cleaned = name.map { "/:\\".contains($0) ? "-" : $0 }
         let text = String(cleaned).trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? "pieza" : text
+        return text.isEmpty ? "part" : text
     }
 }
 
-/// Indicador que se puede leer desde cualquier hilo (el coordinador en vivo pregunta si hay una reconstrucción en marcha).
+/// Flag that can be read from any thread (the live coordinator asks whether a reconstruction is running).
 final class BusyFlag: @unchecked Sendable {
     private let lock = NSLock()
     private var flag = false
@@ -1957,13 +1967,13 @@ final class BusyFlag: @unchecked Sendable {
     }
 }
 
-/// Último fotograma de la vista previa en vivo pendiente de mostrar.
+/// Latest live preview frame pending display.
 final class PreviewSlot: @unchecked Sendable {
     private let lock = NSLock()
     private var latest: Data?
     private var scheduled = false
 
-    /// Guarda el fotograma. Devuelve `true` si hay que avisar al hilo principal (no había ya un aviso pendiente).
+    /// Stores the frame. Returns `true` if the main thread needs to be notified (there was no notice already pending).
     func put(_ data: Data) -> Bool {
         lock.withLock {
             latest = data
@@ -1983,7 +1993,7 @@ final class PreviewSlot: @unchecked Sendable {
 }
 
 enum FolderSize {
-    /// Tamaño en disco de una carpeta.
+    /// Size on disk of a folder.
     static func bytes(_ url: URL) -> Int64 {
         guard let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
         var total: Int64 = 0

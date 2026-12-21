@@ -3,33 +3,33 @@ import Foundation
 import simd
 import Vision
 
-/// Huella o grasa en la lente: el detector de Apple (`DetectLensSmudgeRequest`, incluido en el sistema).
+/// Fingerprint or grease on the lens: Apple's detector (`DetectLensSmudgeRequest`, included in the system).
 ///
-/// Un velo quita contraste a todas las fotos del escaneo y no se ve en la pantalla. En 29 fotos reales limpias dio
-/// 0,00–0,03, y con un velo simulado del 20 % o más, casi siempre 1,00. También da 1,00 con una imagen movida o muy
-/// desenfocada, así que una lectura suelta no dice nada: ver `LensCheck`.
+/// A haze takes contrast away from all the photos of the scan and is not seen on screen. In 29 clean real photos it gave
+/// 0.00–0.03, and with a simulated haze of 20% or more, almost always 1.00. It also gives 1.00 with an image that is blurry
+/// from motion or very out of focus, so a single reading says nothing: see `LensCheck`.
 public enum LensSmudge {
-    /// Lado largo de la imagen: a 720 px se le escapaba casi la mitad de los velos.
+    /// Long side of the image: at 720 px it missed almost half of the hazes.
     public static let imageLongSide = 1600
 
-    /// 0 (limpia) … 1 (sucia); `nil` si Vision no está disponible (simulador).
+    /// 0 (clean) … 1 (dirty); `nil` if Vision is not available (simulator).
     public static func confidence(in image: CGImage) async -> Float? {
         try? await DetectLensSmudgeRequest().perform(on: image, orientation: nil).confidence
     }
 }
 
-/// Decide si avisar. La suciedad está en todas las imágenes; el movimiento y el desenfoque, solo en algunas: hacen falta
-/// varias lecturas altas seguidas, y una sola baja demuestra que la lente está limpia.
+/// Decides whether to warn. Dirt is in every image; motion and defocus, only in some: several high readings in a row are
+/// needed, and a single low one proves the lens is clean.
 public struct LensCheck: Sendable, Equatable {
     public enum Change: Sendable, Equatable { case dirty, clean }
 
     public static let dirtyAbove: Float = 0.9
     public static let cleanBelow: Float = 0.5
-    /// Lecturas altas seguidas para avisar.
+    /// High readings in a row to warn.
     public static let needed = 4
 
     public private(set) var isDirty = false
-    /// Lecturas limpias desde el principio (o desde el último aviso).
+    /// Clean readings since the start (or since the last warning).
     public private(set) var cleanReads = 0
     private var streak = 0
 
@@ -52,11 +52,11 @@ public struct LensCheck: Sendable, Equatable {
         return .clean
     }
 
-    /// Demostrado que está limpia, basta mirar de vez en cuando (alguien puede tocar la lente a mitad del escaneo).
+    /// Once proven clean, looking now and then is enough (someone may touch the lens halfway through the scan).
     public func isDue(_ count: Int) -> Bool { isDirty || streak > 0 || cleanReads < 3 || count % 6 == 0 }
 
-    /// Entre dos poses separadas `seconds`, el teléfono estaba bastante quieto para que la imagen no saliera movida
-    /// (6°/s y 4 cm/s: unos 2–3 píxeles a 1/60 s).
+    /// Between two poses `seconds` apart, the phone was still enough for the image not to come out blurry (6°/s and 4 cm/s:
+    /// about 2–3 pixels at 1/60 s).
     public static func isSteady(_ a: simd_float4x4, _ b: simd_float4x4, seconds: Double) -> Bool {
         guard seconds > 0 else { return false }
         let move = Double(simd_distance(a.columns.3, b.columns.3))

@@ -1,7 +1,7 @@
 import ScanCore
 import SwiftUI
 
-/// Guía de uso paso a paso. Se abre sola la primera vez (y cuando cambia `Guide.version`) y con el botón «?».
+/// Step-by-step user guide. It opens on its own the first time (and when `Guide.version` changes) and with the "?" button.
 struct GuideView: View {
     @Environment(\.dismiss) private var dismiss
     let steps: [GuideStep]
@@ -19,20 +19,20 @@ struct GuideView: View {
             .safeAreaInset(edge: .bottom) {
                 HStack {
                     if page > 0 {
-                        Button("Anterior") { withAnimation { page -= 1 } }
+                        Button("Back") { withAnimation { page -= 1 } }
                     }
                     Spacer()
                     if page < steps.count - 1 {
-                        Button("Siguiente") { withAnimation { page += 1 } }.buttonStyle(.borderedProminent)
+                        Button("Next") { withAnimation { page += 1 } }.buttonStyle(.borderedProminent)
                     } else {
-                        Button("Empezar a escanear") { dismiss() }.buttonStyle(.borderedProminent)
+                        Button("Start scanning") { dismiss() }.buttonStyle(.borderedProminent)
                     }
                 }
                 .padding(.horizontal, 24)
                 .padding(.vertical, 12)
                 .background(.bar)
             }
-            .navigationTitle("Cómo se usa")
+            .navigationTitle("How to use it")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button(role: .close) { dismiss() } }
         }
@@ -53,7 +53,7 @@ private struct GuideStepPage: View {
                     .frame(maxWidth: .infinity)
                     .padding(.top, 12)
                     .accessibilityHidden(true)
-                Text("Paso \(number) de \(total)").font(.caption).foregroundStyle(.secondary)
+                Text("Step \(number) of \(total)").font(.caption).foregroundStyle(.secondary)
                 Text(step.title).font(.title2.bold())
                 Text(guideMarkdown(step.text))
                 ForEach(step.points, id: \.self) { point in
@@ -71,12 +71,12 @@ private struct GuideStepPage: View {
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.bottom, 56) // deja sitio a los puntos de página
+            .padding(.bottom, 56) // leaves room for the page dots
         }
     }
 }
 
-/// Los textos de la guía llevan Markdown en línea (`**negrita**`).
+/// The guide texts carry inline Markdown (`**bold**`).
 func guideMarkdown(_ text: String) -> AttributedString {
     (try? AttributedString(markdown: text)) ?? AttributedString(text)
 }

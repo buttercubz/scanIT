@@ -5,21 +5,22 @@ import Foundation
 import simd
 import Vision
 
-/// Silueta de la pieza, no de todo lo que destaca en la foto.
+/// Silhouette of the part, not of everything that stands out in the photo.
 ///
-/// El segmentador de primer plano de Vision toma por «objeto» lo que se separa del fondo. Con la pieza sobre la hoja
-/// de calibración (o sobre una alfombrilla, un plato…), hoja y pieza salen como una sola instancia y la silueta es la
-/// de la hoja. Recortando la imagen alrededor de la pieza, la hoja se sale del recorte por los lados, pasa a ser fondo
-/// y Vision devuelve solo la pieza (cable incluido). Aquí se eligen los recortes, se descarta lo que se comporta como
-/// un apoyo (toca casi todos los bordes del recorte o contiene los códigos de la hoja) y se devuelve la silueta en el
-/// encuadre de la imagen entera.
+/// Vision's foreground segmenter takes as an "object" whatever separates from the background. With the part on the
+/// calibration sheet (or on a mat, a plate…), sheet and part come out as a single instance and the silhouette is the
+/// sheet's. By cropping the image around the part, the sheet runs off the crop on the sides, becomes background and Vision
+/// returns only the part (cable included). This is where the crops are chosen, whatever behaves like a support is discarded
+/// (it touches almost all the crop's edges or contains the sheet's codes) and the silhouette is returned in the frame of
+/// the whole image.
 public enum PartSegmenter {
     public struct Hint: Sendable, Equatable {
-        /// Dónde se espera la pieza (normalizado 0…1, origen arriba a la izquierda).
+        /// Where the part is expected (normalized 0…1, origin at top left).
         public var region: CGRect?
-        /// Un punto sobre la pieza (donde se toca o el centro de la pantalla).
+        /// A point on the part (where it is tapped, or the center of the screen).
         public var focus: CGPoint?
-        /// Puntos que seguro son fondo: los centros de los códigos de la hoja. Una silueta que contenga dos o más es la hoja.
+        /// Points that are certainly background: the centers of the sheet's codes. A silhouette containing two or more is
+        /// the sheet.
         public var background: [CGPoint]
 
         public init(region: CGRect? = nil, focus: CGPoint? = nil, background: [CGPoint] = []) {
@@ -30,28 +31,28 @@ public enum PartSegmenter {
     }
 
     public enum Method: String, Codable, Sendable {
-        /// Recuadro ajustado de la malla (en el Mac, tras reconstruir).
+        /// Tight bounding box of the mesh (on the Mac, after reconstructing).
         case box
-        /// Recorte alrededor de donde se esperaba la pieza.
+        /// Crop around where the part was expected.
         case region
-        /// Recorte alrededor del punto de enfoque (en la imagen entera salía la hoja).
+        /// Crop around the focus point (in the whole image the sheet came out).
         case focus
-        /// Imagen entera (sin hoja, o sin pistas de dónde está la pieza).
+        /// Whole image (no sheet, or no clues about where the part is).
         case whole
     }
 
     public struct Result: Sendable {
-        /// Silueta en el encuadre de la imagen entera.
+        /// Silhouette in the frame of the whole image.
         public var mask: LiveObjectMask
         public var method: Method
-        /// Recorte con el que salió (normalizado).
+        /// Crop it came out with (normalized).
         public var crop: CGRect
     }
 
-    // MARK: - Con Vision
+    // MARK: - With Vision
 
-    /// Segmenta `image` (ya en vertical). La silueta sale a `outputMaxSide` px de lado largo (o al tamaño de la imagen).
-    /// `nil` si ningún recorte da algo que parezca la pieza.
+    /// Segments `image` (already upright). The silhouette comes out at `outputMaxSide` px on the long side (or at the
+    /// image's size). `nil` if no crop yields something that looks like the part.
     public static func segment(_ image: CGImage, hint: Hint, outputMaxSide: Int? = nil) async throws -> Result? {
         let scale = outputMaxSide.map { min(1, Double($0) / Double(max(image.width, image.height))) } ?? 1
         let outW = max(1, Int((Double(image.width) * scale).rounded())), outH = max(1, Int((Double(image.height) * scale).rounded()))
@@ -61,8 +62,9 @@ public enum PartSegmenter {
             tried.append(candidate.crop)
             guard var attempt = try await run(image, crop: candidate.crop, hint: hint) else { continue }
             var used = candidate
-            // La pieza se sale del recorte por un lado que no es el borde de la foto (un cable, una pieza más larga de lo
-            // estimado): se prueba una vez con un recorte mayor alrededor de lo encontrado. Si ahí sale la hoja, vale el primero.
+            // The part runs off the crop on a side that is not the edge of the photo (a cable, a part longer than
+            // estimated): try once with a larger crop around what was found. If the sheet comes out there, the first one
+            // stands.
             if candidate.method != .whole, !attempt.cutSides.isEmpty {
                 let found = attempt.bounds.union(hint.region ?? attempt.bounds)
                 let bigger = expand(found, factor: 1.5, minSide: 0.2)
@@ -78,7 +80,7 @@ public enum PartSegmenter {
         return nil
     }
 
-    /// Fotograma de la cámara (`orientation` lo gira a vertical, `.right` en un iPhone en vertical) a `workingMaxSide`.
+    /// Camera frame (`orientation` rotates it upright, `.right` on an iPhone held in portrait) to `workingMaxSide`.
     public static func segment(_ buffer: CVPixelBuffer, orientation: CGImagePropertyOrientation, hint: Hint,
                                workingMaxSide: CGFloat = 1280, outputMaxSide: Int = 192, context: CIContext) async throws -> Result? {
         let upright = CIImage(cvPixelBuffer: buffer).oriented(orientation)
@@ -90,9 +92,9 @@ public enum PartSegmenter {
 
     struct Attempt {
         var buffer: CVPixelBuffer
-        /// Caja de lo elegido en la imagen entera (normalizada).
+        /// Box of the selection in the whole image (normalized).
         var bounds: CGRect
-        /// Lados del recorte que corta la pieza y que no son borde de la foto.
+        /// Crop sides that cut through the part and are not edges of the photo.
         var cutSides: Set<Side>
     }
 
@@ -123,15 +125,15 @@ public enum PartSegmenter {
         return Attempt(buffer: buffer, bounds: bounds, cutSides: cut)
     }
 
-    // MARK: - Decisiones (sin Vision, con tests)
+    // MARK: - Decisions (without Vision, with tests)
 
     struct Candidate: Equatable {
         var crop: CGRect
         var method: Method
     }
 
-    /// Recortes a probar, en orden: alrededor de la región esperada (holgado y ajustado), la imagen entera y, si se
-    /// conoce el punto de enfoque, dos cuadrados a su alrededor (por si la imagen entera era la hoja).
+    /// Crops to try, in order: around the expected region (loose and tight), the whole image and, if the focus point is
+    /// known, two squares around it (in case the whole image was the sheet).
     static func candidates(for hint: Hint) -> [Candidate] {
         var out: [Candidate] = []
         if let r = hint.region?.standardized, r.width > 0, r.height > 0 {
@@ -150,7 +152,7 @@ public enum PartSegmenter {
     enum Side: CaseIterable, Hashable {
         case top, bottom, left, right
 
-        /// Ese lado del recorte coincide con el borde de la foto (la pieza no se puede seguir más allá).
+        /// That side of the crop coincides with the edge of the photo (the part cannot be followed any further).
         func isImageBorder(of crop: CGRect) -> Bool {
             switch self {
             case .top: crop.minY <= 0.001
@@ -161,16 +163,16 @@ public enum PartSegmenter {
         }
     }
 
-    /// Lo que se sabe de una instancia de Vision, en coordenadas del recorte (0…1).
+    /// What is known about a Vision instance, in crop coordinates (0…1).
     struct InstanceStats {
         var instance: Int
         var area: Double
         var bounds: CGRect
         var centroid: CGPoint
-        /// Lados del recorte que toca (aunque sea un píxel).
+        /// Crop sides it touches (even by a single pixel).
         var touched: Set<Side>
         var backgroundHits: Int
-        /// Fracción de la instancia dentro de la región esperada (1 si no hay región).
+        /// Fraction of the instance inside the expected region (1 if there is no region).
         var insideRegion: Double
         var containsFocus: Bool
 
@@ -179,8 +181,8 @@ public enum PartSegmenter {
             area = m.area
             bounds = m.boundingBox ?? .null
             centroid = m.centroid ?? CGPoint(x: 0.5, y: 0.5)
-            // Fracción de cada borde que ocupa: cualquier contacto dice que la pieza sigue fuera del recorte (un cable
-            // fino también); más del 12 % de tres o cuatro lados es lo que hace un apoyo (hoja, mesa).
+            // Fraction of each edge it occupies: any contact says the part continues outside the crop (a thin cable too);
+            // more than 12% of three or four sides is what a support (sheet, table) does.
             func edge(_ count: Int, _ inside: (Int) -> Bool) -> Double {
                 Double((0..<count).filter(inside).count) / Double(max(1, count))
             }
@@ -208,7 +210,7 @@ public enum PartSegmenter {
             containsFocus = hint.focus.map { m.contains(normalized: $0) } ?? false
         }
 
-        /// Lados ocupados en más del 12 %: un apoyo (hoja, mesa) se sale así por tres o cuatro lados.
+        /// Sides occupied by more than 12%: a support (sheet, table) runs off like that on three or four sides.
         var wideTouched: Set<Side>
 
         init(instance: Int, area: Double, bounds: CGRect, centroid: CGPoint, touched: Set<Side>, wideTouched: Set<Side>,
@@ -224,16 +226,16 @@ public enum PartSegmenter {
             self.containsFocus = containsFocus
         }
 
-        /// Hoja, mesa o alfombrilla: contiene códigos de la hoja o, dentro de un recorte, se sale por tres o más lados
-        /// o lo llena casi entero.
+        /// Sheet, table or mat: it contains codes from the sheet or, within a crop, runs off on three or more sides or
+        /// nearly fills it.
         func isSupport(cropped: Bool) -> Bool {
             backgroundHits >= 2 || (cropped && (wideTouched.count >= 3 || area > 0.8))
         }
     }
 
-    /// Índices de `stats` que forman la pieza, o `nil` si no hay nada que lo parezca. Con región: lo que cae sobre todo
-    /// dentro de ella; con punto de enfoque: la instancia bajo el punto (o la más cercana) y las que la tocan; sin pistas,
-    /// todo lo que no sea apoyo.
+    /// Indices into `stats` that make up the part, or `nil` if nothing looks like it. With a region: whatever falls mostly
+    /// inside it; with a focus point: the instance under the point (or the nearest one) and those touching it; with no
+    /// clues, everything that is not a support.
     static func select(_ stats: [InstanceStats], cropped: Bool, hint: Hint) -> [Int]? {
         let candidates = stats.indices.filter { !stats[$0].isSupport(cropped: cropped) && stats[$0].area > 0.0005 }
         guard !candidates.isEmpty else { return nil }
@@ -252,16 +254,16 @@ public enum PartSegmenter {
         return chosen.isEmpty ? nil : chosen
     }
 
-    // MARK: - Geometría
+    // MARK: - Geometry
 
-    /// La caja de una silueta anterior sigue valiendo como pista si el punto de enfoque cae en ella (con margen): si se
-    /// apunta a otro sitio, se busca de nuevo.
+    /// The box of a previous silhouette is still a valid clue if the focus point falls inside it (with a margin): if the
+    /// camera points elsewhere, search again.
     public static func contains(_ box: CGRect, focus: CGPoint) -> Bool {
         expand(box, factor: 1.6, minSide: 0.12).contains(focus)
     }
 
-    /// Agranda `r` alrededor de su centro (y al menos hasta `minSide` por lado), sin salirse de la imagen: si toca un
-    /// borde, se desplaza hacia dentro en vez de encogerse.
+    /// Enlarges `r` around its center (and at least up to `minSide` per side), without leaving the image: if it touches an
+    /// edge, it shifts inward instead of shrinking.
     static func expand(_ r: CGRect, factor: Double, minSide: Double) -> CGRect {
         let w = min(1, max(r.width * factor, minSide)), h = min(1, max(r.height * factor, minSide))
         var x = r.midX - w / 2, y = r.midY - h / 2
@@ -274,13 +276,13 @@ public enum PartSegmenter {
         abs(a.minX - b.minX) < 0.01 && abs(a.minY - b.minY) < 0.01 && abs(a.width - b.width) < 0.01 && abs(a.height - b.height) < 0.01
     }
 
-    /// Pega la máscara del recorte (cualquier formato de Vision) en un lienzo del tamaño de la imagen entera.
+    /// Pastes the crop's mask (any Vision format) onto a canvas the size of the whole image.
     static func paste(_ buffer: CVPixelBuffer, crop: CGRect, width: Int, height: Int) throws -> LiveObjectMask {
         var out = [UInt8](repeating: 0, count: width * height)
         let bw = CVPixelBufferGetWidth(buffer), bh = CVPixelBufferGetHeight(buffer)
         CVPixelBufferLockBaseAddress(buffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer), bw > 0, bh > 0 else { throw ScanCoreError.imageDecodingFailed("máscara") }
+        guard let base = CVPixelBufferGetBaseAddress(buffer), bw > 0, bh > 0 else { throw ScanCoreError.imageDecodingFailed("mask") }
         let row = CVPixelBufferGetBytesPerRow(buffer), format = CVPixelBufferGetPixelFormatType(buffer)
         let x0 = max(0, Int((crop.minX * Double(width)).rounded(.down))), x1 = min(width, Int((crop.maxX * Double(width)).rounded(.up)))
         let y0 = max(0, Int((crop.minY * Double(height)).rounded(.down))), y1 = min(height, Int((crop.maxY * Double(height)).rounded(.up)))
@@ -306,7 +308,7 @@ public enum PartSegmenter {
 }
 
 extension PartSegmenter.Hint {
-    /// Las pistas en coordenadas de un recorte (lo que queda fuera se descarta).
+    /// The clues in crop coordinates (whatever falls outside is discarded).
     func local(to crop: CGRect) -> PartSegmenter.Hint {
         func map(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - crop.minX) / crop.width, y: (p.y - crop.minY) / crop.height) }
         let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -317,13 +319,13 @@ extension PartSegmenter.Hint {
     }
 }
 
-// MARK: - Dónde cae la pieza en una foto guiada
+// MARK: - Where the part falls in a guided photo
 
-/// Cámara de una toma con pose de ARKit: proyecta puntos del mundo de su pasada en la foto ya girada a vertical.
+/// Camera of a shot with an ARKit pose: projects points from its pass's world into the photo, already rotated upright.
 public struct ShotCamera: Sendable {
-    /// Cámara → mundo (ejes de ARKit en la orientación nativa del sensor).
+    /// Camera → world (ARKit axes in the sensor's native orientation).
     public var cameraToWorld: simd_double4x4
-    /// Intrínsecos de la foto vertical, a `size`.
+    /// Intrinsics of the upright photo, at `size`.
     public var intrinsics: CameraIntrinsics
     public var size: PixelSize
 
@@ -340,8 +342,9 @@ public struct ShotCamera: Sendable {
         self.init(cameraToWorld: m, intrinsics: k, size: shot.imageSize ?? k.referenceSize)
     }
 
-    /// Píxel del punto en la foto, o `nil` si queda detrás de la cámara. ARKit da la pose en la orientación del sensor
-    /// (horizontal); si la foto es vertical es que se giró 90° a la derecha: u = cx + fx·y/z, v = cy + fy·x/z.
+    /// Pixel of the point in the photo, or `nil` if it falls behind the camera. ARKit gives the pose in the sensor's
+    /// orientation (landscape); if the photo is portrait, it was rotated 90° to the right: u = cx + fx·y/z, v = cy +
+    /// fy·x/z.
     public func project(_ p: SIMD3<Double>) -> SIMD2<Double>? {
         let c = cameraToWorld.inverse * SIMD4(p, 1)
         guard c.z < -1e-6 else { return nil }
@@ -350,8 +353,8 @@ public struct ShotCamera: Sendable {
         return SIMD2(k.cx + k.fx * c.x / z, k.cy - k.fy * c.y / z)
     }
 
-    /// Caja (normalizada, origen arriba a la izquierda) que ocupa en la foto un cilindro vertical: la pieza tal como la
-    /// estimó el iPhone. `nil` si queda casi entero fuera del encuadre o detrás.
+    /// Box (normalized, origin at top left) that a vertical cylinder occupies in the photo: the part as the iPhone
+    /// estimated it. `nil` if it falls almost entirely outside the frame or behind.
     public func region(center: SIMD3<Double>, radius: Double, bottom: Double, top: Double) -> CGRect? {
         var pts: [SIMD2<Double>] = []
         var behind = 0
@@ -370,7 +373,7 @@ public struct ShotCamera: Sendable {
         return visible
     }
 
-    /// Región de la pieza de una pasada guiada en esta foto.
+    /// Region of the part from a guided pass in this photo.
     public func region(for pass: GuidedCaptureInfo.Pass) -> CGRect? {
         let c = pass.center.simd
         var bottom = c.y - pass.height / 2

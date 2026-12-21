@@ -1,62 +1,63 @@
 import Foundation
 import simd
 
-/// Pieza mecánica de prueba («escuadra») de medidas nominales conocidas: placa rectangular con un agujero pasante y un
-/// saliente cilíndrico encima. Valida lo que la piedra no puede: caras planas, diámetros, alturas y distancias entre ejes.
+/// Mechanical test part ("bracket") with known nominal measurements: rectangular plate with a through hole and a
+/// cylindrical boss on top. It validates what the rock cannot: flat faces, diameters, heights and center-to-center
+/// distances.
 ///
-/// Sistema propio (mm, Y arriba, como la escena): huella de la placa centrada en el origen en XZ y cara inferior en
-/// y = 0 (`surface(bottomY:)` la sube o la baja); el lado largo va por X, el agujero hacia −X y el saliente hacia +X,
-/// los dos en z = 0.
+/// Own frame (mm, Y up, like the scene): plate footprint centered at the origin in XZ and bottom face at y = 0
+/// (`surface(bottomY:)` raises or lowers it); the long side runs along X, the hole toward −X and the boss toward +X, both
+/// at z = 0.
 ///
-/// Malla: una sola superficie cerrada (2-variedad de género 1, por el agujero) orientada hacia fuera. El saliente no es
-/// un cilindro aparte apoyado en la placa: la cara superior tiene un hueco circular del diámetro del saliente y la pared
-/// de este arranca de ese mismo círculo, igual que la del agujero. Así la verdad de terreno no tiene caras internas ni
-/// cáscaras solapadas: el volumen, las distancias a la superficie y el rayo de profundidad son los de la pieza real.
+/// Mesh: a single closed surface (genus-1 2-manifold, due to the hole) oriented outward. The boss is not a separate
+/// cylinder resting on the plate: the top face has a circular opening of the boss's diameter and its wall starts from that
+/// same circle, just like the hole's. That way the ground truth has no internal faces or overlapping shells: the volume,
+/// the surface distances and the depth ray are those of the real part.
 ///
-/// Triangulación: alrededor de cada círculo, una franja entre el círculo y un cuadrado de semilado `collarHalfSide` con
-/// el mismo número de puntos en los dos; el resto de las caras superior e inferior es una rejilla de rectángulos cuyas
-/// líneas pasan por los puntos de esos cuadrados (sin vértices en T), y las paredes laterales reutilizan esas divisiones.
+/// Triangulation: around each circle, a strip between the circle and a square of half side `collarHalfSide` with the same
+/// number of points on both; the rest of the top and bottom faces is a grid of rectangles whose lines go through the points
+/// of those squares (no T-vertices), and the side walls reuse those divisions.
 public struct SyntheticBracket: Sendable, Equatable {
-    /// Largo de la placa (X).
+    /// Plate length (X).
     public var plateLength = 70.0
-    /// Ancho de la placa (Z).
+    /// Plate width (Z).
     public var plateWidth = 45.0
-    /// Grosor de la placa (Y).
+    /// Plate thickness (Y).
     public var plateThickness = 12.0
     public var holeDiameter = 10.0
-    /// Del eje del agujero al extremo corto −X.
+    /// From the hole axis to the short end −X.
     public var holeOffset = 17.0
     public var bossDiameter = 16.0
-    /// Altura del saliente sobre la cara superior de la placa.
+    /// Height of the boss above the top face of the plate.
     public var bossHeight = 14.0
-    /// Del eje del saliente al extremo corto +X.
+    /// From the boss axis to the short end +X.
     public var bossOffset = 17.0
-    /// Segmentos por circunferencia (múltiplo de 4). Con 96, el facetado se aparta < 0,005 mm del círculo en Ø16.
+    /// Segments per circle (multiple of 4). With 96, the faceting deviates < 0.005 mm from the circle at Ø16.
     public var segments = 96
-    /// Semilado del cuadrado que rodea cada círculo en las caras superior e inferior.
+    /// Half side of the square surrounding each circle on the top and bottom faces.
     public var collarHalfSide = 12.0
 
     public init() {}
 
     public var totalHeight: Double { plateThickness + bossHeight }
-    /// Eje del agujero en el plano XZ (x, z).
+    /// Hole axis in the XZ plane (x, z).
     public var holeCenter: SIMD2<Double> { [-plateLength / 2 + holeOffset, 0] }
-    /// Eje del saliente en el plano XZ (x, z).
+    /// Boss axis in the XZ plane (x, z).
     public var bossCenter: SIMD2<Double> { [plateLength / 2 - bossOffset, 0] }
 
-    /// Volumen con círculos exactos (mm³).
+    /// Volume with exact circles (mm³).
     public var volume: Double {
         plateLength * plateWidth * plateThickness - .pi * pow(holeDiameter / 2, 2) * plateThickness
             + .pi * pow(bossDiameter / 2, 2) * bossHeight
     }
 
-    /// Volumen de la malla facetada (polígonos inscritos de `segments` lados), mm³.
+    /// Volume of the faceted mesh (inscribed polygons of `segments` sides), mm³.
     public var facetedVolume: Double {
         plateLength * plateWidth * plateThickness - polygonArea(holeDiameter / 2) * plateThickness
             + polygonArea(bossDiameter / 2) * bossHeight
     }
 
-    /// Área de la superficie facetada (mm²).
+    /// Area of the faceted surface (mm²).
     public var facetedSurfaceArea: Double {
         let rh = holeDiameter / 2, rb = bossDiameter / 2
         let top = plateLength * plateWidth - polygonArea(rh) - polygonArea(rb)
@@ -68,7 +69,7 @@ public struct SyntheticBracket: Sendable, Equatable {
     private func polygonArea(_ r: Double) -> Double { Double(segments) / 2 * r * r * sin(2 * .pi / Double(segments)) }
     private func polygonPerimeter(_ r: Double) -> Double { Double(segments) * 2 * r * sin(.pi / Double(segments)) }
 
-    /// Medidas coherentes: círculos dentro de sus cuadrados, cuadrados dentro de la placa y sin tocarse.
+    /// Consistent measurements: circles inside their squares, squares inside the plate and not touching.
     public var isValid: Bool {
         let a = collarHalfSide
         return [plateLength, plateWidth, plateThickness, holeDiameter, bossDiameter, bossHeight].allSatisfy { $0 > 0 }
@@ -79,11 +80,11 @@ public struct SyntheticBracket: Sendable, Equatable {
             && holeCenter.y == bossCenter.y
     }
 
-    // MARK: - Superficie
+    // MARK: - Surface
 
-    /// Superficie para renderizar y verdad de terreno.
+    /// Surface for rendering and ground truth.
     public struct Surface: Sendable {
-        /// Una cara de la pieza: sus triángulos y su región (px) en el atlas de textura.
+        /// One face of the part: its triangles and its region (px) in the texture atlas.
         public struct Face: Sendable {
             public var name: String
             public var triangles: Range<Int>
@@ -91,19 +92,19 @@ public struct SyntheticBracket: Sendable, Equatable {
             public var atlasSize: SIMD2<Int>
         }
 
-        /// Vértices propios por cara (metros, Y arriba): cada cara lleva sus UV sin costuras compartidas.
+        /// Own vertices per face (meters, Y up): each face carries its UVs without shared seams.
         public var positions: [SIMD3<Float>]
-        /// UV normalizadas en el atlas: planas en las caras planas (proyección por el eje dominante de la normal) y
-        /// cilíndricas (longitud de arco, altura) en las paredes curvas; todas con la misma escala, sin estirar.
+        /// Normalized UVs in the atlas: planar on the flat faces (projection along the dominant axis of the normal) and
+        /// cylindrical (arc length, height) on the curved walls; all at the same scale, without stretching.
         public var uvs: [SIMD2<Float>]
-        /// Normales hacia fuera: de la cara en las planas y radiales (suaves) en las paredes curvas.
+        /// Outward normals: the face's on flat faces and radial (smooth) on curved walls.
         public var normals: [SIMD3<Float>]
         public var indices: [UInt32]
         public var faces: [Face]
         public var atlasSide: Int
         public var pixelsPerMillimeter: Double
 
-        /// La misma superficie con los vértices soldados: malla cerrada, indexada y orientada hacia fuera.
+        /// The same surface with welded vertices: closed, indexed mesh oriented outward.
         public var closedMesh: TriangleMesh {
             MeshAnalyzer.welded(TriangleMesh(positions: positions, indices: indices), tolerance: 1e-7)
         }
@@ -112,16 +113,16 @@ public struct SyntheticBracket: Sendable, Equatable {
     private struct Corner {
         var p: SIMD3<Double>
         var uv: SIMD2<Double>
-        /// Normal propia (paredes curvas); si falta, la de la cara.
+        /// Own normal (curved walls); if absent, the face's.
         var n: SIMD3<Double>? = nil
     }
 
-    /// Una cara en construcción: triángulos con UV en mm de la propia cara.
+    /// A face under construction: triangles with UVs in mm of the face itself.
     private struct FaceBuilder {
         var name: String
         var corners: [Corner] = []
 
-        /// Añade el triángulo girado de modo que su normal apunte hacia `outward`.
+        /// Adds the triangle, wound so that its normal points toward `outward`.
         mutating func triangle(_ a: Corner, _ b: Corner, _ c: Corner, outward: SIMD3<Double>) {
             let n = simd_cross(b.p - a.p, c.p - a.p)
             let flat = simd_normalize(outward)
@@ -129,29 +130,29 @@ public struct SyntheticBracket: Sendable, Equatable {
             corners += simd_dot(n, outward) >= 0 ? abc : [abc[0], abc[2], abc[1]]
         }
 
-        /// Cuadrilátero `a b c d` en orden cíclico (cualquier sentido).
+        /// Quadrilateral `a b c d` in cyclic order (either direction).
         mutating func quad(_ a: Corner, _ b: Corner, _ c: Corner, _ d: Corner, outward: SIMD3<Double>) {
             triangle(a, b, c, outward: outward)
             triangle(a, c, d, outward: outward)
         }
     }
 
-    /// Construye la superficie con la cara inferior en `bottomY` (mm) y la textura a `pixelsPerMillimeter` en un atlas
-    /// cuadrado de `atlasSide` px (una región propia por cara: ninguna repite textura de otra).
+    /// Builds the surface with the bottom face at `bottomY` (mm) and the texture at `pixelsPerMillimeter` in a square atlas
+    /// of `atlasSide` px (one own region per face: none repeats another's texture).
     public func surface(bottomY: Double = 0, pixelsPerMillimeter density: Double = 12, atlasSide: Int = 2048) -> Surface {
-        precondition(isValid, "medidas de escuadra no válidas")
+        precondition(isValid, "invalid bracket measurements")
         let L = plateLength, W = plateWidth, T = plateThickness, H = bossHeight
         let n = segments, m = segments / 4, a = collarHalfSide
         let hc = holeCenter, bc = bossCenter
         let rh = holeDiameter / 2, rb = bossDiameter / 2
 
-        // Divisiones de la rejilla: bordes de la placa y los m + 1 puntos de cada lado de los dos cuadrados.
+        // Grid divisions: plate edges and the m + 1 points on each side of the two squares.
         func coord(_ c: Double, _ i: Int) -> Double { c - a + 2 * a * Double(i) / Double(m) }
         let xs = [-L / 2] + (0...m).map { coord(hc.x, $0) } + (0...m).map { coord(bc.x, $0) } + [L / 2]
         let zs = [-W / 2] + (0...m).map { coord(hc.y, $0) } + [W / 2]
 
-        // Punto k del círculo (k = 0 en la esquina +x +z del cuadrado, sentido creciente del ángulo en XZ) y punto k
-        // del cuadrado: los lados se recorren a paso constante y sus puntos coinciden con la rejilla.
+        // Point k of the circle (k = 0 at the square's +x +z corner, increasing angle direction in XZ) and point k of the
+        // square: the sides are walked at a constant step and their points match the grid.
         func circle(_ c: SIMD2<Double>, _ r: Double, _ k: Int) -> SIMD2<Double> {
             let t = Double.pi / 4 + 2 * Double.pi * Double(k % n) / Double(n)
             return c + r * SIMD2(cos(t), sin(t))
@@ -168,7 +169,7 @@ public struct SyntheticBracket: Sendable, Equatable {
         func p(_ xz: SIMD2<Double>, _ y: Double) -> SIMD3<Double> { [xz.x, y, xz.y] }
 
         let up = SIMD3<Double>(0, 1, 0)
-        // Caras superior e inferior: UV = (x, z) desde la esquina de la placa.
+        // Top and bottom faces: UV = (x, z) from the plate corner.
         func planarXZ(_ q: SIMD3<Double>) -> Corner { Corner(p: q, uv: [q.x + L / 2, q.z + W / 2]) }
 
         func grid(_ f: inout FaceBuilder, y: Double, skipping squares: [SIMD2<Double>], outward: SIMD3<Double>) {
@@ -187,7 +188,7 @@ public struct SyntheticBracket: Sendable, Equatable {
                        planarXZ(p(square(center, k + 1), y)), planarXZ(p(square(center, k), y)), outward: outward)
             }
         }
-        // Pared cilíndrica: UV = (longitud de arco, altura); la costura repite el primer punto con u = perímetro.
+        // Cylindrical wall: UV = (arc length, height); the seam repeats the first point with u = perimeter.
         func wall(_ f: inout FaceBuilder, center: SIMD2<Double>, radius: Double, from y0: Double, to y1: Double, inward: Bool) {
             let step = 2 * Double.pi * radius / Double(n)
             for k in 0..<n {
@@ -201,17 +202,17 @@ public struct SyntheticBracket: Sendable, Equatable {
             }
         }
 
-        var top = FaceBuilder(name: "superior")
+        var top = FaceBuilder(name: "top")
         grid(&top, y: T, skipping: [hc, bc], outward: up)
         collar(&top, center: hc, radius: rh, y: T, outward: up)
         collar(&top, center: bc, radius: rb, y: T, outward: up)
 
-        var bottom = FaceBuilder(name: "inferior")
+        var bottom = FaceBuilder(name: "bottom")
         grid(&bottom, y: 0, skipping: [hc], outward: -up)
         collar(&bottom, center: hc, radius: rh, y: 0, outward: -up)
 
-        // Laterales: UV = (posición a lo largo del lado vista desde fuera, altura).
-        var front = FaceBuilder(name: "lateral +z"), back = FaceBuilder(name: "lateral −z")
+        // Sides: UV = (position along the side as seen from outside, height).
+        var front = FaceBuilder(name: "side +z"), back = FaceBuilder(name: "side −z")
         for i in 0..<(xs.count - 1) {
             let x0 = xs[i], x1 = xs[i + 1]
             front.quad(Corner(p: [x0, 0, W / 2], uv: [x0 + L / 2, 0]), Corner(p: [x1, 0, W / 2], uv: [x1 + L / 2, 0]),
@@ -221,7 +222,7 @@ public struct SyntheticBracket: Sendable, Equatable {
                       Corner(p: [x1, T, -W / 2], uv: [L / 2 - x1, T]), Corner(p: [x0, T, -W / 2], uv: [L / 2 - x0, T]),
                       outward: [0, 0, -1])
         }
-        var left = FaceBuilder(name: "extremo −x"), right = FaceBuilder(name: "extremo +x")
+        var left = FaceBuilder(name: "end −x"), right = FaceBuilder(name: "end +x")
         for j in 0..<(zs.count - 1) {
             let z0 = zs[j], z1 = zs[j + 1]
             left.quad(Corner(p: [-L / 2, 0, z0], uv: [z0 + W / 2, 0]), Corner(p: [-L / 2, 0, z1], uv: [z1 + W / 2, 0]),
@@ -232,11 +233,11 @@ public struct SyntheticBracket: Sendable, Equatable {
                        outward: [1, 0, 0])
         }
 
-        var hole = FaceBuilder(name: "agujero")
+        var hole = FaceBuilder(name: "hole")
         wall(&hole, center: hc, radius: rh, from: 0, to: T, inward: true)
-        var bossWall = FaceBuilder(name: "saliente")
+        var bossWall = FaceBuilder(name: "boss")
         wall(&bossWall, center: bc, radius: rb, from: T, to: T + H, inward: false)
-        var cap = FaceBuilder(name: "tapa del saliente")
+        var cap = FaceBuilder(name: "boss cap")
         let capCenter = Corner(p: p(bc, T + H), uv: [rb, rb])
         for k in 0..<n {
             let c0 = circle(bc, rb, k) - bc, c1 = circle(bc, rb, k + 1) - bc
@@ -244,7 +245,7 @@ public struct SyntheticBracket: Sendable, Equatable {
                          outward: up)
         }
 
-        // Atlas: estantes de alto decreciente, con margen para que los mipmaps no mezclen caras.
+        // Atlas: shelves of decreasing height, with a margin so that mipmaps do not mix faces.
         let builders = [top, bottom, front, back, left, right, hole, bossWall, cap]
         let padding = 16
         struct Placed { var builder: FaceBuilder; var uvMin: SIMD2<Double>; var origin: SIMD2<Int>; var size: SIMD2<Int> }
@@ -264,7 +265,7 @@ public struct SyntheticBracket: Sendable, Equatable {
             cursor.x += placed[i].size.x + padding
             rowHeight = max(rowHeight, placed[i].size.y)
         }
-        precondition(cursor.y + rowHeight + padding <= atlasSide, "las caras de la escuadra no caben en el atlas")
+        precondition(cursor.y + rowHeight + padding <= atlasSide, "the bracket faces do not fit in the atlas")
 
         var positions: [SIMD3<Float>] = [], uvs: [SIMD2<Float>] = [], normals: [SIMD3<Float>] = [], faces: [Surface.Face] = []
         for f in placed {

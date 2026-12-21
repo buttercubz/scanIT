@@ -1,17 +1,17 @@
 import Foundation
 
-/// Qué sesiones hay que subir al Mac por el enlace en vivo, y en qué orden.
+/// Which sessions have to be uploaded to the Mac over the live link, and in what order.
 ///
-/// Reglas (el iPhone las aplica con una sola tarea que sube de una en una):
-/// - pedir una subida nunca corta la que está en marcha: solo anota que esa sesión tiene algo nuevo;
-/// - una sesión sale de la cola cuando el Mac la tiene entera y no ha cambiado desde entonces, salvo la abierta,
-///   que sigue en ella mientras se fotografía;
-/// - una sesión que falla pasa al final, para no bloquear a las demás (p. ej. un escaneo terminado que espera
-///   mientras empieza otro).
+/// Rules (the iPhone applies them with a single task that uploads one at a time):
+/// - asking for an upload never cuts the one in progress: it only notes that the session has something new;
+/// - a session leaves the queue when the Mac has it whole and it has not changed since, except the open one, which stays in
+///   it while being photographed;
+/// - a session that fails goes to the back, so as not to block the others (e.g. a finished scan waiting while another one
+///   starts).
 public struct SyncQueue: Sendable, Equatable {
-    /// En orden de subida.
+    /// In upload order.
     public private(set) var folders: [SessionFolder] = []
-    /// Con cambios que el Mac aún no ha visto (por ruta: la misma carpeta puede llegar con o sin «/» final).
+    /// With changes the Mac has not seen yet (by path: the same folder may arrive with or without a trailing "/").
     private var dirty: Set<String> = []
 
     private static func key(_ f: SessionFolder) -> String { f.root.standardizedFileURL.path }
@@ -26,26 +26,26 @@ public struct SyncQueue: Sendable, Equatable {
 
     public func contains(_ folder: SessionFolder) -> Bool { index(of: folder) != nil }
 
-    /// Hay algo nuevo en la sesión (una foto, el manifest): hay que subirla.
+    /// There is something new in the session (a photo, the manifest): it has to be uploaded.
     public mutating func request(_ folder: SessionFolder) {
         if index(of: folder) == nil { folders.append(folder) }
         dirty.insert(Self.key(folder))
     }
 
-    /// Tras reconectar: el Mac puede haber perdido algo, se repasan todas.
+    /// After reconnecting: the Mac may have lost something, so all are reviewed.
     public mutating func requestAll() {
         dirty = Set(folders.map(Self.key))
     }
 
-    /// La siguiente sesión a subir; queda como «vista» hasta que algo nuevo la vuelva a marcar.
+    /// The next session to upload; it stays "seen" until something new marks it again.
     public mutating func next() -> SessionFolder? {
         guard let folder = folders.first(where: { dirty.contains(Self.key($0)) }) else { return nil }
         dirty.remove(Self.key(folder))
         return folder
     }
 
-    /// La subida terminó. Si el Mac la tiene entera, no cambió mientras tanto y no es la sesión abierta, sale de la
-    /// cola. Si el Mac echa algo en falta, se repite.
+    /// The upload finished. If the Mac has it whole, it did not change in the meantime and it is not the open session, it
+    /// leaves the queue. If the Mac is missing something, it is repeated.
     public mutating func finished(_ folder: SessionFolder, complete: Bool, isOpen: Bool) {
         guard let i = index(of: folder) else { return }
         if !complete {
@@ -55,30 +55,30 @@ public struct SyncQueue: Sendable, Equatable {
         }
     }
 
-    /// La subida falló: se reintenta, pero detrás de las demás.
+    /// The upload failed: it is retried, but behind the others.
     public mutating func failed(_ folder: SessionFolder) {
         guard let i = index(of: folder) else { return }
         folders.append(folders.remove(at: i))
         dirty.insert(Self.key(folder))
     }
 
-    /// Escaneo descartado o borrado: no se sube nada más de él.
+    /// Scan discarded or deleted: nothing more of it is uploaded.
     public mutating func remove(_ folder: SessionFolder) {
         if let i = index(of: folder) { folders.remove(at: i) }
         dirty.remove(Self.key(folder))
     }
 
-    /// La sesión ya no es la abierta: si el Mac la tiene entera y no hay nada pendiente, sale de la cola.
+    /// The session is no longer the open one: if the Mac has it whole and nothing is pending, it leaves the queue.
     public mutating func closed(_ folder: SessionFolder, complete: Bool) {
         if complete, !dirty.contains(Self.key(folder)), let i = index(of: folder) { folders.remove(at: i) }
     }
 
-    // MARK: - Entre arranques
+    // MARK: - Between launches
 
-    /// Nombres de carpeta (no rutas: el contenedor de la app cambia de ruta al actualizarla).
+    /// Folder names (not paths: the app container changes path when the app is updated).
     public var persistedNames: [String] { folders.map(\.root.lastPathComponent) }
 
-    /// Reconstruye la cola desde los nombres guardados; descarta los que ya no existan.
+    /// Rebuilds the queue from the saved names; discards those that no longer exist.
     public static func restore(names: [String], in root: URL) -> SyncQueue {
         let fm = FileManager.default
         let folders = names.map { SessionFolder(root: root.appending(path: $0, directoryHint: .isDirectory)) }

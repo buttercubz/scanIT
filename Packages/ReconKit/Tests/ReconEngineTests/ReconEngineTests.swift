@@ -21,7 +21,7 @@ private func quality(_ v: Double, high: Double = 0, low: Double = 0) -> FrameQua
                  clippedLowFraction: low, analysisSize: .init(width: 2048, height: 1536))
 }
 
-@Suite("Poda automática")
+@Suite("Automatic pruning")
 struct CurationTests {
     let t0 = Date(timeIntervalSince1970: 1_800_000_000)
 
@@ -35,7 +35,7 @@ struct CurationTests {
         var opts = Curation.Options()
         opts.minimumKept = 0
         let shots = [
-            shot(1, at: 0, yaw: 0), shot(2, at: 0.4, yaw: 1), shot(3, at: 0.8, yaw: 2), // ráfaga
+            shot(1, at: 0, yaw: 0), shot(2, at: 0.4, yaw: 1), shot(3, at: 0.8, yaw: 2), // burst
             shot(4, at: 5, yaw: 30), shot(5, at: 10, yaw: 60), shot(6, at: 15, yaw: 90),
         ]
         let q: [Int: FrameQuality] = [1: quality(1.0), 2: quality(1.4), 3: quality(1.1),
@@ -44,8 +44,8 @@ struct CurationTests {
         #expect(d[2]!.keep && d[6]!.keep)
         #expect(!d[1]!.keep && d[1]!.reason!.range(of: "#2") != nil)
         #expect(!d[3]!.keep)
-        #expect(!d[4]!.keep && d[4]!.reason!.hasPrefix("Desenfocada"))
-        #expect(!d[5]!.keep && d[5]!.reason!.hasPrefix("Quemada"))
+        #expect(!d[4]!.keep && d[4]!.reason!.hasPrefix("Out of focus"))
+        #expect(!d[5]!.keep && d[5]!.reason!.hasPrefix("Blown out"))
     }
 
     @Test func depthShotsNeverCompeteWithHighResShots() {
@@ -76,14 +76,14 @@ struct CurationTests {
     }
 
     @Test func pitchFromGravity() {
-        #expect(abs(QualityAnalyzer.pitchDegrees(gravity: .init(x: 0, y: -1, z: 0))) < 1e-9) // vertical, mirando al frente
-        #expect(abs(QualityAnalyzer.pitchDegrees(gravity: .init(x: 0, y: -0.7071, z: -0.7071)) + 45) < 0.01) // picado 45°
+        #expect(abs(QualityAnalyzer.pitchDegrees(gravity: .init(x: 0, y: -1, z: 0))) < 1e-9) // vertical, looking straight ahead
+        #expect(abs(QualityAnalyzer.pitchDegrees(gravity: .init(x: 0, y: -0.7071, z: -0.7071)) + 45) < 0.01) // 45° down
     }
 }
 
-@Suite("Muestras para RealityKit")
+@Suite("Samples for RealityKit")
 struct SampleFactoryTests {
-    /// JPEG de 400×300 guardado con orientación EXIF 6 (retrato del iPhone).
+    /// 400×300 JPEG saved with EXIF orientation 6 (iPhone portrait).
     func writeRotatedJPEG(to url: URL) throws {
         let ctx = CGContext(data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -109,7 +109,7 @@ struct SampleFactoryTests {
         try folder.writeManifest(manifest)
 
         let full = try SampleFactory(folder: folder, options: .init()).makeSample(for: manifest.shots[0])
-        #expect(CVPixelBufferGetWidth(full.image) == 300) // girada: 400×300 → 300×400
+        #expect(CVPixelBufferGetWidth(full.image) == 300) // rotated: 400×300 → 300×400
         #expect(CVPixelBufferGetHeight(full.image) == 400)
         #expect(full.gravity?.y == -1)
         #expect(full.depthDataMap.map(CVPixelBufferGetPixelFormatType) == kCVPixelFormatType_DepthFloat32)
@@ -122,7 +122,7 @@ struct SampleFactoryTests {
         #expect(CVPixelBufferGetWidth(small.image) == 150)
         #expect(CVPixelBufferGetHeight(small.image) == 200)
         #expect(small.gravity == nil && small.depthDataMap == nil)
-        // El color sobrevive a la reducción MPS (BGRA: rojo dominante).
+        // The color survives the MPS downscale (BGRA: dominant red).
         CVPixelBufferLockBaseAddress(small.image, .readOnly)
         let px = CVPixelBufferGetBaseAddress(small.image)!.assumingMemoryBound(to: UInt8.self)
         #expect(px[2] > 150 && px[0] < 80)
@@ -160,18 +160,18 @@ struct SampleFactoryTests {
     }
 }
 
-@Suite("Fusión LiDAR y STL de punta a punta (archivos reales)")
+@Suite("LiDAR fusion and STL end to end (real files)")
 struct FusionPipelineTests {
-    /// Simula la salida de RealityKit: OBJ de una esfera de 5 cm "de modelo", poses y profundidad LiDAR de una
-    /// pieza real 1.6× mayor. Después: escala LiDAR → STL en mm, y verificación con calibre.
+    /// Simulates RealityKit's output: OBJ of a 5 cm "model" sphere, poses and LiDAR depth of a real part 1.6× larger. Then:
+    /// LiDAR scale → STL in mm, and verification with calipers.
     @Test func lidarScaleThenSTLInMillimeters() throws {
         let trueFactor: Float = 1.6
         let root = try tempDir()
-        var manifest = SessionManifest(name: "esfera", captureMode: .heif48, depthSource: .lidar, depthStrategy: .perPhoto)
+        var manifest = SessionManifest(name: "sphere", captureMode: .heif48, depthSource: .lidar, depthStrategy: .perPhoto)
         let folder = try SessionFolder.create(at: root, manifest: manifest)
         try FileManager.default.createDirectory(at: folder.modelOBJDirectory, withIntermediateDirectories: true)
 
-        // Malla del modelo (radio 0.05) escrita como OBJ.
+        // Model mesh (radius 0.05) written as OBJ.
         var obj = ""
         let segments = 40, rings = 20, r: Float = 0.05
         for ri in 0...rings {
@@ -191,7 +191,7 @@ struct FusionPipelineTests {
         let modelMesh = try OBJReader.read(url: folder.modelOBJDirectory.appending(path: "baked_mesh.obj")).mesh
         let real = RayMesh(mesh: modelMesh.scaled(by: trueFactor))
 
-        // Cámaras alrededor, convención OpenGL, intrínsecos de una imagen vertical 1920×2560 escalados a la profundidad 48×64.
+        // Cameras around it, OpenGL convention, intrinsics of a 1920×2560 portrait image scaled to the 48×64 depth.
         let k = CameraIntrinsics(fx: 2000, fy: 2000, cx: 960, cy: 1280, referenceSize: .init(width: 1920, height: 2560))
         let kd = k.scaled(to: .init(width: 48, height: 64))
         var entries: [PoseFile.Entry] = []
@@ -222,18 +222,18 @@ struct FusionPipelineTests {
         let stored = try folder.readManifest()
         #expect(stored.effectiveScale.source == .lidar)
 
-        // STL: el diámetro real es 2 × 0.05 × 1.6 = 0.16 m = 160 mm.
+        // STL: the real diameter is 2 × 0.05 × 1.6 = 0.16 m = 160 mm.
         let stl = try STLExport.export(folder: folder)
         #expect(stl.source == .lidar)
         #expect(abs(stl.summary.size.x - 160) < 2)
         #expect(abs(stl.summary.size.z - 160) < 2)
         #expect(abs(stl.summary.boundsMin.z) < 1e-3)
-        // Sale reparada por defecto (preparación para imprimir): fuera los triángulos degenerados de los polos.
+        // It comes out repaired by default (print preparation): the degenerate triangles at the poles are gone.
         let written = try STLReader.readBinary(url: stl.url).triangles.count
-        #expect(written <= modelMesh.triangleCount && written >= modelMesh.triangleCount * 90 / 100, "\(written) de \(modelMesh.triangleCount)")
+        #expect(written <= modelMesh.triangleCount && written >= modelMesh.triangleCount * 90 / 100, "\(written) of \(modelMesh.triangleCount)")
         #expect(stl.prep.repair?.watertight == true)
 
-        // Verificación con calibre: 2 puntos del modelo en polos opuestos, medidos a 160.4 mm.
+        // Verification with calipers: 2 model points at opposite poles, measured at 160.4 mm.
         try folder.updateManifest {
             $0.calibration = try Calibration.make(pointA: [0, 0.05, 0], pointB: [0, -0.05, 0], measuredMillimeters: 160.4)
         }
@@ -253,18 +253,18 @@ struct FusionPipelineTests {
     }
 
     @Test func photogrammetryIsSupportedHere() {
-        // M4 Pro / M1 Max: debe estar disponible; deja constancia de los límites del equipo.
+        // M4 Pro / M1 Max: it must be available; records the machine's limits.
         #expect(PhotogrammetrySession.isSupported)
         let limits = PhotogrammetrySession.limits
         #expect(limits.maximumInputImageDimension > 0)
-        print("Límites RealityKit: \(limits.maximumInputImageDimension) px, \(limits.maximumNumberOfInputImages) fotos")
+        print("RealityKit limits: \(limits.maximumInputImageDimension) px, \(limits.maximumNumberOfInputImages) photos")
     }
 }
 
-@Suite("Hoja de calibración de punta a punta (archivos)")
+@Suite("Calibration sheet end to end (files)")
 struct MarkerFusionTests {
-    /// Sesión simulada: caché de detecciones + poses como las dejaría RealityKit, y una caja de 40×40×30 mm
-    /// sobre la hoja expresada en el sistema (arbitrario) del modelo.
+    /// Simulated session: detection cache + poses as RealityKit would leave them, and a 40×40×30 mm box on the sheet
+    /// expressed in the (arbitrary) model system.
     @Test func estimatesStoresAndExportsAlignedSTL() async throws {
         let trueFactor = 0.3125
         let r = simd_quatd(angle: 1.1, axis: simd_normalize(SIMD3(0.4, 0.2, 1)))
@@ -272,7 +272,7 @@ struct MarkerFusionTests {
         func toModel(_ sheet: SIMD3<Double>) -> SIMD3<Float> { SIMD3<Float>(r.inverse.act(sheet - t) / (1000 * trueFactor)) }
 
         let root = try tempDir()
-        var manifest = SessionManifest(name: "hoja", captureMode: .heif48)
+        var manifest = SessionManifest(name: "sheet", captureMode: .heif48)
         let folder = try SessionFolder.create(at: root, manifest: manifest)
         var frames: [MarkerFrame] = []
         var poses: [PoseFile.Entry] = []
@@ -291,7 +291,7 @@ struct MarkerFusionTests {
                 }
             }
             let ring: CaptureRing = i > 27 ? .flipped : .mid
-            if ring == .flipped { sightings = sightings.map { var s = $0; s.center[0] += 300; return s } } // hoja movida
+            if ring == .flipped { sightings = sightings.map { var s = $0; s.center[0] += 300; return s } } // sheet moved
             let sha = "sha\(i)"
             frames.append(MarkerFrame(index: i, sha256: sha, width: 3024, height: 4032, sightings: sightings, focal35mm: 26))
             manifest.shots.append(ShotRecord(index: i, frameFile: "frames/\(SessionFolder.padded(i)).heic", sha256: sha, byteCount: 0, ring: ring))
@@ -304,7 +304,7 @@ struct MarkerFusionTests {
             .write(to: folder.exportsDirectory.appending(path: "markers.json"))
         try ScanJSON.encoder().encode(PoseFile(entries: poses)).write(to: folder.posesURL)
 
-        // Caja sobre la hoja (mm, sistema de la hoja) → OBJ en coordenadas del modelo.
+        // Box on the sheet (mm, sheet system) → OBJ in model coordinates.
         try FileManager.default.createDirectory(at: folder.modelOBJDirectory, withIntermediateDirectories: true)
         var obj = ""
         for z in [0.0, 30] { for y in [-20.0, 20] { for x in [-20.0, 20] {
@@ -315,7 +315,7 @@ struct MarkerFusionTests {
 
         let report = try await MarkerFusion.estimateAndStore(folder: folder, sheet: CalibrationSheetInfo(
             measuredHorizontalMillimeters: 140, measuredVerticalMillimeters: 140))
-        #expect(report.framesScanned == 27) // la pasada volteada no cuenta
+        #expect(report.framesScanned == 27) // the flipped pass does not count
         let e = try #require(try folder.readManifest().markerScale)
         #expect(abs(e.factor / trueFactor - 1) < 0.001)
         #expect(abs(e.focalNormalized / 0.8 - 1) < 0.01)

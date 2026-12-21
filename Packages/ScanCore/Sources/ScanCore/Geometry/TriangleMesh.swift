@@ -1,10 +1,10 @@
 import Foundation
 import simd
 
-/// Malla indexada mínima en coordenadas del modelo (metros de RealityKit, Y arriba).
+/// Minimal indexed mesh in model coordinates (RealityKit meters, Y up).
 public struct TriangleMesh: Sendable {
     public var positions: [SIMD3<Float>]
-    /// Tres índices por triángulo.
+    /// Three indices per triangle.
     public var indices: [UInt32]
 
     public init(positions: [SIMD3<Float>], indices: [UInt32]) {
@@ -29,27 +29,27 @@ public struct TriangleMesh: Sendable {
     }
 
     public func validate() throws {
-        guard indices.count % 3 == 0 else { throw ScanCoreError.malformedMesh("índices no múltiplo de 3") }
+        guard indices.count % 3 == 0 else { throw ScanCoreError.malformedMesh("indices not a multiple of 3") }
         let n = UInt32(positions.count)
         if let bad = indices.first(where: { $0 >= n }) {
-            throw ScanCoreError.malformedMesh("índice \(bad) fuera de rango (\(n) vértices)")
+            throw ScanCoreError.malformedMesh("index \(bad) out of range (\(n) vertices)")
         }
-        // Un `nan` o un `1e39` en el OBJ harían saltar una conversión a entero más adelante.
+        // A `nan` or a `1e39` in the OBJ would make a conversion to integer trap later on.
         if positions.contains(where: { !($0.x.isFinite && $0.y.isFinite && $0.z.isFinite) }) {
-            throw ScanCoreError.malformedMesh("hay vértices con coordenadas no finitas")
+            throw ScanCoreError.malformedMesh("there are vertices with non-finite coordinates")
         }
     }
 
-    /// Escala uniforme (para probar y para aplicar factores de calibración).
+    /// Uniform scale (for testing and for applying calibration factors).
     public func scaled(by s: Float) -> TriangleMesh {
         TriangleMesh(positions: positions.map { $0 * s }, indices: indices)
     }
 }
 
-/// Pose de cámara de `PhotogrammetrySession.Pose`: cámara → mundo del modelo.
+/// Camera pose of `PhotogrammetrySession.Pose`: camera → model world.
 public struct CameraPose: Codable, Sendable, Equatable {
     public var translation: SIMD3<Float>
-    /// Cuaternión (ix, iy, iz, r).
+    /// Quaternion (ix, iy, iz, r).
     public var rotation: SIMD4<Float>
 
     public init(translation: SIMD3<Float>, rotation: simd_quatf) {

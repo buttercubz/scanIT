@@ -12,26 +12,26 @@ import Testing
         return LiveObjectMask(width: width, height: height, values: v)
     }
 
-    /// Un ventilador detrás se sale de la caja solo en algunas fotos; un trozo que falta en la malla, en casi todas.
+    /// A fan behind it sticks out of the box only in some photos; a piece missing from the mesh, in almost all of them.
     @Test func tellsAMissingPieceFromTheBackground() {
         let box = CGRect(x: 0.3, y: 0.3, width: 0.3, height: 0.4)
         let part = CGRect(x: 30, y: 30, width: 30, height: 40), behind = CGRect(x: 60, y: 10, width: 25, height: 40)
         #expect(PartMasks.outsideFraction(Self.mask([part]), of: box) < 0.01)
         let out = PartMasks.outsideFraction(Self.mask([part, behind]), of: box)
         #expect(out > 0.3)
-        #expect(PartMasks.holdsPart([0, 0, out, 0, 0, out, 0, 0, out, 0]), "uno de cada tres: es el fondo")
-        #expect(!PartMasks.holdsPart([out, out, out, 0, out, out, out, out]), "casi todas: a la malla le falta algo")
-        #expect(PartMasks.holdsPart([out, out]), "con dos fotos no se sabe")
+        #expect(PartMasks.holdsPart([0, 0, out, 0, 0, out, 0, 0, out, 0]), "one in three: it is the background")
+        #expect(!PartMasks.holdsPart([out, out, out, 0, out, out, out, out]), "almost all: the mesh is missing something")
+        #expect(PartMasks.holdsPart([out, out]), "with two photos there is no telling")
     }
 
     @Test func rejectsWhatDoesNotFillTheBox() {
         let box = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.6)
         #expect(BoxSegmenter.fills(CGRect(x: 0.21, y: 0.22, width: 0.38, height: 0.55), box))
-        #expect(!BoxSegmenter.fills(CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.2), box), "solo un trozo")
-        #expect(!BoxSegmenter.fills(CGRect(x: 0.7, y: 0.2, width: 0.2, height: 0.6), box), "otra cosa")
+        #expect(!BoxSegmenter.fills(CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.2), box), "just a piece")
+        #expect(!BoxSegmenter.fills(CGRect(x: 0.7, y: 0.2, width: 0.2, height: 0.6), box), "something else")
     }
 
-    /// Una silueta que llena el recuadro pero no contiene la pieza (la hoja alrededor de ella) no vale.
+    /// A silhouette that fills the box but does not contain the part (the sheet around it) is not valid.
     @Test func theSilhouetteMustContainTheMesh() {
         let box = CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6)
         let points = stride(from: 0.32, through: 0.68, by: 0.04).flatMap { x in stride(from: 0.32, through: 0.68, by: 0.04).map { CGPoint(x: x, y: $0) } }
@@ -42,7 +42,7 @@ import Testing
         #expect(view.inside(ring) < 0.1)
     }
 
-    /// Las máscaras hechas con el segmentador anterior se rehacen una vez, y solo si el nuevo está disponible.
+    /// Masks made with the previous segmenter are redone once, and only if the new one is available.
     @Test func redoesOldMasksOnce() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -51,24 +51,24 @@ import Testing
         try FileManager.default.createDirectory(at: folder.exportsDirectory, withIntermediateDirectories: true)
         m.guided = GuidedCaptureInfo()
         for i in 1...3 { m.shots.append(ShotRecord(index: i, frameFile: "frames/\(i).heic", sha256: "x", byteCount: 1, ring: .low)) }
-        #expect(!PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: true), "sin máscaras de la pieza")
+        #expect(!PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: true), "without part masks")
         for i in m.shots.indices { m.shots[i].maskFile = PartMasks.path(index: i + 1) }
-        #expect(PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: true), "las del iPhone")
-        #expect(!PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: false), "guiado y sin el nuevo: valen")
+        #expect(PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: true), "the iPhone ones")
+        #expect(!PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: false), "guided and without the new one: they are valid")
         func save(fromBox: Bool?, shots: [Int]) throws {
-            let r = PartMasks.Report(generatedAt: Date(), regionSource: "malla", shots: shots.map { .init(index: $0, method: "box", coverage: 0.1) },
+            let r = PartMasks.Report(generatedAt: Date(), regionSource: "mesh", shots: shots.map { .init(index: $0, method: "box", coverage: 0.1) },
                                      failed: [], seconds: 1, fromBox: fromBox)
             try ScanJSON.encoder().encode(r).write(to: PartMasks.reportURL(folder))
         }
         try save(fromBox: nil, shots: [1, 2, 3])
-        #expect(PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: true), "informe de una versión anterior")
+        #expect(PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: true), "report from an earlier version")
         try save(fromBox: true, shots: [1, 2, 3])
         #expect(!PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: true))
         try save(fromBox: true, shots: [1, 2])
-        #expect(PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: true), "ha llegado una foto más")
+        #expect(PartMasks.shouldRedoWithMesh(folder: folder, manifest: m, boxReady: true), "one more photo has arrived")
     }
 
-    /// Dos programas que estrenan el modelo a la vez lo hacen uno detrás de otro.
+    /// Two programs that use the model for the first time at once do it one after the other.
     @Test func firstUseGoesOneAtATime() async {
         actor Seen { var inside = 0, most = 0; func enter() { inside += 1; most = max(most, inside) }; func leave() { inside -= 1 } }
         let seen = Seen(), lock = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -79,9 +79,9 @@ import Testing
         #expect(await seen.most == 1)
     }
 
-    /// Pieza oscura pegada a algo oscuro de detrás: con el recuadro sale solo la pieza.
+    /// Dark part against something dark behind it: with the box only the part comes out.
     @Test func leavesOutWhatIsBehind() async throws {
-        guard await BoxSegmenter.isReady(patience: 0) else { return } // macOS 26 o modelo sin descargar
+        guard await BoxSegmenter.isReady(patience: 0) else { return } // macOS 26 or model not downloaded
         let w = 900, h = 1200
         let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
@@ -99,15 +99,16 @@ import Testing
         #expect(Double(both) / Double(any) > 0.9)
     }
 
-    /// RealityKit falla con las máscaras y se repite sin ellas, acotado a la pieza. En un aerosol real la caja salía de los puntos
-    /// sueltos, la tapa brillante no tenía, y la pieza se quedó en 166 mm de 207. Las siluetas la ven entera.
+    /// RealityKit fails with the masks and the run is repeated without them, bounded to the part. On a real aerosol can the
+    /// box came from the sparse points, the shiny cap had none, and the part ended up 166 mm out of 207. The silhouettes
+    /// see it whole.
     @Test func theFallbackBoxCoversWhatHasNoPoints() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var m = SessionManifest(name: "lata", captureMode: .heif48)
         let folder = try SessionFolder.create(at: root, manifest: m)
         let k = CameraIntrinsics(fx: 600, fy: 600, cx: 240, cy: 320, referenceSize: PixelSize(width: 480, height: 640))
-        // Bote de 1 × 1 y 3 de alto (sistema del modelo, Y arriba) visto desde 16 lados y dos alturas.
+        // Can of 1 × 1 and 3 high (model system, Y up) seen from 16 sides and two heights.
         var entries: [PoseFile.Entry] = []
         for i in 0..<16 {
             let a = Float(i) / 16 * 2 * .pi, eye = SIMD3<Float>(cos(a) * 6, i % 2 == 0 ? 2.5 : 4.5, sin(a) * 6)
@@ -132,11 +133,11 @@ import Testing
                 let x = Int(q.x / c.width * 120), y = Int(q.y / c.height * 160)
                 if x >= 0, y >= 0, x < 120, y < 160 { v[y * 120 + x] = 255 }
             } } }
-            // Una de cada cuatro se lleva también algo del fondo.
+            // One in four also takes some of the background with it.
             if c.shotIndex % 4 == 0 { for y in 0..<60 { for x in 80..<120 { v[y * 120 + x] = 255 } } }
             try AuxiliaryImageIO.writeMaskTIFF(values: v, width: 120, height: 160, to: folder.resolve(PartMasks.path(index: c.shotIndex)))
         }
-        // Puntos solo en los dos tercios de abajo.
+        // Points only in the lower two thirds.
         var points: [SIMD3<Float>] = []
         for n in 0..<400 {
             let x: Float = n % 2 == 0 ? -0.45 : 0.45, y = Float(n % 100) / 50, z = Float(n % 9) / 10 - 0.4
@@ -144,8 +145,8 @@ import Testing
         }
         let box = try #require(AutoPipeline.maskVolume(folder: folder, manifest: m, posesURL: folder.posesURL, points: points))
         let lo = box.corners.reduce(box.corners[0], simd_min), hi = box.corners.reduce(box.corners[0], simd_max)
-        #expect(hi.y > 2.95 && hi.y < 3.6, "llega arriba del todo")
+        #expect(hi.y > 2.95 && hi.y < 3.6, "it reaches all the way up")
         #expect(lo.y < 0.05 && lo.y > -0.6)
-        #expect(hi.x < 1.1 && lo.x > -1.1 && hi.z < 1.1 && lo.z > -1.1, "lo del fondo no la agranda")
+        #expect(hi.x < 1.1 && lo.x > -1.1 && hi.z < 1.1 && lo.z > -1.1, "the background stuff does not enlarge it")
     }
 }

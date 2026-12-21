@@ -1,8 +1,8 @@
 import Foundation
 import ScanCore
 
-/// Escala por la hoja de calibración: detecta los marcadores QR en las fotos, los triangula con las poses de
-/// RealityKit y los alinea con su posición conocida. Funciona con cualquier iPhone (no necesita LiDAR).
+/// Scale from the calibration sheet: detects the QR markers in the photos, triangulates them with the RealityKit poses and
+/// aligns them with their known positions. Works with any iPhone (no LiDAR needed).
 public enum MarkerFusion {
     public struct Report: Sendable {
         public var result: MarkerScaleEstimator.Result
@@ -15,28 +15,30 @@ public enum MarkerFusion {
 
         public var errorDescription: String? {
             switch self {
-            case .noSheetDetected: "No se encontró la hoja de calibración en las fotos"
+            case .noSheetDetected: "The calibration sheet was not found in the photos"
             }
         }
     }
 
     static func cacheURL(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "markers.json") }
 
-    /// Tomas que sirven para la hoja: activas y no de la pasada volteada (al voltear la pieza, la hoja deja de estar
-    /// fija respecto a ella; además se recomienda retirarla) ni de una pasada con la pieza girada sobre la hoja quieta
-    /// (en el modelo, la hoja saldría en dos sitios). Si la hoja giró con la pieza, sigue valiendo.
+    /// Shots usable for the sheet: active ones, not from the flipped pass (when the part is flipped, the sheet is no longer
+    /// fixed relative to it; removing it is also recommended) nor from a pass with the part turned on a stationary sheet
+    /// (in the model, the sheet would show up in two places). If the sheet turned together with the part, it is still
+    /// valid.
     public static func eligibleShots(_ manifest: SessionManifest) -> [ShotRecord] {
         let turnedOnSheet = Set((manifest.guided?.passes ?? []).filter { $0.rotationDegrees != nil && $0.sheetTurned != true }.map(\.id))
         let shots = manifest.activeShots.filter { s in
             s.ring != .flipped && !(s.arkit.map { turnedOnSheet.contains($0.pass) } ?? false)
         }
-        // Fotos sumadas de otro escaneo: la pieza ya no está en el mismo sitio de la hoja, y mezclar las dos hojas estropea la
-        // escala. Vale la del propio escaneo; si no tiene ni una foto suya, la del que más traiga.
+        // Photos added from another scan: the part is no longer in the same spot on the sheet, and mixing the two sheets
+        // ruins the scale. The scan's own one counts; if it has not a single photo of its own, that of whichever
+        // contributes the most.
         let groups = Dictionary(grouping: shots, by: \.mergedFrom)
         return groups[nil] ?? groups.values.max { $0.count < $1.count } ?? []
     }
 
-    /// Detecta los marcadores en las tomas, reutilizando `exports/markers.json` si la foto no cambió.
+    /// Detects the markers in the shots, reusing `exports/markers.json` if the photo did not change.
     public static func detect(folder: SessionFolder, shots: [ShotRecord], force: Bool = false, concurrency: Int = 4,
                               progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> [MarkerFrame] {
         var cached: [Int: MarkerFrame] = [:]
@@ -57,8 +59,8 @@ public enum MarkerFusion {
             func addNext() throws {
                 guard let shot = iterator.next() else { return }
                 let url = try folder.resolve(shot.frameFile)
-                // Una foto que no se puede leer no aborta la detección ni tira lo ya hecho: se queda sin resultado
-                // (y sin entrar en la caché, por si el fallo era pasajero).
+                // A photo that cannot be read does not abort detection or throw away what is already done: it is left
+                // without a result (and does not enter the cache, in case the failure was temporary).
                 group.addTask { try? await MarkerDetector.detect(imageAt: url, index: shot.index, sha256: shot.sha256) }
             }
             for _ in 0..<max(1, concurrency) { try addNext() }
@@ -69,7 +71,7 @@ public enum MarkerFusion {
                 try addNext()
             }
         }
-        // Se guarda la caché completa (también lo ya cacheado de otras tomas).
+        // The complete cache is saved (also what was already cached from other shots).
         var merged = cached
         for (k, v) in results { merged[k] = v }
         let cache = MarkerCache(detectorVersion: MarkerDetector.version, frames: merged.values.sorted { $0.index < $1.index })
@@ -78,7 +80,7 @@ public enum MarkerFusion {
         return shots.compactMap { results[$0.index] }
     }
 
-    /// Sondeo rápido sobre unas pocas tomas repartidas: evita escanear toda la sesión si no se usó la hoja.
+    /// Quick probe on a few spread-out shots: avoids scanning the whole session if the sheet was not used.
     public static func sessionHasSheet(folder: SessionFolder, manifest: SessionManifest, samples: Int = 8) async -> Bool {
         let shots = eligibleShots(manifest)
         guard !shots.isEmpty else { return false }
@@ -88,15 +90,15 @@ public enum MarkerFusion {
         return frames.contains { $0.sightings.count >= 2 }
     }
 
-    /// Para medir el efecto de las esquinas (`scanit markers --corner-weight`): peso de las esquinas de los QR.
+    /// For measuring the effect of the corners (`scanit markers --corner-weight`): weight of the QR corners.
     nonisolated(unsafe) public static var cornerWeightOverride: Double?
 
-    /// Detecta los marcadores y estima la escala contra unas poses dadas, sin tocar `session.json`.
+    /// Detects the markers and estimates the scale against given poses, without touching `session.json`.
     public static func estimate(folder: SessionFolder, manifest: SessionManifest, posesURL: URL, sheet: CalibrationSheetInfo? = nil,
                                 force: Bool = false, progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Report {
         guard let poseData = try? Data(contentsOf: posesURL) else { throw ReconError.missingPoses }
         let poses = try ScanJSON.decoder().decode(PoseFile.self, from: poseData).posesByID
-        // Solo las tomas con pose: las demás no aportan y detectar marcadores en ellas cuesta tiempo.
+        // Only the shots with a pose: the others contribute nothing and detecting markers in them costs time.
         let shots = eligibleShots(manifest).filter { poses[$0.index] != nil }
         let frames = try await detect(folder: folder, shots: shots, force: force, progress: progress)
         let shotByIndex = Dictionary(shots.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
@@ -112,7 +114,7 @@ public enum MarkerFusion {
                 corners: Dictionary(frame.sightings.filter { $0.corners.count == 4 }.map { s in (s.id, s.corners.map { SIMD2($0[0], $0[1]) }) },
                                     uniquingKeysWith: { a, _ in a })))
             if let f = frame.focal35mm, f > 0 {
-                // Focal equivalente a 35 mm → focal / lado largo (la diagonal de 35 mm mide 43,27 mm).
+                // 35 mm equivalent focal length → focal length / long side (the 35 mm diagonal measures 43.27 mm).
                 let diag = Double(frame.width * frame.width + frame.height * frame.height).squareRoot()
                 focal35.append(f * diag / 43.27 / Double(max(frame.width, frame.height)))
             }
@@ -127,15 +129,16 @@ public enum MarkerFusion {
         return Report(result: result, framesScanned: frames.count, framesWithMarkers: observations.count)
     }
 
-    /// Detecta, estima y guarda `markerScale` en `session.json`.
-    /// - Parameter sheet: medidas de la hoja impresa; si es `nil` se reutilizan las de la sesión o se asume impresión al 100 %.
+    /// Detects, estimates and saves `markerScale` in `session.json`.
+    /// - Parameter sheet: measurements of the printed sheet; if `nil`, the session's are reused or printing at 100% is
+    ///   assumed.
     @discardableResult
     public static func estimateAndStore(folder: SessionFolder, sheet: CalibrationSheetInfo? = nil, force: Bool = false,
                                         progress: (@Sendable (Int, Int) -> Void)? = nil) async throws -> Report {
         let manifest = try folder.readManifest()
         let report = try await estimate(folder: folder, manifest: manifest, posesURL: folder.posesURL, sheet: sheet,
                                         force: force, progress: progress)
-        // Solo se tocan estos campos: el manifest pudo cambiar durante la detección (minutos con 300 fotos).
+        // Only these fields are touched: the manifest may have changed during detection (minutes with 300 photos).
         try folder.updateManifest {
             $0.markerScale = report.result.estimate
             $0.calibrationSheet = report.result.estimate.sheet

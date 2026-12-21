@@ -1,8 +1,8 @@
 import Foundation
 import simd
 
-/// Distancia con signo a una malla cerrada, muestreada en una rejilla: cuesta un instante calcularla y luego consultarla
-/// en cualquier punto es inmediato (para ajustar cámaras a la pieza escaneada con millones de consultas).
+/// Signed distance to a closed mesh, sampled on a grid: it takes a moment to compute and then querying it at any point is
+/// immediate (to fit cameras to the scanned part with millions of queries).
 public struct MeshDistanceField: DistanceField {
     public let center: SIMD3<Double>
     public let radius: Double
@@ -22,10 +22,10 @@ public struct MeshDistanceField: DistanceField {
         self.origin = origin
         center = (lo + hi) / 2
         radius = simd_length(size) / 2
-        let p = mesh.positions.map { (SIMD3<Double>($0) - origin) / h } // en celdas
+        let p = mesh.positions.map { (SIMD3<Double>($0) - origin) / h } // in cells
         let total = n.x * n.y * n.z, band = 2.5
 
-        // Distancia exacta cerca de la superficie, por rebanadas en paralelo.
+        // Exact distance near the surface, by slices in parallel.
         let grid = UnsafeMutableBufferPointer<Float>.allocate(capacity: total)
         _ = grid.initialize(from: repeatElement(Float(1e6), count: total))
         defer { grid.deallocate() }
@@ -51,7 +51,7 @@ public struct MeshDistanceField: DistanceField {
                 }
             }
         }
-        // Lejos basta con una aproximación: dos pasadas propagando desde la banda.
+        // Far away an approximation is enough: two passes propagating from the band.
         let steps: [(Int, Int, Int, Float)] = (-1...0).flatMap { dk in (-1...1).flatMap { dj in (-1...1).compactMap { di -> (Int, Int, Int, Float)? in
             guard dk < 0 || dj < 0 || (dj == 0 && di < 0) else { return nil }
             return (di, dj, dk, Float(Double(di * di + dj * dj + dk * dk).squareRoot()))
@@ -70,7 +70,7 @@ public struct MeshDistanceField: DistanceField {
                 g[at] = best
             } } }
         }
-        // Dentro o fuera: cruces a lo largo de los tres ejes, por mayoría (un hueco pequeño no estropea una columna entera).
+        // Inside or outside: crossings along the three axes, by majority (a small hole does not spoil a whole column).
         let votes = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: total)
         _ = votes.initialize(from: repeatElement(0, count: total))
         defer { votes.deallocate() }
@@ -78,7 +78,7 @@ public struct MeshDistanceField: DistanceField {
         for axis in 0..<3 {
             let u = (axis + 1) % 3, v = (axis + 2) % 3
             var rows = [[Float]](repeating: [], count: n[u] * n[v])
-            // Un pelo fuera de los nodos: un rayo justo por un vértice contaría dos veces.
+            // A hair off the nodes: a ray going right through a vertex would count twice.
             let du = 0.000371, dv = 0.000613
             for t in 0..<mesh.triangleCount {
                 let a = p[Int(indices[3 * t])], b = p[Int(indices[3 * t + 1])], c = p[Int(indices[3 * t + 2])]
@@ -107,7 +107,7 @@ public struct MeshDistanceField: DistanceField {
                         guard k % 2 == 1 else { continue }
                         var q = SIMD3<Int>.zero
                         q[axis] = w; q[u] = i; q[v] = j
-                        // Cada eje recorre las columnas a su manera: dos hilos nunca tocan la misma celda.
+                        // Each axis walks the columns its own way: two threads never touch the same cell.
                         vote[(q.z * n.y + q.y) * n.x + q.x] += 1
                     }
                 }
@@ -127,12 +127,12 @@ public struct MeshDistanceField: DistanceField {
             let x00 = at(0, 0, 0) * (1 - f.x) + at(1, 0, 0) * f.x, x10 = at(0, 1, 0) * (1 - f.x) + at(1, 1, 0) * f.x
             let x01 = at(0, 0, 1) * (1 - f.x) + at(1, 0, 1) * f.x, x11 = at(0, 1, 1) * (1 - f.x) + at(1, 1, 1) * f.x
             let d = (x00 * (1 - f.y) + x10 * f.y) * (1 - f.z) + (x01 * (1 - f.y) + x11 * f.y) * f.z
-            // Fuera de la rejilla, lo que falta hasta ella.
+            // Outside the grid, the remaining distance to it.
             return d + simd_distance(q, c) * cell
         }
     }
 
-    /// Distancia de un punto a un triángulo.
+    /// Distance from a point to a triangle.
     static func distance(_ p: SIMD3<Double>, _ a: SIMD3<Double>, _ b: SIMD3<Double>, _ c: SIMD3<Double>) -> Double {
         let ab = b - a, ac = c - a, ap = p - a
         let d1 = simd_dot(ab, ap), d2 = simd_dot(ac, ap)

@@ -3,60 +3,60 @@ import RealityKit
 import ReconEngine
 import ScanCore
 
-// scanit — reconstrucción y utilidades de sesión sin interfaz (benchmarks, pruebas sin Xcode).
+// scanit — headless reconstruction and session utilities (benchmarks, testing without Xcode).
 
 let usageText = """
-scanit — fotogrametría iPhone → Mac
+scanit — iPhone → Mac photogrammetry
 
-USO
+USAGE
   scanit info
-  scanit guide [--out GUIA.md]                 guía de uso del iPhone y del Mac en Markdown (los textos de las apps)
-  scanit import <carpeta-fotos> <carpeta-sesión> [--name N]
-  scanit verify <sesión>
-  scanit qa <sesión> [--analysis 2048] [--force] [--prune]
-  scanit recon <sesión> [opciones de reconstrucción] [--out DIR] [--label L]
-  scanit scale <sesión>                       escala métrica por LiDAR y/o la trayectoria de ARKit (captura guiada)
-  scanit sheet <hoja.pdf> [--paper a4|letter]  genera la hoja de calibración (imprimir al 100 %)
-  scanit markers <sesión> [--sheet-h 140.0 --sheet-v 140.0] [--force]
-                                              escala por la hoja (A–B y C–D medidos con calibre)
-  scanit calibrate <sesión> --a x,y,z --b x,y,z --mm 50.0
-  scanit stl <sesión> [--factor F] [--no-align] [--keep-yup] [--no-bed] [--out archivo.stl]
-  scanit bench <sesión> --presets full,raw,custom [--masks on,off] [opciones]
-  scanit reference [--out pieza.stl] | <sesión>  pieza de referencia: STL para imprimir, o comparar su escaneo con el diseño
-  scanit bias <sesión>                        superficie inflada medida sobre la hoja (solo lectura)
-  scanit masks <sesión> [--no-mesh] [--vision] [--out <carpeta>]
-                                              recalcula las máscaras de la pieza (no de la hoja); --vision usa el
-                                              segmentador anterior; con --out
-                                              las deja en esa carpeta sin tocar la sesión
-  scanit exact <sesión> <modelo.json> [--fit] [--apply]  modelo de formas exactas: compararlo con las fotos, ajustarlo y usarlo
-  scanit mcp [carpeta-de-sesiones]            servidor MCP (stdio): cualquier IA que hable MCP mira, mide, repara y rehace las
-                                              piezas (por defecto, la biblioteca de ReconStudio; la app trae el mismo)
-  scanit revolve <sesión> [--force] [--check] [--fin]           ¿pieza de revolución? eje, secciones circulares y abolladuras corregidas
-  scanit carve <sesión> [--stats]             quita de la malla los restos que caen fuera de la silueta de la pieza
-                                              en la mayoría de las fotos (trozos de hoja pegados a la base)
-  scanit compare <sesión sintética>           superficie reconstruida frente a la verdad (escena de `synth --sheet [--part bracket]`)
-  scanit diagnose <sesión> [--no-images]       diagnóstico: huecos, cobertura, rasgos, cotas → exports/diagnostics.json
-  scanit dims <sesión> list | clear | add --name N --kind distance|diameter|thickness|overall --nominal MM
-              [--tol MM] [--at x,y,z]… [--axis x|y|z]   cotas conocidas (puntos en coordenadas del modelo)
-  scanit preview <sesión> [--max-shots 90] [--max-side 1600]   vista previa 3D rápida + cobertura → exports/live
-  scanit serve <carpeta-sesiones> [--code 123456] [--port N] [--no-preview]
-              receptor sin interfaz: recibe sesiones del iPhone, vista previa 3D en vivo y avisos de vuelta
-  scanit live-send <sesión> --code 123456 (--port N [--host H] | --mac "nombre Bonjour") [--interval 0.5]
-              iPhone virtual: reenvía una sesión foto a foto por el enlace en vivo (para probar sin iPhone)
-  scanit auto <sesión> [--detail full|raw|…] [--sheet-h 140.0 --sheet-v 140.0] [--no-images]
-              de las fotos al STL sin intervención: poda, reconstrucción, escala, recorte, diagnóstico y STL
-  scanit depthpoints <sesión>   (los puntos de la profundidad sobre la malla: cuánto coinciden)
-  scanit synth <carpeta> [--views 72] [--no-depth] [--sheet [--print-scale 0.985,0.992]] [--arkit [--arkit-scale-error 0.015]]
-                                              sesión sintética con verdad de terreno (pruebas)
+  scanit guide [--out GUIDE.md]                usage guide for the iPhone and the Mac in Markdown (the apps' texts)
+  scanit import <photos-folder> <session-folder> [--name N]
+  scanit verify <session>
+  scanit qa <session> [--analysis 2048] [--force] [--prune]
+  scanit recon <session> [reconstruction options] [--out DIR] [--label L]
+  scanit scale <session>                      metric scale from LiDAR and/or the ARKit trajectory (guided capture)
+  scanit sheet <sheet.pdf> [--paper a4|letter]  generates the calibration sheet (print at 100%)
+  scanit markers <session> [--sheet-h 140.0 --sheet-v 140.0] [--force]
+                                              scale from the sheet (A–B and C–D measured with calipers)
+  scanit calibrate <session> --a x,y,z --b x,y,z --mm 50.0
+  scanit stl <session> [--factor F] [--no-align] [--keep-yup] [--no-bed] [--out file.stl]
+  scanit bench <session> --presets full,raw,custom [--masks on,off] [options]
+  scanit reference [--out part.stl] | <session>   reference part: STL to print, or compare its scan with the design
+  scanit bias <session>                       swollen surface measured on the sheet (read-only)
+  scanit masks <session> [--no-mesh] [--vision] [--out <folder>]
+                                              recomputes the part masks (not the sheet's); --vision uses the
+                                              previous segmenter; with --out
+                                              it leaves them in that folder without touching the session
+  scanit exact <session> <model.json> [--fit] [--apply]  exact-shape model: compare it with the photos, fit it and use it
+  scanit mcp [sessions-folder]                MCP server (stdio): any AI that speaks MCP looks at, measures, repairs and rebuilds the
+                                              parts (by default, the ReconStudio library; the app ships the same one)
+  scanit revolve <session> [--force] [--check] [--fin]          part of revolution? axis, circular sections and corrected dents
+  scanit carve <session> [--stats]            removes from the mesh the remnants that fall outside the part's silhouette
+                                              in most photos (bits of sheet stuck to the base)
+  scanit compare <synthetic session>          reconstructed surface against the truth (scene from `synth --sheet [--part bracket]`)
+  scanit diagnose <session> [--no-images]      diagnosis: holes, coverage, features, dimensions → exports/diagnostics.json
+  scanit dims <session> list | clear | add --name N --kind distance|diameter|thickness|overall --nominal MM
+              [--tol MM] [--at x,y,z]… [--axis x|y|z]   known dimensions (points in model coordinates)
+  scanit preview <session> [--max-shots 90] [--max-side 1600]   quick 3D preview + coverage → exports/live
+  scanit serve <sessions-folder> [--code 123456] [--port N] [--no-preview]
+              headless receiver: gets sessions from the iPhone, live 3D preview and notices back
+  scanit live-send <session> --code 123456 (--port N [--host H] | --mac "Bonjour name") [--interval 0.5]
+              virtual iPhone: resends a session photo by photo over the live link (to test without an iPhone)
+  scanit auto <session> [--detail full|raw|…] [--sheet-h 140.0 --sheet-v 140.0] [--no-images]
+              from the photos to the STL with no intervention: pruning, reconstruction, scale, crop, diagnosis and STL
+  scanit depthpoints <session>   (the depth points over the mesh: how much they agree)
+  scanit synth <folder> [--views 72] [--no-depth] [--sheet [--print-scale 0.985,0.992]] [--arkit [--arkit-scale-error 0.015]]
+                                              synthetic session with ground truth (tests)
 
-OPCIONES DE RECONSTRUCCIÓN
-  --detail preview|reduced|medium|full|raw|custom   (por defecto: según la memoria del Mac)
+RECONSTRUCTION OPTIONS
+  --detail preview|reduced|medium|full|raw|custom   (default: based on the Mac's memory)
   --polys N  --texture 1k|2k|4k|8k|16k  --maps diffuse,normal,roughness,displacement,ambientOcclusion
-  --jpeg Q                     texturas JPEG con calidad Q (por defecto PNG sin pérdida)
-  --max-side N | --full-res    reducción controlada (MPS Lanczos) antes de reconstruir
+  --jpeg Q                     JPEG textures with quality Q (lossless PNG by default)
+  --max-side N | --full-res    controlled downscaling (MPS Lanczos) before reconstructing
   --sensitivity normal|high    --ordering unordered|sequential   --quad
-  --vision-masks               usar masks/ de Vision como objectMask
-  --no-object-masking          desactivar el recorte automático de RealityKit
+  --vision-masks               use Vision's masks/ as objectMask
+  --no-object-masking          turn off RealityKit's automatic cropping
   --no-gravity  --no-depth  --ignore-bbox  --no-checkpoint
   --no-usdz  --no-obj  --no-pointcloud  --no-poses
 """
@@ -116,43 +116,43 @@ func gb(_ bytes: UInt64) -> String { String(format: "%.1f GB", Double(bytes) / 1
 
 func openSession(_ url: URL) throws -> (SessionFolder, SessionManifest) {
     let (folder, manifest) = try SessionFolder.openOrAdopt(url)
-    if folder.root != url.standardizedFileURL { say("Sesión creada en \(folder.root.path)") }
+    if folder.root != url.standardizedFileURL { say("Session created at \(folder.root.path)") }
     return (folder, manifest)
 }
 
 func settings(from args: Args) throws -> ReconSettings {
     var s = ReconSettings.defaults()
     if let d = args.options["detail"] {
-        guard let v = ReconSettings.Detail(rawValue: d) else { throw CLIError.invalid("--detail no válido: \(d)") }
+        guard let v = ReconSettings.Detail(rawValue: d) else { throw CLIError.invalid("invalid --detail: \(d)") }
         s.detail = v
         if v != .custom, args.options["max-side"] == nil, !args.flags.contains("full-res") { s.maxInputLongSide = nil }
     }
     if let p = args.options["polys"] {
-        guard let n = UInt(p), n >= 1000 else { throw CLIError.invalid("--polys no válido: \(p) (número entero, p. ej. 500000)") }
+        guard let n = UInt(p), n >= 1000 else { throw CLIError.invalid("invalid --polys: \(p) (integer, e.g. 500000)") }
         s.customMaxPolygons = n
         s.detail = .custom
     }
     if let t = args.options["texture"] {
         let map: [String: ReconSettings.TextureDimension] = ["1k": .oneK, "2k": .twoK, "4k": .fourK, "8k": .eightK, "16k": .sixteenK]
-        guard let v = map[t.lowercased()] else { throw CLIError.invalid("--texture no válido: \(t)") }
+        guard let v = map[t.lowercased()] else { throw CLIError.invalid("invalid --texture: \(t)") }
         s.customTextureDimension = v
     }
     if let m = args.options["maps"] {
         s.customTextureMaps = try m.split(separator: ",").map {
-            guard let v = ReconSettings.TextureMap(rawValue: String($0)) else { throw CLIError.invalid("mapa desconocido: \($0)") }
+            guard let v = ReconSettings.TextureMap(rawValue: String($0)) else { throw CLIError.invalid("unknown map: \($0)") }
             return v
         }
     }
     if let q = args.options["jpeg"] {
-        // Acepta 0–1 o un porcentaje (90 → 0,9). Un valor mal escrito no debe pasar en silencio.
-        guard var v = Float(q), v > 0 else { throw CLIError.invalid("--jpeg no válido: \(q) (calidad entre 0 y 1)") }
+        // Accepts 0–1 or a percentage (90 → 0.9). A mistyped value must not pass silently.
+        guard var v = Float(q), v > 0 else { throw CLIError.invalid("invalid --jpeg: \(q) (quality between 0 and 1)") }
         if v > 1 { v /= 100 }
-        guard v <= 1 else { throw CLIError.invalid("--jpeg no válido: \(q) (calidad entre 0 y 1)") }
+        guard v <= 1 else { throw CLIError.invalid("invalid --jpeg: \(q) (quality between 0 and 1)") }
         s.customTextureFormat = .jpeg
         s.customJPEGQuality = v
     }
     if let m = args.options["max-side"] {
-        guard let n = Int(m), n >= 256 else { throw CLIError.invalid("--max-side no válido: \(m) (píxeles, p. ej. 6048)") }
+        guard let n = Int(m), n >= 256 else { throw CLIError.invalid("invalid --max-side: \(m) (pixels, e.g. 6048)") }
         s.maxInputLongSide = n
     }
     if args.flags.contains("full-res") { s.maxInputLongSide = nil }
@@ -180,17 +180,17 @@ func settings(from args: Args) throws -> ReconSettings {
 
 func parseVector(_ s: String?) throws -> SIMD3<Float> {
     let parts = (s ?? "").split(separator: ",").compactMap { Float($0.trimmingCharacters(in: .whitespaces)) }
-    guard parts.count == 3 else { throw CLIError.invalid("vector no válido: \(s ?? "") (formato x,y,z)") }
+    guard parts.count == 3 else { throw CLIError.invalid("invalid vector: \(s ?? "") (format x,y,z)") }
     return SIMD3(parts[0], parts[1], parts[2])
 }
 
-/// Ejecuta una reconstrucción mostrando el monitor en la terminal. Devuelve el registro de benchmark.
+/// Runs a reconstruction showing the monitor in the terminal. Returns the benchmark record.
 func runRecon(folder: SessionFolder, settings: ReconSettings, out: URL?, label: String) async throws -> BenchRecord? {
     let runner = ReconRunner(folder: folder, settings: settings, outputDirectory: out, label: label)
-    say("Reconstruyendo «\(label)»: \(settings.summary)")
+    say("Reconstructing “\(label)”: \(settings.summary)")
     signal(SIGINT, SIG_IGN)
     let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-    sigint.setEventHandler { warn("\nCancelando…"); runner.cancel() }
+    sigint.setEventHandler { warn("\nCancelling…"); runner.cancel() }
     sigint.resume()
     defer { sigint.cancel(); signal(SIGINT, SIG_DFL) }
 
@@ -199,26 +199,26 @@ func runRecon(folder: SessionFolder, settings: ReconSettings, out: URL?, label: 
     for try await event in runner.run() {
         switch event {
         case .started(let n, _):
-            say("\(n) fotos activas")
+            say("\(n) active photos")
         case .progress(let f, let stage, let remaining):
-            let line = String(format: "  %5.1f %%", f * 100) + (stage.map { " · \($0)" } ?? "")
-                + (remaining.map { String(format: " · quedan ~%.0f s", $0) } ?? "")
+            let line = String(format: "  %5.1f%%", f * 100) + (stage.map { " · \($0)" } ?? "")
+                + (remaining.map { String(format: " · ~%.0f s left", $0) } ?? "")
             if line != lastLine { FileHandle.standardOutput.write(Data(("\r" + line.padding(toLength: 70, withPad: " ", startingAt: 0)).utf8)) }
             lastLine = line
-        case .invalidSample(let id, let reason): say("\n  ⚠︎ foto #\(id) no válida: \(reason)")
-        case .skippedSample(let id): say("\n  ⚠︎ foto #\(id) omitida")
-        case .sampleLoadFailed(let id, let reason): say("\n  ⚠︎ no se pudo cargar #\(id): \(reason)")
+        case .invalidSample(let id, let reason): say("\n  ⚠︎ photo #\(id) invalid: \(reason)")
+        case .skippedSample(let id): say("\n  ⚠︎ photo #\(id) skipped")
+        case .sampleLoadFailed(let id, let reason): say("\n  ⚠︎ could not load #\(id): \(reason)")
         case .automaticDownsampling:
-            say("\n  ⛔︎ RealityKit REDUJO LAS FOTOS por presión de memoria (.automaticDownsampling). Prueba --max-side 6048 o 4032.")
-        case .stitchingIncomplete: say("\n  ⚠︎ Unión incompleta: faltan fotos que conecten partes del objeto")
+            say("\n  ⛔︎ RealityKit DOWNSCALED THE PHOTOS due to memory pressure (.automaticDownsampling). Try --max-side 6048 or 4032.")
+        case .stitchingIncomplete: say("\n  ⚠︎ Incomplete stitching: photos that connect parts of the object are missing")
         case .outputWritten(let url): say("\n  → \(url.path)")
         case .requestFailed(let m): say("\n  ✗ \(m)")
         case .log(let m): say("\n  \(m)")
         case .finished(let r):
             record = r
-            say(String(format: "\nTerminado en %.0f s · memoria pico %@ · %d no válidas · %d omitidas%@",
+            say(String(format: "\nFinished in %.0f s · peak memory %@ · %d invalid · %d skipped%@",
                        r.wallSeconds, gb(r.peakMemoryBytes), r.invalidSamples, r.skippedSamples,
-                       r.automaticDownsampling ? " · CON downsampling automático" : ""))
+                       r.automaticDownsampling ? " · WITH automatic downsampling" : ""))
         }
     }
     return record
@@ -226,28 +226,28 @@ func runRecon(folder: SessionFolder, settings: ReconSettings, out: URL?, label: 
 
 func printMarkerReport(_ r: MarkerFusion.Report) {
     let e = r.result.estimate
-    say(String(format: "Escala por hoja: ×%.5f (±%.2f %%) · %d marcadores, %d avistamientos en %d/%d fotos",
+    say(String(format: "Scale from sheet: ×%.5f (±%.2f%%) · %d markers, %d sightings in %d/%d photos",
                e.factor, e.relativeMAD * 100, e.markersUsed, e.sightingsUsed, r.framesWithMarkers, r.framesScanned))
-    say(String(format: "  Residuo de la hoja: RMS %.2f mm · máx %.2f mm · reproyección %.2f px · focal %.3f (%@) · ejes %@",
+    say(String(format: "  Sheet residual: RMS %.2f mm · max %.2f mm · reprojection %.2f px · focal %.3f (%@) · axes %@",
                e.residualRMSMillimeters, e.residualMaxMillimeters, e.reprojectionRMSPixels, e.focalNormalized,
                e.focalSource, e.convention.rawValue))
-    if let a = e.anisotropy { say(String(format: "  Anisotropía H/V de la hoja: %+.2f %%", a * 100)) }
+    if let a = e.anisotropy { say(String(format: "  H/V anisotropy of the sheet: %+.2f%%", a * 100)) }
     if let c = e.checks {
-        say(String(format: "  Puntos de chequeo (%d pares apartados): escala %@ · marcadores a %.2f mm RMS (máx %.2f)", c.pairs,
-                   c.scaleErrors.map { String(format: "%+.3f %%", $0 * 100) }.joined(separator: ", "), c.positionRMSMillimeters, c.positionMaxMillimeters))
+        say(String(format: "  Check points (%d pairs held out): scale %@ · markers at %.2f mm RMS (max %.2f)", c.pairs,
+                   c.scaleErrors.map { String(format: "%+.3f%%", $0 * 100) }.joined(separator: ", "), c.positionRMSMillimeters, c.positionMaxMillimeters))
     }
-    if !e.sheet.isMeasured { say("  ⚠︎ Hoja sin medir: se asume impresión al 100 %. Mide A–B y C–D (--sheet-h/--sheet-v).") }
+    if !e.sheet.isMeasured { say("  ⚠︎ Sheet not measured: 100% printing is assumed. Measure A–B and C–D (--sheet-h/--sheet-v).") }
 }
 
 func printPreview(_ r: LivePreview.Result) {
-    say(String(format: "\rVista previa en %.1f s · %d fotos · %d triángulos · escala %@", r.seconds, r.shotsUsed, r.triangles, r.scaleSource.rawValue))
-    if let s = r.sizeMillimeters { say(String(format: "  Tamaño: %.1f × %.1f × %.1f mm", s.x, s.y, s.z)) }
+    say(String(format: "\rPreview in %.1f s · %d photos · %d triangles · scale %@", r.seconds, r.shotsUsed, r.triangles, r.scaleSource.rawValue))
+    if let s = r.sizeMillimeters { say(String(format: "  Size: %.1f × %.1f × %.1f mm", s.x, s.y, s.z)) }
     if let c = r.coverage {
-        say(String(format: "  Cobertura: %.0f %% bien vista · %.0f %% débil · %d cámaras", c.fractionWellSeen * 100, c.fractionWeak * 100, c.cameras))
+        say(String(format: "  Coverage: %.0f%% well seen · %.0f%% weak · %d cameras", c.fractionWellSeen * 100, c.fractionWeak * 100, c.cameras))
     }
-    if !r.unalignedShots.isEmpty { say("  Sin alinear: \(r.unalignedShots.map(String.init).joined(separator: ", "))") }
+    if !r.unalignedShots.isEmpty { say("  Unaligned: \(r.unalignedShots.map(String.init).joined(separator: ", "))") }
     for h in r.hints { say("  → \(h)") }
-    if let url = r.coverageImageURL { say("  Mapa de cobertura (\(r.view.displayName)): \(url.path)") }
+    if let url = r.coverageImageURL { say("  Coverage map (\(r.view.displayName)): \(url.path)") }
 }
 
 func main() async throws {
@@ -262,7 +262,7 @@ func main() async throws {
         if let out = rest.options["out"] {
             let url = URL(fileURLWithPath: (out as NSString).expandingTildeInPath)
             try Data(text.utf8).write(to: url, options: .atomic)
-            say("Guía escrita en \(url.path)")
+            say("Guide written to \(url.path)")
         } else {
             FileHandle.standardOutput.write(Data(text.utf8))
         }
@@ -270,32 +270,32 @@ func main() async throws {
     case "info":
         let tier = ReconSettings.memoryTier()
         let limits = PhotogrammetrySession.limits
-        say("PhotogrammetrySession: \(PhotogrammetrySession.isSupported ? "disponible" : "NO disponible")")
-        say("Límites del equipo: \(limits.maximumInputImageDimension) px máx. por imagen · \(limits.maximumNumberOfInputImages) imágenes máx.")
-        say(String(format: "Memoria: %.0f GB → %@", tier.physicalMemoryGB, tier.label))
-        say("Ajustes por defecto: \(ReconSettings.defaults().summary)")
+        say("PhotogrammetrySession: \(PhotogrammetrySession.isSupported ? "available" : "NOT available")")
+        say("Machine limits: \(limits.maximumInputImageDimension) px max per image · \(limits.maximumNumberOfInputImages) images max")
+        say(String(format: "Memory: %.0f GB → %@", tier.physicalMemoryGB, tier.label))
+        say("Default settings: \(ReconSettings.defaults().summary)")
 
     case "import":
         let folder = try SessionFolder.importLooseImages(from: try rest.url(0), into: try rest.url(1), name: rest.options["name"])
         let m = try folder.readManifest()
-        say("Importadas \(m.shots.count) fotos (\(m.captureMode.displayName)) en \(folder.root.path)")
+        say("Imported \(m.shots.count) photos (\(m.captureMode.displayName)) into \(folder.root.path)")
 
     case "verify":
         let (folder, manifest) = try openSession(try rest.url(0))
         let issues = folder.verifyIntegrity(manifest)
-        say("\(manifest.shots.count) tomas · \(manifest.shots.filter { $0.depthFile != nil }.count) con LiDAR · \(manifest.shots.filter(\.excluded).count) excluidas")
-        if issues.isEmpty { say("Integridad SHA-256: OK") } else { issues.forEach { say("✗ \($0)") }; exit(1) }
+        say("\(manifest.shots.count) shots · \(manifest.shots.filter { $0.depthFile != nil }.count) with LiDAR · \(manifest.shots.filter(\.excluded).count) excluded")
+        if issues.isEmpty { say("SHA-256 integrity: OK") } else { issues.forEach { say("✗ \($0)") }; exit(1) }
 
     case "qa":
         let (folder, _) = try openSession(try rest.url(0))
         let side = Int(rest.options["analysis"] ?? "") ?? 2048
         let start = Date()
         let quality = try QualityAnalyzer.analyze(folder: folder, analysisLongSide: side, force: rest.flags.contains("force")) { p in
-            FileHandle.standardOutput.write(Data("\r  analizando \(p.done)/\(p.total)".utf8))
+            FileHandle.standardOutput.write(Data("\r  analyzing \(p.done)/\(p.total)".utf8))
         }
         let sorted = quality.values.map(\.sharpnessScore).sorted()
-        guard !sorted.isEmpty else { say("\nLa sesión no tiene fotos que analizar"); break }
-        say(String(format: "\nQA de %d fotos en %.1f s · nitidez mediana %.2f (mín %.2f, máx %.2f)", quality.count,
+        guard !sorted.isEmpty else { say("\nThe session has no photos to analyze"); break }
+        say(String(format: "\nQA of %d photos in %.1f s · median sharpness %.2f (min %.2f, max %.2f)", quality.count,
                    Date().timeIntervalSince(start), sorted[sorted.count / 2], sorted.first ?? 0, sorted.last ?? 0))
         if rest.flags.contains("prune") {
             var decisions: [Curation.Decision] = []
@@ -304,7 +304,7 @@ func main() async throws {
                 Curation.apply(decisions, to: &manifest)
             }
             for d in decisions where !d.keep { say("  − #\(d.index): \(d.reason ?? "")") }
-            say("Se quedan \(decisions.filter(\.keep).count) de \(decisions.count) fotos")
+            say("Keeping \(decisions.filter(\.keep).count) of \(decisions.count) photos")
         }
 
     case "recon":
@@ -313,27 +313,27 @@ func main() async throws {
         let out = rest.options["out"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
         let record = try await runRecon(folder: folder, settings: s, out: out, label: rest.options["label"] ?? "default")
         if record?.cancelled == true {
-            warn("Reconstrucción cancelada: se conserva lo que había antes")
+            warn("Reconstruction cancelled: what was there before is kept")
             exit(130)
         }
-        if let errors = record?.errors, !errors.isEmpty { warn("Terminó con \(errors.count) salida(s) con error") }
+        if let errors = record?.errors, !errors.isEmpty { warn("Finished with \(errors.count) failed output(s)") }
         if out == nil, s.outputs.poses, await MarkerFusion.sessionHasSheet(folder: folder, manifest: manifest) {
             do {
                 let r = try await MarkerFusion.estimateAndStore(folder: folder)
                 printMarkerReport(r)
             } catch {
-                warn("Escala por hoja no disponible: \(error.localizedDescription)")
+                warn("Scale from sheet not available: \(error.localizedDescription)")
             }
         }
         if out == nil, manifest.hasDepth, s.outputs.poses, s.outputs.obj {
             do {
                 let r = try DepthFusion.estimateAndStore(folder: folder)
-                say(String(format: "Escala LiDAR: ×%.4f (±%.2f %%) · residuo RMS %.2f mm · P90 %.2f mm · %d tomas",
+                say(String(format: "LiDAR scale: ×%.4f (±%.2f%%) · RMS residual %.2f mm · P90 %.2f mm · %d shots",
                            r.result.estimate.factor, r.result.estimate.relativeMAD * 100,
                            r.result.estimate.residualRMSMillimeters, r.result.estimate.residualP90Millimeters,
                            r.result.estimate.shotsUsed))
             } catch {
-                warn("Escala LiDAR no disponible: \(error.localizedDescription)")
+                warn("LiDAR scale not available: \(error.localizedDescription)")
             }
         }
 
@@ -341,77 +341,77 @@ func main() async throws {
         let (folder, manifest) = try openSession(try rest.url(0))
         let hasARKit = manifest.shots.contains { $0.arkit != nil }
         guard manifest.hasDepth || hasARKit else {
-            throw CLIError.invalid("La sesión no tiene LiDAR ni poses de ARKit: usa la hoja (scanit markers) o el calibre")
+            throw CLIError.invalid("The session has no LiDAR or ARKit poses: use the sheet (scanit markers) or calipers")
         }
         if manifest.hasDepth {
             let r = try DepthFusion.estimateAndStore(folder: folder)
             let e = r.result.estimate
-            say(String(format: "Escala LiDAR ×%.5f (MAD %.2f %%) · %d rayos en %d/%d tomas · ejes %@",
+            say(String(format: "LiDAR scale ×%.5f (MAD %.2f%%) · %d rays in %d/%d shots · axes %@",
                        e.factor, e.relativeMAD * 100, e.samplesUsed, e.shotsUsed, r.shotsWithDepth, r.result.convention.rawValue))
-            say(String(format: "Error residual LiDAR↔malla: RMS %.2f mm · P90 %.2f mm", e.residualRMSMillimeters, e.residualP90Millimeters))
+            say(String(format: "LiDAR↔mesh residual error: RMS %.2f mm · P90 %.2f mm", e.residualRMSMillimeters, e.residualP90Millimeters))
         }
         if hasARKit {
             let r = try ARKitScale.estimateAndStore(folder: folder)
             let e = r.estimate
-            say(String(format: "Escala ARKit ×%.5f (MAD %.2f %%) · %d parejas de %d tomas · residuo de trayectoria %.1f mm",
+            say(String(format: "ARKit scale ×%.5f (MAD %.2f%%) · %d pairs from %d shots · trajectory residual %.1f mm",
                        e.factor, e.relativeMAD * 100, e.pairsUsed, e.shotsUsed, e.residualRMSMillimeters))
             for a in r.alignments where !a.outlierShots.isEmpty {
-                say("  Pasada \(a.pass): tomas descartadas por no encajar: \(a.outlierShots.map(String.init).joined(separator: ", "))")
+                say("  Pass \(a.pass): shots discarded for not fitting: \(a.outlierShots.map(String.init).joined(separator: ", "))")
             }
         }
         let m = try folder.readManifest()
         if let lidar = m.scaleFactor(.lidar), let arkit = m.scaleFactor(.arkit) {
-            say(String(format: "ARKit vs LiDAR: %.2f %%", (arkit / lidar - 1) * 100))
+            say(String(format: "ARKit vs LiDAR: %.2f%%", (arkit / lidar - 1) * 100))
         }
-        if let d = m.scaleDiscrepancy { say(String(format: "Diferencia con el calibre: %.2f %%", d * 100)) }
+        if let d = m.scaleDiscrepancy { say(String(format: "Difference from calipers: %.2f%%", d * 100)) }
 
     case "calibrate":
         let (folder, _) = try openSession(try rest.url(0))
-        guard let mm = Double(rest.options["mm"] ?? "") else { throw CLIError.invalid("falta --mm") }
+        guard let mm = Double(rest.options["mm"] ?? "") else { throw CLIError.invalid("missing --mm") }
         let cal = try Calibration.make(pointA: try parseVector(rest.options["a"]), pointB: try parseVector(rest.options["b"]), measuredMillimeters: mm)
         try folder.updateManifest { $0.calibration = cal }
         let m = try folder.readManifest()
-        say(String(format: "Calibre: factor ×%.5f", cal.factor))
-        if let d = m.scaleDiscrepancy { say(String(format: "Diferencia con la escala LiDAR: %.2f %% (se exporta con %@)", d * 100, m.effectiveScale.source.rawValue)) }
+        say(String(format: "Calipers: factor ×%.5f", cal.factor))
+        if let d = m.scaleDiscrepancy { say(String(format: "Difference from the LiDAR scale: %.2f%% (exporting with %@)", d * 100, m.effectiveScale.source.rawValue)) }
 
     case "sheet":
         let url = try rest.url(0)
         let paper = CalibrationSheet.Paper(rawValue: (rest.options["paper"] ?? "a4").lowercased()) ?? .a4
         try CalibrationSheet.writePDF(to: url, paper: paper)
-        say("Hoja de calibración \(paper.displayName) en \(url.path)")
-        say("Imprímela al 100 % (tamaño real) y mide con el calibre A–B y C–D (nominal \(Int(CalibrationSheet.nominalCheckDistance)) mm).")
+        say("Calibration sheet \(paper.displayName) at \(url.path)")
+        say("Print it at 100% (actual size) and measure A–B and C–D with calipers (nominal \(Int(CalibrationSheet.nominalCheckDistance)) mm).")
 
     case "merge":
-        // Añade las fotos de otro escaneo de la misma pieza (p. ej. con TrueDepth) a este.
+        // Adds the photos from another scan of the same part (e.g. with TrueDepth) to this one.
         let dest = SessionFolder(root: try rest.url(0)), src = SessionFolder(root: try rest.url(1))
         let report = try SessionMerge.merge(into: dest, from: src)
-        say("Combinado: \(report.text). Procésalo para reconstruirlo todo junto (scanit auto \(dest.root.path)).")
+        say("Combined: \(report.text). Process it to reconstruct everything together (scanit auto \(dest.root.path)).")
 
     case "exact":
-        // scanit exact <sesión> <modelo.json> [--fit] [--apply]
+        // scanit exact <session> <model.json> [--fit] [--apply]
         let folder = SessionFolder(root: try rest.url(0))
         let model = try ShapeModel.parse(Data(contentsOf: try rest.url(1)))
         let (draft, mesh) = try ModelWorkshop.setDraft(model, folder: folder)
-        func size(_ m: TriangleMesh) -> String { let b = m.bounds, s = b.max - b.min; return String(format: "%.2f × %.2f × %.2f mm, %d triángulos", s.x, s.y, s.z, m.triangleCount) }
-        @Sendable func text(_ s: PhotoFit.Stats) -> String { String(format: "mediana %.3f mm · 90 %% ≤ %.2f · sesgo %+.3f · %.1f %% descartado", s.median, s.p90, s.bias, s.discarded * 100) + (s.sheet.map { String(format: " · hoja %.2f", $0) } ?? "") }
-        say("Borrador: " + size(mesh))
+        func size(_ m: TriangleMesh) -> String { let b = m.bounds, s = b.max - b.min; return String(format: "%.2f × %.2f × %.2f mm, %d triangles", s.x, s.y, s.z, m.triangleCount) }
+        @Sendable func text(_ s: PhotoFit.Stats) -> String { String(format: "median %.3f mm · 90%% ≤ %.2f · bias %+.3f · %.1f%% discarded", s.median, s.p90, s.bias, s.discarded * 100) + (s.sheet.map { String(format: " · sheet %.2f", $0) } ?? "") }
+        say("Draft: " + size(mesh))
         let c = try ModelWorkshop.compareDraft(draft, folder: folder)
-        say("  frente a las fotos: " + text(c.stats))
+        say("  against the photos: " + text(c.stats))
         for z in c.zones.prefix(6) { say("  " + z.text) }
         if rest.flags.contains("fit") {
-            let f = try ModelWorkshop.fit(names: [], folder: folder, moveCameras: !rest.flags.contains("fixed"), useSheet: !rest.flags.contains("no-sheet")) { i, s in say("  vuelta \(i): " + text(s)) }
-            say(String(format: "Ajustado en %.1f s: ", f.seconds) + size(f.mesh))
+            let f = try ModelWorkshop.fit(names: [], folder: folder, moveCameras: !rest.flags.contains("fixed"), useSheet: !rest.flags.contains("no-sheet")) { i, s in say("  round \(i): " + text(s)) }
+            say(String(format: "Fitted in %.1f s: ", f.seconds) + size(f.mesh))
             for (i, n) in f.names.enumerated() { say(String(format: "  %@ %.3f → %.3f ± %.3f", n.padding(toLength: 18, withPad: " ", startingAt: 0), f.before[i], f.result.values[i], f.result.sigmas[i])) }
             for z in f.result.zones { say("  " + z.text) }
             if rest.flags.contains("check") {
-                for refined in [false, true] { say("  hoja con las cámaras \(refined ? "recolocadas" : "originales"): \(try CameraRefinement.sheetError(folder: folder, refined: refined).map { String(format: "%.2f mm", $0) } ?? "—")") }
+                for refined in [false, true] { say("  sheet with the \(refined ? "repositioned" : "original") cameras: \(try CameraRefinement.sheetError(folder: folder, refined: refined).map { String(format: "%.2f mm", $0) } ?? "—")") }
             }
-            if !f.undetermined.isEmpty { say("  sin determinar: " + f.undetermined.joined(separator: ", ")) }
+            if !f.undetermined.isEmpty { say("  undetermined: " + f.undetermined.joined(separator: ", ")) }
         }
         if rest.flags.contains("apply") {
             let start = Date(), p = try ModelWorkshop.publish(folder: folder), a = MeshAnalyzer.analyze(p.mesh)
             try folder.updateManifest { var prep = $0.printPrep ?? PrintPrep(); prep.exactModel = p.exact.id; $0.printPrep = prep }
-            say(String(format: "Aplicado %@ en %.1f s: ", p.exact.id, Date().timeIntervalSince(start)) + size(p.mesh) + (a.isWatertight ? " · cerrada" : " · ABIERTA"))
+            say(String(format: "Applied %@ in %.1f s: ", p.exact.id, Date().timeIntervalSince(start)) + size(p.mesh) + (a.isWatertight ? " · closed" : " · OPEN"))
             _ = try STLExport.export(folder: folder)
         }
 
@@ -422,18 +422,18 @@ func main() async throws {
         if let v = rest.options["sheet-v"].flatMap(Double.init) { sheet.measuredVerticalMillimeters = v }
         MarkerFusion.cornerWeightOverride = rest.options["corner-weight"].flatMap(Double.init)
         let r = try await MarkerFusion.estimateAndStore(folder: folder, sheet: sheet, force: rest.flags.contains("force")) { done, total in
-            FileHandle.standardOutput.write(Data("\r  buscando la hoja \(done)/\(total)".utf8))
+            FileHandle.standardOutput.write(Data("\r  looking for the sheet \(done)/\(total)".utf8))
         }
         say("")
         printMarkerReport(r)
         let m = try folder.readManifest()
         for (src, f) in m.availableScales where src != .markers {
-            say(String(format: "  vs %@: ×%.5f (diferencia %.2f %%)", src.rawValue, f, (m.scaleDifference(src, .markers) ?? 0) * 100))
+            say(String(format: "  vs %@: ×%.5f (difference %.2f%%)", src.rawValue, f, (m.scaleDifference(src, .markers) ?? 0) * 100))
         }
 
     case "stl":
         let (folder, _) = try openSession(try rest.url(0))
-        // Se guarda en la sesión: el diagnóstico y el STL usan siempre el mismo sistema de coordenadas.
+        // Saved in the session: the diagnosis and the STL always use the same coordinate system.
         if rest.flags.contains("no-align") { try folder.updateManifest { $0.alignToSheet = false } }
         if rest.flags.contains("align") { try folder.updateManifest { $0.alignToSheet = true } }
         let r = try STLExport.export(
@@ -444,9 +444,9 @@ func main() async throws {
             placeOnBed: !rest.flags.contains("no-bed"),
             to: rest.options["out"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
         )
-        say(String(format: "STL: %@ · %d triángulos · %.2f × %.2f × %.2f mm · escala ×%.5f (%@)%@",
+        say(String(format: "STL: %@ · %d triangles · %.2f × %.2f × %.2f mm · scale ×%.5f (%@)%@",
                    r.url.path, r.summary.triangleCount, r.summary.size.x, r.summary.size.y, r.summary.size.z, r.factor, r.source.rawValue,
-                   r.alignedToSheet ? " · apoyada como sobre la hoja" : ""))
+                   r.alignedToSheet ? " · rested as on the sheet" : ""))
 
     case "bench":
         let (folder, _) = try openSession(try rest.url(0))
@@ -465,24 +465,24 @@ func main() async throws {
                 if let r = try await runRecon(folder: folder, settings: s, out: out, label: label) { records.append(r) }
             }
         }
-        say("\nRESUMEN")
-        say("etiqueta                         tiempo   memoria   inválidas  omitidas  downsampling  disco")
+        say("\nSUMMARY")
+        say("label                            time     memory    invalid    skipped   downsampling  disk")
         for r in records {
             say(String(format: "%-32@ %6.0fs  %8@  %9d  %8d  %12@  %.0f MB",
                        r.label as NSString, r.wallSeconds, gb(r.peakMemoryBytes) as NSString, r.invalidSamples,
-                       r.skippedSamples, (r.automaticDownsampling ? "SÍ" : "no") as NSString, Double(r.outputBytes) / 1e6))
+                       r.skippedSamples, (r.automaticDownsampling ? "YES" : "no") as NSString, Double(r.outputBytes) / 1e6))
         }
         try ScanJSON.encoder().encode(records).write(to: folder.exportsDirectory.appending(path: "bench/summary.json"))
 
     case "synth":
         var o = Synth.Options()
-        // `--part rock|bracket` se lee de los argumentos crudos (no está entre las opciones con valor comunes) y se quita
-        // antes de analizar el resto para que su valor no se tome por la carpeta.
+        // `--part rock|bracket` is read from the raw arguments (it is not among the common options with a value) and is
+        // removed before parsing the rest so that its value is not taken as the folder.
         var synthRaw = Array(CommandLine.arguments.dropFirst(2))
         if let i = synthRaw.firstIndex(of: "--part") {
             let names = SyntheticScene.Part.allCases.map(\.rawValue).joined(separator: "|")
             guard i + 1 < synthRaw.count, let part = SyntheticScene.Part(rawValue: synthRaw[i + 1]) else {
-                throw CLIError.invalid("--part \(names) (p. ej. --part bracket: escuadra con agujero pasante y saliente)")
+                throw CLIError.invalid("--part \(names) (e.g. --part bracket: bracket with a through hole and a boss)")
             }
             o.part = part
             synthRaw.removeSubrange(i...(i + 1))
@@ -490,7 +490,7 @@ func main() async throws {
         let rest = Args(synthRaw)
         if let v = rest.options["views"].flatMap(Int.init) { o.views = v }
         if rest.flags.contains("no-depth") { o.withDepth = false }
-        // Otra cámara (para simular un segundo escaneo, p. ej. con la frontal): resolución, campo de visión y fuente.
+        // Another camera (to simulate a second scan, e.g. with the front one): resolution, field of view and source.
         if let w = rest.options["width"].flatMap(Int.init) { o.width = w }
         if let h = rest.options["height"].flatMap(Int.init) { o.height = h }
         if let f = rest.options["fov"].flatMap(Float.init) { o.verticalFOVDegrees = f }
@@ -502,7 +502,7 @@ func main() async throws {
         }
         if rest.flags.contains("arkit") { o.arkit = true }
         if let e = rest.options["arkit-scale-error"] {
-            guard let v = Double(e), abs(v) < 0.5 else { throw CLIError.invalid("--arkit-scale-error no válido: \(e) (p. ej. 0.015)") }
+            guard let v = Double(e), abs(v) < 0.5 else { throw CLIError.invalid("invalid --arkit-scale-error: \(e) (e.g. 0.015)") }
             o.arkit = true
             o.arkitScaleError = v
         }
@@ -514,13 +514,13 @@ func main() async throws {
         let root = try rest.url(0)
         let t0 = Date()
         try Synth.run(into: root, options: o)
-        say(String(format: "Sesión sintética en %@ (%.0f s). Verdad de terreno en truth/truth.json", root.path, Date().timeIntervalSince(t0)))
+        say(String(format: "Synthetic session at %@ (%.0f s). Ground truth in truth/truth.json", root.path, Date().timeIntervalSince(t0)))
 
     case "auto":
         let (folder, _) = try openSession(try rest.url(0))
         var options = AutoPipeline.Options()
         if let d = rest.options["detail"] {
-            guard let v = ReconSettings.Detail(rawValue: d) else { throw CLIError.invalid("--detail no válido: \(d)") }
+            guard let v = ReconSettings.Detail(rawValue: d) else { throw CLIError.invalid("invalid --detail: \(d)") }
             options.detail = v
         }
         if let h = rest.options["sheet-h"].flatMap(Double.init), let v = rest.options["sheet-v"].flatMap(Double.init) {
@@ -534,7 +534,7 @@ func main() async throws {
         let run = AutoPipeline.Run(folder: folder, options: options)
         signal(SIGINT, SIG_IGN)
         let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-        sigint.setEventHandler { warn("\nCancelando…"); run.cancel() }
+        sigint.setEventHandler { warn("\nCancelling…"); run.cancel() }
         sigint.resume()
         defer { sigint.cancel(); signal(SIGINT, SIG_DFL) }
         let lastStage = Box<AutoPipeline.Stage?>(nil)
@@ -543,7 +543,7 @@ func main() async throws {
                 lastStage.value = p.stage
                 say("\n▸ \(p.stage.displayName)")
             }
-            FileHandle.standardOutput.write(Data(String(format: "\r  %5.1f %% %@", p.fraction * 100,
+            FileHandle.standardOutput.write(Data(String(format: "\r  %5.1f%% %@", p.fraction * 100,
                                                         (p.detail ?? "").padding(toLength: 60, withPad: " ", startingAt: 0)).utf8))
         }
         say("")
@@ -552,17 +552,17 @@ func main() async throws {
                        step.stage.displayName, step.seconds, step.detail ?? ""))
         }
         if let scale = report.scale {
-            say(String(format: "Escala: %@ ×%.5f", scale.source.rawValue, scale.factor)
-                + scale.crossChecks.map { String(format: " · vs %@ %.2f %%", $0.key, $0.value * 100) }.sorted().joined())
+            say(String(format: "Scale: %@ ×%.5f", scale.source.rawValue, scale.factor)
+                + scale.crossChecks.map { String(format: " · vs %@ %.2f%%", $0.key, $0.value * 100) }.sorted().joined())
         }
         if let stl = report.stl {
-            say(String(format: "STL: %.2f × %.2f × %.2f mm · %d triángulos · orientación %@%@", stl.sizeMillimeters[0], stl.sizeMillimeters[1],
-                       stl.sizeMillimeters[2], stl.triangles, stl.orientation, stl.cropped ? " · recortada" : ""))
+            say(String(format: "STL: %.2f × %.2f × %.2f mm · %d triangles · orientation %@%@", stl.sizeMillimeters[0], stl.sizeMillimeters[1],
+                       stl.sizeMillimeters[2], stl.triangles, stl.orientation, stl.cropped ? " · cropped" : ""))
             say("  → \(stl.path)")
         }
         for w in report.warnings { say("  ⚠︎ \(w)") }
         let start = report.startedAt, end = report.finishedAt ?? Date()
-        say(String(format: "Proceso automático en %.0f s · informe en %@", end.timeIntervalSince(start), AutoPipeline.reportURL(folder).path))
+        say(String(format: "Automatic processing in %.0f s · report at %@", end.timeIntervalSince(start), AutoPipeline.reportURL(folder).path))
 
     case "preview":
         let (folder, _) = try openSession(try rest.url(0))
@@ -570,7 +570,7 @@ func main() async throws {
         if let n = rest.options["max-shots"].flatMap(Int.init) { options.maxShots = n }
         if let n = rest.options["max-side"].flatMap(Int.init) { options.maxLongSide = n }
         let r = try await LivePreview.run(folder: folder, options: options) { fraction, stage in
-            let line = String(format: "  %5.1f %%", fraction * 100) + (stage.map { " · \($0)" } ?? "")
+            let line = String(format: "  %5.1f%%", fraction * 100) + (stage.map { " · \($0)" } ?? "")
             FileHandle.standardOutput.write(Data(("\r" + line.padding(toLength: 60, withPad: " ", startingAt: 0)).utf8))
         }
         printPreview(r)
@@ -581,7 +581,7 @@ func main() async throws {
 
     case "live-send":
         let (folder, _) = try openSession(try rest.url(0))
-        guard let code = rest.options["code"] else { throw CLIError.invalid("falta --code (el código que muestra ReconStudio o scanit serve)") }
+        guard let code = rest.options["code"] else { throw CLIError.invalid("missing --code (the code shown by ReconStudio or scanit serve)") }
         try await Live.send(folder: folder, code: code, host: rest.options["host"] ?? "127.0.0.1",
                             port: rest.options["port"].flatMap(UInt16.init), mac: rest.options["mac"],
                             interval: rest.options["interval"].flatMap(Double.init) ?? 0.5)
@@ -593,33 +593,33 @@ func main() async throws {
             FileHandle.standardOutput.write(Data(("\r  " + step.padding(toLength: 60, withPad: " ", startingAt: 0)).utf8))
         }
         let r = context.report
-        say(String(format: "\rDiagnóstico en %.1f s · %@", Date().timeIntervalSince(t0), r.frame))
-        say(String(format: "Malla: %d triángulos · %@ · %d hueco(s) · %d componente(s) · %.0f × %.0f × %.0f mm",
-                   r.mesh.triangleCount, r.mesh.isWatertight ? "cerrada" : "abierta", r.mesh.holes.count, r.mesh.components.count,
+        say(String(format: "\rDiagnosis in %.1f s · %@", Date().timeIntervalSince(t0), r.frame))
+        say(String(format: "Mesh: %d triangles · %@ · %d hole(s) · %d component(s) · %.0f × %.0f × %.0f mm",
+                   r.mesh.triangleCount, r.mesh.isWatertight ? "closed" : "open", r.mesh.holes.count, r.mesh.components.count,
                    r.mesh.boundsMax.x - r.mesh.boundsMin.x, r.mesh.boundsMax.y - r.mesh.boundsMin.y, r.mesh.boundsMax.z - r.mesh.boundsMin.z))
-        if let v = r.mesh.volume { say(String(format: "Volumen: %.1f cm³", v / 1000)) }
-        say("Rasgos: \(r.features.planes.count) caras planas · \(r.features.cylinders.count) cilindros")
+        if let v = r.mesh.volume { say(String(format: "Volume: %.1f cm³", v / 1000)) }
+        say("Features: \(r.features.planes.count) flat faces · \(r.features.cylinders.count) cylinders")
         for c in r.features.cylinders.prefix(8) {
-            say(String(format: "  %@ %@ Ø%.2f mm · largo %.1f mm · arco %.0f %% · residuo %.3f mm", c.id, c.isHole ? "agujero" : "resalte",
+            say(String(format: "  %@ %@ Ø%.2f mm · length %.1f mm · arc %.0f%% · residual %.3f mm", c.id, c.isHole ? "hole" : "boss",
                        c.diameter, c.length, c.arcCoverage * 100, c.residualRMS))
         }
         if let cov = r.coverage {
-            say(String(format: "Cobertura: %.0f %% bien vista · %.0f %% débil · %d cámaras (focal %@)",
+            say(String(format: "Coverage: %.0f%% well seen · %.0f%% weak · %d cameras (focal %@)",
                        cov.fractionWellSeen * 100, cov.fractionWeak * 100, cov.cameras, cov.focalSource))
-            for z in cov.regions.prefix(5) { say(String(format: "  %@ %@: %.1f cm², máx %d vistas", z.id, z.direction, z.areaSquareCentimeters, z.maxViews)) }
+            for z in cov.regions.prefix(5) { say(String(format: "  %@ %@: %.1f cm², max %d views", z.id, z.direction, z.areaSquareCentimeters, z.maxViews)) }
         }
         for d in r.knownDimensions {
-            say(String(format: "Cota %@ %@: %@ (nominal %.2f ± %.2f) → %@", d.id, d.name,
+            say(String(format: "Dimension %@ %@: %@ (nominal %.2f ± %.2f) → %@", d.id, d.name,
                        d.measuredMillimeters.map { String(format: "%.2f mm", $0) } ?? "—", d.nominalMillimeters, d.toleranceMillimeters,
                        d.status.rawValue))
         }
-        say("Problemas:")
+        say("Problems:")
         for i in r.issues {
             let icon = i.severity == .critical ? "⛔︎" : i.severity == .warning ? "⚠︎" : "ℹ︎"
             say("  \(icon) \(i.id) [\(i.category)] \(i.message)\(i.evidence.isEmpty ? "" : " (" + i.evidence.joined(separator: ", ") + ")")")
             say("     → \(i.recommendation)")
         }
-        say("Informe: \(Diagnostics.reportURL(folder).path) · \(r.images.count) imágenes en \(Diagnostics.imagesDirectory(folder).path)")
+        say("Report: \(Diagnostics.reportURL(folder).path) · \(r.images.count) images in \(Diagnostics.imagesDirectory(folder).path)")
 
     case "dims":
         let (folder, _) = try openSession(try rest.url(0))
@@ -628,9 +628,9 @@ func main() async throws {
         case "add":
             guard let name = rest.options["name"], let kindRaw = rest.options["kind"], let kind = KnownDimension.Kind(rawValue: kindRaw),
                   let nominal = rest.options["nominal"].flatMap(Double.init) else {
-                throw CLIError.invalid("uso: scanit dims <sesión> add --name N --kind … --nominal MM [--tol MM] [--at x,y,z]… [--axis x|y|z]")
+                throw CLIError.invalid("usage: scanit dims <session> add --name N --kind … --nominal MM [--tol MM] [--at x,y,z]… [--axis x|y|z]")
             }
-            // `--at` puede repetirse: se leen todas sus apariciones de los argumentos crudos.
+            // `--at` can be repeated: all of its occurrences are read from the raw arguments.
             let raw = Array(CommandLine.arguments.dropFirst(2))
             var anchors: [Vector3] = []
             for (i, a) in raw.enumerated() where a == "--at" && i + 1 < raw.count {
@@ -642,32 +642,32 @@ func main() async throws {
                                                         toleranceMillimeters: rest.options["tol"].flatMap(Double.init) ?? 0.2,
                                                         anchors: anchors, axis: rest.options["axis"]))
             }
-            say("Cota añadida.")
+            say("Dimension added.")
         case "clear":
             try folder.updateManifest { $0.knownDimensions = [] }
-            say("Cotas borradas.")
+            say("Dimensions cleared.")
         default:
             for d in try folder.readManifest().knownDimensions {
-                say(String(format: "%@ %@ · %@ · %.2f ± %.2f mm · %d punto(s)%@", d.id, d.name, d.kind.displayName, d.nominalMillimeters,
-                           d.toleranceMillimeters, d.anchors.count, d.axis.map { " · eje \($0)" } ?? ""))
+                say(String(format: "%@ %@ · %@ · %.2f ± %.2f mm · %d point(s)%@", d.id, d.name, d.kind.displayName, d.nominalMillimeters,
+                           d.toleranceMillimeters, d.anchors.count, d.axis.map { " · axis \($0)" } ?? ""))
             }
         }
 
     case "reference":
-        // Sin sesión: escribe el STL para imprimir. Con sesión: compara el escaneo con el diseño.
+        // Without a session: writes the STL to print. With a session: compares the scan with the design.
         if rest.positional.isEmpty || rest.options["out"] != nil {
             let url = rest.options["out"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-                ?? URL(fileURLWithPath: "pieza-referencia-scanit.stl")
+                ?? URL(fileURLWithPath: "scanit-reference-part.stl")
             let s = try ReferencePart.writeSTL(to: url)
-            say(String(format: "Pieza de referencia: %@ · %.1f × %.1f × %.1f mm · %d triángulos", url.path, s.size.x, s.size.y, s.size.z, s.triangleCount))
+            say(String(format: "Reference part: %@ · %.1f × %.1f × %.1f mm · %d triangles", url.path, s.size.x, s.size.y, s.size.z, s.triangleCount))
         } else {
             let r = try ReferencePart.compare(folder: SessionFolder(root: try rest.url(0)))
-            say("Pieza de referencia (medido − diseño):")
+            say("Reference part (measured − design):")
             for m in r.measures {
-                say(m.measured.map { String(format: "  %@: %.2f mm (diseño %.2f, %+.2f)%@", m.name, $0, m.nominal, $0 - m.nominal, m.note.map { " · " + $0 } ?? "") }
-                    ?? String(format: "  %@: sin detectar (diseño %.2f)", m.name, m.nominal))
+                say(m.measured.map { String(format: "  %@: %.2f mm (design %.2f, %+.2f)%@", m.name, $0, m.nominal, $0 - m.nominal, m.note.map { " · " + $0 } ?? "") }
+                    ?? String(format: "  %@: not detected (design %.2f)", m.name, m.nominal))
             }
-            if let e = r.meanAbsoluteError { say(String(format: "Error medio: %.2f mm", e)) }
+            if let e = r.meanAbsoluteError { say(String(format: "Mean error: %.2f mm", e)) }
             r.notes.forEach { say("  · " + $0) }
         }
 
@@ -679,31 +679,31 @@ func main() async throws {
             if done % 10 == 0 || done == total { say("  \(done)/\(total)") }
         }
         let methods = Dictionary(grouping: report.shots, by: \.method).mapValues(\.count)
-        say(String(format: "Máscaras de la pieza: %d de %d fotos (%@) · región: %@ · %.0f s", report.shots.count,
+        say(String(format: "Part masks: %d of %d photos (%@) · region: %@ · %.0f s", report.shots.count,
                    report.shots.count + report.failed.count, methods.map { "\($0.key) \($0.value)" }.sorted().joined(separator: ", "),
                    report.regionSource, report.seconds))
-        if !report.failed.isEmpty { say("  Sin máscara de la pieza: \(report.failed.map(String.init).joined(separator: ", "))") }
+        if !report.failed.isEmpty { say("  Without a part mask: \(report.failed.map(String.init).joined(separator: ", "))") }
 
     case "mcp":
-        // Solo stdout lleva el protocolo: aquí no se usa `say`.
+        // Only stdout carries the protocol: `say` is not used here.
         await MCPServer.run(root: rest.positional.first.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true) }
             ?? MCPServer.defaultRoot)
 
     case "depthpoints":
         let (folder, _) = try openSession(try rest.url(0))
-        guard let cloud = DepthPoints.load(folder: folder) else { throw CLIError.invalid("Sin profundidad con pose en esta sesión") }
-        say("\(cloud.points.count) puntos de \(cloud.shots) fotos (\(cloud.sources.map(\.displayName).joined(separator: ", "))) · "
-            + String(format: "colocados a ×%.5f", cloud.metersPerUnit)
-            + (cloud.differenceFromCurrentScale.map { String(format: " (%+.1f %% frente a la escala vigente)", $0 * 100) } ?? ""))
+        guard let cloud = DepthPoints.load(folder: folder) else { throw CLIError.invalid("No depth with pose in this session") }
+        say("\(cloud.points.count) points from \(cloud.shots) photos (\(cloud.sources.map(\.displayName).joined(separator: ", "))) · "
+            + String(format: "placed at ×%.5f", cloud.metersPerUnit)
+            + (cloud.differenceFromCurrentScale.map { String(format: " (%+.1f%% against the current scale)", $0 * 100) } ?? ""))
         let n = Double(max(1, cloud.points.count))
-        say(String(format: "≤1 mm %.0f %% · 1–3 mm %.0f %% · 3–8 mm %.0f %% · fuera de la pieza %.0f %%",
+        say(String(format: "≤1 mm %.0f%% · 1–3 mm %.0f%% · 3–8 mm %.0f%% · outside the part %.0f%%",
                    Double(cloud.count(.onSurface)) / n * 100, Double(cloud.count(.near)) / n * 100,
                    Double(cloud.count(.off)) / n * 100, Double(cloud.count(.background)) / n * 100)
-            + (cloud.medianDistanceMillimeters.map { String(format: " · mediana sobre la pieza %.2f mm", $0) } ?? ""))
+            + (cloud.medianDistanceMillimeters.map { String(format: " · median over the part %.2f mm", $0) } ?? ""))
 
     case "aidepth":
-        // Profundidad por IA frente a la malla: ¿ve las abolladuras? En una pieza de revolución se compara con lo que
-        // corrige la revolución (que en las latas es la abolladura de verdad).
+        // AI depth against the mesh: does it see the dents? In a part of revolution it is compared with what the revolution
+        // corrects (which in cans is the real dent).
         let folder = SessionFolder(root: try rest.url(0))
         let modelURL = rest.options["model"].map { URL(fileURLWithPath: $0) } ?? AIDepth.defaultModelURL
         let model = try AIDepth.Model(url: modelURL)
@@ -722,12 +722,12 @@ func main() async throws {
         let result = try AIDepth.analyze(mesh: mesh, cameras: cameras, folder: folder, model: model,
                                          maxPhotos: Int(rest.options["photos"] ?? "") ?? 20)
         let r = result.photoFits.map { $0.correlation }.sorted()
-        say(String(format: "%d fotos en %.1f s · correlación IA–malla: mediana %.3f (mín %.3f, máx %.3f)", r.count, result.seconds,
+        say(String(format: "%d photos in %.1f s · AI–mesh correlation: median %.3f (min %.3f, max %.3f)", r.count, result.seconds,
                    r.isEmpty ? 0 : r[r.count / 2], r.first ?? 0, r.last ?? 0))
         let valid = result.residual.filter { $0.isFinite }
-        say(String(format: "Vértices con dato: %d de %d", valid.count, result.residual.count))
-        guard rev.part.mesh.positions.count == mesh.positions.count else { say("La revolución cambió la malla: sin comparación"); break }
-        // Lo que movió la revolución hacia fuera (por la normal) en cada vértice: la abolladura «de verdad».
+        say(String(format: "Vertices with data: %d of %d", valid.count, result.residual.count))
+        guard rev.part.mesh.positions.count == mesh.positions.count else { say("The revolution changed the mesh: no comparison"); break }
+        // What the revolution moved outward (along the normal) at each vertex: the "real" dent.
         let revShift = SIMD3<Float>(0, 0, Float(rev.bedShift))
         var normals = [SIMD3<Double>](repeating: .zero, count: mesh.positions.count)
         for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
@@ -744,21 +744,22 @@ func main() async throws {
         func stats(_ v: [Double]) -> String {
             guard !v.isEmpty else { return "—" }
             let s = v.sorted()
-            return String(format: "mediana %.2f mm (p10 %.2f, p90 %.2f, %d vért.)", s[s.count / 2], s[s.count / 10], s[s.count * 9 / 10], s.count)
+            return String(format: "median %.2f mm (p10 %.2f, p90 %.2f, %d vert.)", s[s.count / 2], s[s.count / 10], s[s.count * 9 / 10], s.count)
         }
-        say("Abollado (la revolución lo sacó > 1 mm): IA dice " + stats(pairs.filter { $0.dent > 1 }.map { $0.ai }))
-        say("  y la revolución, " + stats(pairs.filter { $0.dent > 1 }.map { $0.dent }))
-        say("Sano (la revolución lo movió < 0,2 mm): IA dice " + stats(pairs.filter { abs($0.dent) < 0.2 }.map { $0.ai }))
+        say("Dented (the revolution pushed it out > 1 mm): AI says " + stats(pairs.filter { $0.dent > 1 }.map { $0.ai }))
+        say("  and the revolution, " + stats(pairs.filter { $0.dent > 1 }.map { $0.dent }))
+        say("Sound (the revolution moved it < 0.2 mm): AI says " + stats(pairs.filter { abs($0.dent) < 0.2 }.map { $0.ai }))
         let xs: [Double] = pairs.map { $0.dent }, ys: [Double] = pairs.map { $0.ai }
         if pairs.count > 10 {
             let mx: Double = xs.reduce(0, +) / Double(xs.count), my: Double = ys.reduce(0, +) / Double(ys.count)
             var cov = 0.0, vx = 0.0, vy = 0.0
             for (x, y) in zip(xs, ys) { cov += (x - mx) * (y - my); vx += (x - mx) * (x - mx); vy += (y - my) * (y - my) }
-            say(String(format: "Correlación por vértice IA ↔ revolución: %.3f", cov / max(1e-12, (vx * vy).squareRoot())))
+            say(String(format: "Per-vertex correlation AI ↔ revolution: %.3f", cov / max(1e-12, (vx * vy).squareRoot())))
         }
 
     case "hull":
-        // Envolvente visual: qué hace en esta sesión y cómo queda frente a las fotos y los defectos, con y sin.
+        // Visual hull: what it does in this session and how it compares with the photos and the defects, with and without
+        // it.
         let folder = SessionFolder(root: try rest.url(0))
         let original = (try folder.readManifest()).printPrep
         var base = original ?? PrintPrep()
@@ -771,41 +772,41 @@ func main() async throws {
             let prepared = try PrintPart.prepare(folder: folder, prep: prep)
             let mesh = prepared.part.mesh
             let size = mesh.bounds.max - mesh.bounds.min
-            say(String(format: "== %@ (%.1f s) · %.2f × %.2f × %.2f mm", on ? "CON siluetas" : "sin siluetas", Date().timeIntervalSince(start), size.x, size.y, size.z))
+            say(String(format: "== %@ (%.1f s) · %.2f × %.2f × %.2f mm", on ? "WITH silhouettes" : "without silhouettes", Date().timeIntervalSince(start), size.x, size.y, size.z))
             if let r = prepared.report.silhouette {
-                say("   " + r.text + " · normales giradas: \(r.flippedNormals)")
+                say("   " + r.text + " · flipped normals: \(r.flippedNormals)")
                 for d in r.excess.sorted(by: { $0.vertices > $1.vertices }).prefix(rest.flags.contains("dents") ? 12 : 0) {
-                    say(String(format: "     METIDA z %6.1f (%.0f,%.0f) · hasta %.2f mm, %.1f de ancho, %d vért.", d.center[2], d.center[0], d.center[1],
+                    say(String(format: "     SUNK IN z %6.1f (%.0f,%.0f) · up to %.2f mm, %.1f wide, %d vert.", d.center[2], d.center[0], d.center[1],
                                d.depth, d.width, d.vertices))
                 }
                 for d in r.dents.sorted(by: { $0.vertices > $1.vertices }).prefix(rest.flags.contains("dents") ? 40 : 0) {
-                    say(String(format: "     z %6.1f (%.0f,%.0f) · %.2f mm de hondo, %.1f de ancho, %d vért. · %@", d.center[2], d.center[0], d.center[1],
-                               d.depth, d.width, d.vertices, d.kept ?? "RELLENADA"))
+                    say(String(format: "     z %6.1f (%.0f,%.0f) · %.2f mm deep, %.1f wide, %d vert. · %@", d.center[2], d.center[0], d.center[1],
+                               d.depth, d.width, d.vertices, d.kept ?? "FILLED"))
                 }
             }
             let defects = SurfaceDefects.find(mesh).defects.filter { $0.kind != .hole }
-            say(String(format: "   defectos (escala 8): %d, peor %.2f mm", defects.count, defects.map { abs($0.height) }.max() ?? 0))
+            say(String(format: "   defects (scale 8): %d, worst %.2f mm", defects.count, defects.map { abs($0.height) }.max() ?? 0))
             var big = SurfaceDefects.Options()
             big.scale = 25
             let large = SurfaceDefects.find(mesh, options: big).defects.filter { $0.kind != .hole }
-            say(String(format: "   abolladuras grandes (escala 25): %d, peor %.2f mm", large.count, large.map { abs($0.height) }.max() ?? 0))
-            if let fit = prepared.report.revolution { say(String(format: "   revolución: media %.2f, máx %.2f mm", fit.meanCorrection, fit.maxCorrection)) }
-            // Frente a las fotos: preparo una copia de la sesión con esta preparación y comparo.
+            say(String(format: "   large dents (scale 25): %d, worst %.2f mm", large.count, large.map { abs($0.height) }.max() ?? 0))
+            if let fit = prepared.report.revolution { say(String(format: "   revolution: mean %.2f, max %.2f mm", fit.meanCorrection, fit.maxCorrection)) }
+            // Against the photos: I prepare a copy of the session with this preparation and compare.
             let context = try Diagnostics.run(folder: folder, renderImages: false)
             try folder.updateManifest { $0.printPrep = prep }
             if let check = try PartFidelity.check(folder: folder, context: context) {
                 let ex = check.photos.map(\.excessMeanMillimeters).sorted(), mi = check.photos.map(\.missingMeanMillimeters).sorted()
-                say(String(format: "   fotos: IoU %.4f · sobra %.3f mm · falta %.3f mm (medianas) · zonas que sobran %d",
+                say(String(format: "   photos: IoU %.4f · excess %.3f mm · missing %.3f mm (medians) · areas with excess %d",
                            check.meanIoU, ex[ex.count / 2], mi[mi.count / 2], check.zones.count))
             }
         }
 
     case "views":
-        // Las vistas del visor de la pieza aislada, comparadas: todas deben ser la misma pieza que el STL.
+        // The views of the isolated-part viewer, compared: they must all be the same part as the STL.
         let folder = SessionFolder(root: try rest.url(0))
         let start = Date()
-        guard let views = ViewerLayers.printedViews(folder: folder) else { say("Sin recorte activo: el visor enseña la malla entera."); break }
-        say(String(format: "Preparada en %.1f s", Date().timeIntervalSince(start)))
+        guard let views = ViewerLayers.printedViews(folder: folder) else { say("No active crop: the viewer shows the whole mesh."); break }
+        say(String(format: "Prepared in %.1f s", Date().timeIntervalSince(start)))
         func size(_ positions: [SIMD3<Float>], used: [UInt32]? = nil) -> SIMD3<Double> {
             let pts = used.map { Set($0).map { positions[Int($0)] } } ?? positions
             var lo = SIMD3<Double>(repeating: .infinity), hi = -lo
@@ -813,26 +814,26 @@ func main() async throws {
             return hi - lo
         }
         let printed = size(views.mesh.positions)
-        say(String(format: "Forma (se imprime): %.2f × %.2f × %.2f mm", printed.x, printed.y, printed.z))
-        say(String(format: "Caja y medidas:     %.2f × %.2f × %.2f mm", views.guides.sizeMillimeters.x, views.guides.sizeMillimeters.y, views.guides.sizeMillimeters.z))
+        say(String(format: "Shape (printed): %.2f × %.2f × %.2f mm", printed.x, printed.y, printed.z))
+        say(String(format: "Box and measurements: %.2f × %.2f × %.2f mm", views.guides.sizeMillimeters.x, views.guides.sizeMillimeters.y, views.guides.sizeMillimeters.z))
         if let stl = AutoPipeline.loadReport(folder)?.stl {
             say(String(format: "STL:                %.2f × %.2f × %.2f mm", stl.sizeMillimeters[0], stl.sizeMillimeters[1], stl.sizeMillimeters[2]))
         }
         if let obj = views.textured {
             let t = size(obj.mesh.positions, used: obj.mesh.indices)
-            say(String(format: "Textura:            %.2f × %.2f × %.2f mm · %d de %d triángulos con foto", t.x, t.y, t.z,
+            say(String(format: "Texture:            %.2f × %.2f × %.2f mm · %d of %d triangles with a photo", t.x, t.y, t.z,
                         obj.mesh.indices.count / 3, (try? PartGeometry.load(folder: folder, includeTexturing: true).textured?.mesh.indices.count ?? 0).map { $0 / 3 } ?? 0))
-            // Superficie de la pieza que queda sin textura (en gris): vértices de la malla que se imprime a más de 0,5 mm.
+            // Part surface left without texture (in gray): vertices of the printed mesh more than 0.5 mm away.
             let mm = obj.mesh.positions.map { views.frame.apply($0) }
             let grid = ClosestPointGrid(positions: mm, indices: obj.mesh.indices)
             let pr = views.mesh.positions.map { views.frame.apply($0) }
             let bare = pr.filter { grid.closest(to: $0, maxDistance: 0.5) == nil }.count
-            say(String(format: "Sin foto (gris): %.1f %% de los vértices de la pieza", Double(bare) / Double(max(1, pr.count)) * 100))
+            say(String(format: "Without a photo (gray): %.1f%% of the part's vertices", Double(bare) / Double(max(1, pr.count)) * 100))
         }
         let old = try? PartGeometry.load(folder: folder)
         if let old {
             let raw = size(old.mesh.positions)
-            say(String(format: "Antes (caja sin preparar): %.2f × %.2f × %.2f mm", raw.x, raw.y, raw.z))
+            say(String(format: "Before (unprepared box): %.2f × %.2f × %.2f mm", raw.x, raw.y, raw.z))
         }
         say(String(format: "Total %.1f s", Date().timeIntervalSince(start)))
 
@@ -841,23 +842,23 @@ func main() async throws {
         var prep = (try folder.readManifest()).printPrep ?? PrintPrep()
         prep.revolution = .off
         let mesh = try PrintPart.prepare(folder: folder, prep: prep).part.mesh
-        guard let fit = RevolutionFit.detect(mesh) else { say("No hay un eje con secciones circulares."); break }
-        say(String(format: "Eje (%.2f, %.2f, %.2f) · secciones circulares: %.0f %% de la altura", fit.direction.x, fit.direction.y,
+        guard let fit = RevolutionFit.detect(mesh) else { say("There is no axis with circular sections."); break }
+        say(String(format: "Axis (%.2f, %.2f, %.2f) · circular sections: %.0f%% of the height", fit.direction.x, fit.direction.y,
                    fit.direction.z, fit.circularFraction * 100))
         var revOptions = RevolutionFit.Options()
         if rest.flags.contains("fin") { revOptions.clampBaseFin = true }
         let (fixed, report) = RevolutionFit.apply(mesh, force: rest.flags.contains("force"), options: revOptions)
         if rest.flags.contains("check") {
-            for (label, m) in [("sin corregir", mesh), ("corregida", fixed)] {
+            for (label, m) in [("uncorrected", mesh), ("corrected", fixed)] {
                 let check = MeshRepair.printCheck(m).check
-                say("  Comprobación \(label): " + (check.issues.isEmpty ? "lista" : check.issues.map(\.message).joined(separator: " | ")))
+                say("  Check \(label): " + (check.issues.isEmpty ? "ready" : check.issues.map(\.message).joined(separator: " | ")))
             }
         }
         if let r = report {
-            say(String(format: "Corregido: %d vértices · media %.2f mm · máx %.2f mm · Ø mediano %.2f mm", r.verticesMoved,
+            say(String(format: "Corrected: %d vertices · mean %.2f mm · max %.2f mm · median Ø %.2f mm", r.verticesMoved,
                        r.meanCorrection, r.maxCorrection, r.medianDiameter))
         } else {
-            say("Sin corregir (en automático hace falta ≥ \(Int(RevolutionFit.Options().autoMinimumCircularFraction * 100)) % de secciones circulares; --force corrige las que lo son).")
+            say("Not corrected (automatic mode needs ≥ \(Int(RevolutionFit.Options().autoMinimumCircularFraction * 100))% circular sections; --force corrects the ones that are).")
         }
 
     case "carve":
@@ -866,15 +867,15 @@ func main() async throws {
             let manifest = try folder.readManifest()
             let loaded = try PartGeometry.load(folder: folder, applyCrop: false)
             guard let votes = SilhouetteCarve.votes(folder: folder, manifest: manifest, mesh: loaded.mesh, tableUp: loaded.tableUp) else {
-                throw CLIError.invalid("sin poses o sin bastantes fotos con máscara de la pieza (scanit masks)")
+                throw CLIError.invalid("no poses or not enough photos with a part mask (scanit masks)")
             }
             var histogram = [Int](repeating: 0, count: 11)
             for (seen, out) in zip(votes.seen, votes.outside) where seen >= 4 {
                 histogram[Int((Double(out) / Double(seen) * 10).rounded(.down))] += 1
             }
-            say("Fotos: \(votes.cameras) · vértices vistos en ≥ 4: \(histogram.reduce(0, +)) de \(votes.seen.count)")
-            for (k, n) in histogram.enumerated() { say(String(format: "  fuera en %3d %%+: %d", k * 10, n)) }
-            // Dónde caen (sistema de la pieza, mm) los vértices que se quitarían dentro del volumen de la pieza.
+            say("Photos: \(votes.cameras) · vertices seen in ≥ 4: \(histogram.reduce(0, +)) of \(votes.seen.count)")
+            for (k, n) in histogram.enumerated() { say(String(format: "  outside in %3d%%+: %d", k * 10, n)) }
+            // Where the vertices that would be removed inside the part volume fall (part frame, mm).
             if let crop = PartGeometry.currentCrop(folder: folder, manifest: manifest, alignment: ARKitAlignmentFile.load(folder), rawMesh: loaded.mesh) {
                 let frame = PartFrame.make(manifest: manifest, mesh: loaded.mesh, tableUp: loaded.tableUp)
                 let remove = SilhouetteCarve.decide(votes)
@@ -888,9 +889,9 @@ func main() async throws {
                 }
                 all.sort(); zs.sort()
                 func pct(_ a: [Double], _ q: Double) -> Double { a.isEmpty ? .nan : a[min(a.count - 1, Int(Double(a.count - 1) * q))] }
-                say(String(format: "  Altura en la pieza (mm): pieza %.1f…%.1f · quitados P0 %.1f P25 %.1f P50 %.1f P75 %.1f P100 %.1f",
+                say(String(format: "  Height on the part (mm): part %.1f…%.1f · removed P0 %.1f P25 %.1f P50 %.1f P75 %.1f P100 %.1f",
                            pct(all, 0), pct(all, 1), pct(zs, 0), pct(zs, 0.25), pct(zs, 0.5), pct(zs, 0.75), pct(zs, 1)))
-                // Escena sintética con verdad: ¿lo quitado es pieza (dentro de su caja) o entorno?
+                // Synthetic scene with truth: is what was removed part (inside its box) or surroundings?
                 if let e = manifest.markerScale, let truth = try? JSONDecoder().decode(Synth.Truth.self, from: Data(contentsOf: folder.root.appending(path: "truth/truth.json"))),
                    let size = truth.sizeInSheetFrameMillimeters {
                     let k = 1000 * e.factor, r = e.rotation
@@ -903,7 +904,7 @@ func main() async throws {
                             onPart += 1; onPartZ.append(q.z)
                         } else { outside += 1 }
                     }
-                    // Votos de lo que no es pieza dentro del volumen (lo que debería irse).
+                    // Votes of what is not part inside the volume (what should go).
                     var junk = [Int](repeating: 0, count: 11), junkSeen = [Int]()
                     for (i, p) in loaded.mesh.positions.enumerated() {
                         let q0 = SIMD3<Double>(p)
@@ -915,40 +916,40 @@ func main() async throws {
                         if seen > 0 { junk[Int(Double(out) / Double(seen) * 10)] += 1 }
                     }
                     junkSeen.sort()
-                    say("  Entorno dentro del volumen: \(junkSeen.count) vértices (vistos P50 \(junkSeen.isEmpty ? 0 : junkSeen[junkSeen.count / 2])) · fuera en 0…100 %: \(junk)")
+                    say("  Surroundings inside the volume: \(junkSeen.count) vertices (seen P50 \(junkSeen.isEmpty ? 0 : junkSeen[junkSeen.count / 2])) · outside in 0…100%: \(junk)")
                     onPartZ.sort()
-                    say(String(format: "  Verdad: quitados sobre la pieza %d (z P50 %.1f mm, máx %.1f) · fuera de ella %d", onPart,
+                    say(String(format: "  Truth: removed on the part %d (z P50 %.1f mm, max %.1f) · outside it %d", onPart,
                                pct(onPartZ, 0.5), pct(onPartZ, 1), outside))
                 }
             }
         }
         guard let carve = try SilhouetteCarve.build(folder: folder) else {
-            say("No se quitó nada (sin poses, sin máscaras de la pieza, sin recorte o quitaría demasiado de la pieza).")
+            say("Nothing was removed (no poses, no part masks, no crop, or it would remove too much of the part).")
             break
         }
-        say(String(format: "Fuera de la silueta: %d vértices de la pieza de %d (%.1f %%), con %d fotos", carve.removedPartVertices,
+        say(String(format: "Outside the silhouette: %d part vertices of %d (%.1f%%), with %d photos", carve.removedPartVertices,
                    carve.partVertices, 100 * Double(carve.removedPartVertices) / Double(max(1, carve.partVertices)), carve.cameras))
 
     case "bias":
-        // Solo lectura: no escribe nada en la sesión (vale para la biblioteca real).
+        // Read-only: writes nothing to the session (safe for the real library).
         let folder = SessionFolder(root: try rest.url(0))
         let manifest = try folder.readManifest()
-        guard let estimate = manifest.markerScale else { throw CLIError.invalid("la sesión no tiene escala por hoja de calibración") }
-        guard let objURL = ReconOutputs.objURL(for: folder) else { throw CLIError.invalid("la sesión no tiene malla reconstruida") }
+        guard let estimate = manifest.markerScale else { throw CLIError.invalid("the session has no scale from the calibration sheet") }
+        guard let objURL = ReconOutputs.objURL(for: folder) else { throw CLIError.invalid("the session has no reconstructed mesh") }
         let obj = try OBJReader.read(url: objURL, includeTexturing: false)
         if let m = SurfaceBias.fromSheet(mesh: obj.mesh, estimate: estimate) {
-            say(String(format: "Superficie respecto al papel: %+.2f mm (dispersión %.2f mm, %.0f cm² de hoja, %d triángulos)",
+            say(String(format: "Surface relative to the paper: %+.2f mm (spread %.2f mm, %.0f cm² of sheet, %d triangles)",
                        m.millimeters, m.spreadMillimeters, m.areaSquareMillimeters / 100, m.triangles))
         } else {
-            say("No hay bastante hoja reconstruida alrededor de la pieza para medir.")
+            say("Not enough sheet reconstructed around the part to measure.")
         }
 
     case "compare":
-        // Sesión sintética con hoja: superficie reconstruida frente a la verdad, en el sistema de la hoja (mm).
+        // Synthetic session with sheet: reconstructed surface against the truth, in the sheet frame (mm).
         let folder = SessionFolder(root: try rest.url(0))
         let manifest = try folder.readManifest()
-        guard let estimate = manifest.markerScale else { throw CLIError.invalid("hace falta la escala por hoja (scanit markers)") }
-        guard let objURL = ReconOutputs.objURL(for: folder) else { throw CLIError.invalid("la sesión no tiene malla reconstruida") }
+        guard let estimate = manifest.markerScale else { throw CLIError.invalid("the scale from the sheet is needed (scanit markers)") }
+        guard let objURL = ReconOutputs.objURL(for: folder) else { throw CLIError.invalid("the session has no reconstructed mesh") }
         let raw = try OBJReader.read(url: objURL, includeTexturing: false).mesh
         var sceneOptions = SyntheticScene.Options()
         sceneOptions.withSheet = true
@@ -959,14 +960,14 @@ func main() async throws {
         let report = TruthComparison.compare(raw: raw, estimate: estimate, truth: truthScene.mesh)
         say(report.text)
         if let bracket = truthInfo?.bracket {
-            // Las cotas de la escuadra medidas en el STL (lo que se imprimiría), frente a las nominales.
+            // The bracket dimensions measured in the STL (what would be printed), against the nominal ones.
             say(TruthComparison.bracketDimensions(folder: folder, truth: bracket))
         }
         if let m = SurfaceBias.fromSheet(mesh: raw, estimate: estimate) {
-            say(String(format: "Hoja (sin verdad, lo que medirá la app): %+.2f mm (dispersión %.2f, %.0f cm²)",
+            say(String(format: "Sheet (without truth, what the app will measure): %+.2f mm (spread %.2f, %.0f cm²)",
                        m.millimeters, m.spreadMillimeters, m.areaSquareMillimeters / 100))
         } else {
-            say("Hoja: no hay bastante hoja reconstruida para medir.")
+            say("Sheet: not enough sheet reconstructed to measure.")
         }
 
     case "help", "-h", "--help":
@@ -984,7 +985,7 @@ do {
     exit(1)
 }
 
-/// Valor mutable compartido con cierres `@Sendable` (progreso en la terminal).
+/// Mutable value shared with `@Sendable` closures (progress in the terminal).
 final class Box<T>: @unchecked Sendable {
     var value: T
     init(_ value: T) { self.value = value }

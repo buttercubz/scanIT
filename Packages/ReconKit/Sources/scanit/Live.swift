@@ -6,9 +6,9 @@ import ReconEngine
 import ScanCore
 import UniformTypeIdentifiers
 
-/// `scanit serve` y `scanit live-send`: el enlace en vivo sin interfaz, para probarlo de punta a punta en la terminal.
+/// `scanit serve` and `scanit live-send`: the live link without an interface, for testing it end to end in the terminal.
 enum Live {
-    // MARK: - Receptor
+    // MARK: - Receiver
 
     static func serve(root: URL, code: String?, port: UInt16?, preview: Bool) async throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -17,11 +17,11 @@ enum Live {
         let server = TransferServer(sessionsRoot: root, serviceName: name, pairingCode: pairing)
         let coordinator = LiveCoordinator { update in
             let f = update.feedback
-            var line = "  ↑ iPhone: \(f.receivedShots) fotos"
+            var line = "  ↑ iPhone: \(f.receivedShots) photos"
             if let s = f.status { line += " · \(s)" }
-            if let c = f.coverageWellSeen { line += String(format: " · cobertura %.0f %%", c * 100) }
+            if let c = f.coverageWellSeen { line += String(format: " · coverage %.0f%%", c * 100) }
             if let s = f.sizeMillimeters, s.count == 3 { line += String(format: " · %.0f×%.0f×%.0f mm", s[0], s[1], s[2]) }
-            // El progreso se repite muchas veces: solo se imprimen los cambios de estado.
+            // Progress is repeated many times: only state changes are printed.
             if f.previewProgress == nil || f.previewProgress == 0 { say(line) }
             if update.result != nil { for h in f.hints { say("      → \(h)") } }
             server.sendFeedback(f, image: update.image)
@@ -30,29 +30,29 @@ enum Live {
         try server.start(port: port.flatMap(NWEndpoint.Port.init(rawValue:)) ?? .any) { event in
             switch event {
             case .listening(let p):
-                say("Escuchando como «\(name)»\(p.map { " en el puerto \($0)" } ?? "") · código \(pairing) · sesiones en \(root.path)")
+                say("Listening as “\(name)”\(p.map { " on port \($0)" } ?? "") · code \(pairing) · sessions in \(root.path)")
             case .stopped(let error):
-                say("Receptor detenido\(error.map { ": \($0)" } ?? "")")
+                say("Receiver stopped\(error.map { ": \($0)" } ?? "")")
             case .connectionError(let m):
                 warn("✗ \(m)")
             case .receiver(let e, let peer):
                 switch e.kind {
-                case .accepted(let h): say(h.isLive ? "● Enlace en vivo con \(h.deviceName) (\(peer))" : "↓ \(h.deviceName): archivos de «\(h.sessionName)»")
-                case .rejected(let reason): warn("✗ Rechazado \(peer): \(reason)")
+                case .accepted(let h): say(h.isLive ? "● Live link with \(h.deviceName) (\(peer))" : "↓ \(h.deviceName): files from “\(h.sessionName)”")
+                case .rejected(let reason): warn("✗ Rejected \(peer): \(reason)")
                 case .fileFailed(let path, let reason): warn("✗ \(path): \(reason)")
                 case .sessionCompleted(let folder):
-                    if preview { Task { await coordinator.sessionSynced(folder) } } else { say("✓ Sesión sincronizada: \(folder.root.lastPathComponent)") }
+                    if preview { Task { await coordinator.sessionSynced(folder) } } else { say("✓ Session synced: \(folder.root.lastPathComponent)") }
                 case .liveState(let s):
-                    if let m = s.message, previews.changed(message: m) { say("  iPhone: \(s.shotCount) fotos · \(s.ring.displayName) · \(m)") }
+                    if let m = s.message, previews.changed(message: m) { say("  iPhone: \(s.shotCount) photos · \(s.ring.displayName) · \(m)") }
                 case .livePreview(let jpeg, let w, let h):
-                    if previews.count() % 40 == 1 { say("  vista previa de la cámara: \(w)×\(h), \(jpeg.count / 1024) kB por fotograma") }
+                    if previews.count() % 40 == 1 { say("  camera preview: \(w)×\(h), \(jpeg.count / 1024) kB per frame") }
                 case .disconnected(let h):
-                    if h?.isLive == true { say("○ Enlace en vivo cerrado") }
+                    if h?.isLive == true { say("○ Live link closed") }
                 case .fileStored, .chunk: break
                 }
             }
         }
-        // Hasta Ctrl-C.
+        // Until Ctrl-C.
         signal(SIGINT, SIG_IGN)
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             let source = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
@@ -82,8 +82,8 @@ enum Live {
 
     // MARK: - iPhone virtual
 
-    /// Reenvía una sesión existente como si se estuviera capturando ahora: cada `interval` segundos "dispara" la
-    /// siguiente foto (la copia a una sesión nueva), manda un fotograma de vista previa y sincroniza.
+    /// Resends an existing session as if it were being captured now: every `interval` seconds it "shoots" the next photo
+    /// (copies it into a new session), sends a preview frame and syncs.
     static func send(folder source: SessionFolder, code: String, host: String, port: UInt16?, mac: String?, interval: Double) async throws {
         let endpoint: NWEndpoint
         if let mac {
@@ -91,12 +91,12 @@ enum Live {
         } else if let port, let p = NWEndpoint.Port(rawValue: port) {
             endpoint = .hostPort(host: NWEndpoint.Host(host), port: p)
         } else {
-            throw CLIError.invalid("indica --port N (y --host) o --mac «nombre Bonjour»")
+            throw CLIError.invalid("specify --port N (and --host) or --mac “Bonjour name”")
         }
         let original = try source.readManifest()
         var manifest = original
         manifest.sessionID = UUID()
-        manifest.name = "\(original.name) (en vivo)"
+        manifest.name = "\(original.name) (live)"
         manifest.createdAt = Date()
         manifest.shots = []
         manifest.calibration = nil
@@ -108,17 +108,17 @@ enum Live {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let link = LiveLink(endpoint: endpoint, pairingCode: code, deviceName: "iPhone virtual (scanit)")
-        say("Conectando…")
+        say("Connecting…")
         let server = try await link.connect()
-        say("Enlazado con «\(server)». Enviando \(original.shots.count) fotos, una cada \(interval) s")
+        say("Linked with “\(server)”. Sending \(original.shots.count) photos, one every \(interval) s")
         let listener = Task {
             for await f in link.feedback {
-                var line = "  ← Mac: \(f.info.receivedShots) fotos"
+                var line = "  ← Mac: \(f.info.receivedShots) photos"
                 if let s = f.info.status { line += " · \(s)" }
-                if let c = f.info.coverageWellSeen { line += String(format: " · cobertura %.0f %%", c * 100) }
+                if let c = f.info.coverageWellSeen { line += String(format: " · coverage %.0f%%", c * 100) }
                 if f.info.previewProgress == nil || f.info.previewProgress == 0 { say(line) }
                 if let image = f.image {
-                    say("     mapa de cobertura recibido (\(image.count / 1024) kB)")
+                    say("     coverage map received (\(image.count / 1024) kB)")
                     for h in f.info.hints { say("     → \(h)") }
                 }
             }
@@ -153,7 +153,7 @@ enum Live {
             _ = try await link.sync(folder: phone)
             try await Task.sleep(for: .seconds(interval))
         }
-        say("Captura terminada: \(manifest.shots.count) fotos sincronizadas. Esperando la última vista previa del Mac (Ctrl-C para salir)…")
+        say("Capture finished: \(manifest.shots.count) photos synced. Waiting for the Mac's last preview (Ctrl-C to quit)…")
         try? await Task.sleep(for: .seconds(45))
         await link.close()
     }

@@ -8,11 +8,11 @@ import UIKit
 import UniformTypeIdentifiers
 import simd
 
-/// Captura guiada en el simulador de iOS (sin ARKit ni cámara): la escena sintética de `ScanCore` vista desde un
-/// «usuario virtual» que sigue las indicaciones de la app, o que se mueve arrastrando el dedo por la pantalla.
+/// Guided capture in the iOS simulator (without ARKit or a camera): the synthetic `ScanCore` scene seen by a "virtual user"
+/// who follows the app's instructions, or who moves by dragging a finger on the screen.
 ///
-/// Imita a ARKit también en lo que interesa probar en el Mac: cada pasada tiene su propio mundo (rumbo y origen
-/// distintos) y las distancias llevan un error de escala del 1,2 %, como la odometría visual-inercial real.
+/// It also imitates ARKit in what is worth testing on the Mac: each pass has its own world (different heading and origin)
+/// and distances carry a 1.2% scale error, like real visual-inertial odometry.
 @MainActor
 final class SimulatedGuidedSource: GuidedSource {
     var arSession: ARSession? { nil }
@@ -23,7 +23,7 @@ final class SimulatedGuidedSource: GuidedSource {
     private(set) var photoSize: PixelSize? = SimulatedGuidedSource.photo
     var photoFocalPixels: Double? { scene?.intrinsics(width: Self.photo.width, height: Self.photo.height).fx }
 
-    /// El usuario virtual sigue las indicaciones; si no, se mueve arrastrando (`drag`).
+    /// The virtual user follows the instructions; otherwise, it moves by dragging (`drag`).
     var autopilot = true
     static let arkitScaleError = 1.012
     static let photo = PixelSize(width: 1200, height: 1600)
@@ -35,18 +35,18 @@ final class SimulatedGuidedSource: GuidedSource {
     private var renderBusy = false
     private var lastPreview: TimeInterval = 0
     private var hint: GuidedShutter.Hint?
-    // Usuario virtual (grados, alrededor del punto al que mira la escena).
+    // Virtual user (degrees, around the point the scene looks at).
     private var azimuth = 25.0
     private var elevation = 14.0
     private var distanceScale = 1.0
-    // Mundo «ARKit» de la pasada: rumbo y origen arbitrarios.
+    // The pass's "ARKit" world: arbitrary heading and origin.
     private var worldYaw = 0.6
     private var worldOffset = SIMD3<Double>(0.35, 0.82, -0.4)
 
     private var backgroundObserver: (any NSObjectProtocol)?
 
     func start() throws {
-        // En el iPhone, ARKit avisa de las interrupciones; aquí, mandar la app al fondo hace lo mismo.
+        // On the iPhone, ARKit reports interruptions; here, sending the app to the background does the same.
         if backgroundObserver == nil {
             backgroundObserver = NotificationCenter.default.addObserver(
                 forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
@@ -81,14 +81,14 @@ final class SimulatedGuidedSource: GuidedSource {
 
     func follow(_ hint: GuidedShutter.Hint?) { self.hint = hint }
 
-    /// Arrastre en pantalla (puntos): horizontal rodea la pieza, vertical sube o baja.
+    /// On-screen drag (points): horizontal moves around the part, vertical moves up or down.
     func drag(dx: Double, dy: Double) {
         autopilot = false
         azimuth -= dx * 0.25
         elevation = min(75, max(4, elevation + dy * 0.15))
     }
 
-    // MARK: Mundo
+    // MARK: World
 
     private func toWorld(_ p: SIMD3<Double>) -> SIMD3<Double> {
         let c = cos(worldYaw), s = sin(worldYaw)
@@ -112,7 +112,7 @@ final class SimulatedGuidedSource: GuidedSource {
                    distance: scene.orbitDistance * Float(distanceScale))
     }
 
-    // MARK: Bucle
+    // MARK: Loop
 
     private func tick(now: TimeInterval, dt: Double) {
         guard let scene else { return }
@@ -132,7 +132,7 @@ final class SimulatedGuidedSource: GuidedSource {
         onFrame?(GuidedFrame(
             time: now, position: position, forward: forward, transform: transform, trackingNormal: true, trackingProblem: nil,
             project: { p, viewport in
-                // Mundo «ARKit» → escena → cámara (−Z delante) → píxel de la vista previa → vista (recorte de relleno).
+                // "ARKit" world → scene → camera (−Z forward) → preview pixel → view (aspect-fill crop).
                 let local = q.inverse.act(SIMD3<Float>(toScene(p)) - pose.translation)
                 guard local.z < -1e-4 else { return nil }
                 let u = k.cx + k.fx * Double(local.x) / Double(-local.z)
@@ -144,7 +144,7 @@ final class SimulatedGuidedSource: GuidedSource {
         renderPreview(scene: scene, now: now)
     }
 
-    /// El usuario virtual: rodea hacia el siguiente punto y se para cuando la app le pide quietud.
+    /// The virtual user: moves toward the next point and stops when the app asks for stillness.
     private func walk(dt: Double) {
         guard let hint else { return }
         switch hint {
@@ -173,7 +173,7 @@ final class SimulatedGuidedSource: GuidedSource {
         }
     }
 
-    // MARK: Pieza
+    // MARK: Part
 
     func detectObject(focus: CGPoint, expected: ObjectLocator.Estimate?, previous: CGRect?) async -> LiveObjectMask? {
         guard let scene else { return nil }
@@ -188,7 +188,7 @@ final class SimulatedGuidedSource: GuidedSource {
 
     func detectSheet() async -> Set<Int> {
         guard let scene else { return [] }
-        // El simulador no puede crear el lector de códigos de Vision: se calcula qué marcadores se verían.
+        // The simulator cannot create Vision's code reader: it computes which markers would be seen.
         let az = Float(azimuth * .pi / 180), el = Float(elevation), d = scene.orbitDistance * Float(distanceScale)
         return await withCheckedContinuation { cont in
             queue.async {
@@ -198,10 +198,10 @@ final class SimulatedGuidedSource: GuidedSource {
         }
     }
 
-    /// En el simulador la pieza se sitúa siempre con los vértices de la escena: no hace falta la hoja.
+    /// In the simulator the part is always located using the scene's vertices: the sheet is not needed.
     func locateSheet() async -> SheetPlacement? { nil }
 
-    /// `-simSheetScale 0.94`: como una hoja impresa encogida. `-simPlainPart YES`: pieza oscura y lisa.
+    /// `-simSheetScale 0.94`: like a shrunken printed sheet. `-simPlainPart YES`: dark, plain part.
     func sheetMarkersInWorld() async -> [Int: SIMD3<Double>] {
         let scale = UserDefaults.standard.object(forKey: "simSheetScale") == nil ? 1 : UserDefaults.standard.double(forKey: "simSheetScale")
         return Dictionary(uniqueKeysWithValues: CalibrationSheet.markers.map { m in
@@ -209,14 +209,14 @@ final class SimulatedGuidedSource: GuidedSource {
         })
     }
 
-    /// `-simDirtyLens YES`: como una lente con una huella (el simulador no puede crear el detector de Vision).
+    /// `-simDirtyLens YES`: like a lens with a fingerprint (the simulator cannot create Vision's detector).
     func lensSmudge() async -> Float? { UserDefaults.standard.bool(forKey: "simDirtyLens") ? 1 : 0 }
 
     var appearance: PartAppearance? {
         UserDefaults.standard.bool(forKey: "simPlainPart") ? PartAppearance(features: 4, brightness: 0.1) : PartAppearance(features: 80, brightness: 0.5)
     }
 
-    /// En la escena se conoce la pieza: sus vértices hacen de los puntos que ARKit vería sobre ella.
+    /// In the scene the part is known: its vertices stand in for the points ARKit would see on it.
     func locateObject(mask: LiveObjectMask) async -> ObjectLocator.Estimate? {
         guard let scene else { return nil }
         let step = max(1, scene.mesh.positions.count / 400)
@@ -225,7 +225,7 @@ final class SimulatedGuidedSource: GuidedSource {
     }
 
     func lockOptics(meteringAt point: SIMD3<Double>?) async -> LockedCameraParameters? {
-        LockedCameraParameters(deviceModel: "Simulator", deviceType: "Simulada", lensPosition: 0.6, exposureDurationSeconds: 1.0 / 120,
+        LockedCameraParameters(deviceModel: "Simulator", deviceType: "Simulated", lensPosition: 0.6, exposureDurationSeconds: 1.0 / 120,
                                iso: 80, whiteBalanceGains: .init(red: 2, green: 1, blue: 1.8), photoDimensions: Self.photo)
     }
 
@@ -245,14 +245,14 @@ final class SimulatedGuidedSource: GuidedSource {
                     let image = try scene.render(azimuth: az, elevationDegrees: el, distance: d, width: size.width, height: size.height)
                     let data = NSMutableData()
                     guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
-                        throw CameraError.captureFailed("no se pudo codificar la foto simulada")
+                        throw CameraError.captureFailed("couldn't encode the simulated photo")
                     }
                     CGImageDestinationAddImage(dest, image, [
                         kCGImageDestinationLossyCompressionQuality: 0.92,
                         kCGImagePropertyExifDictionary: [kCGImagePropertyExifFocalLenIn35mmFilm: scene.focalLength35mm(width: size.width, height: size.height)],
-                        kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "scanIT", kCGImagePropertyTIFFModel: "Simulador · ARKit"],
+                        kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "scanIT", kCGImagePropertyTIFFModel: "Simulator · ARKit"],
                     ] as CFDictionary)
-                    guard CGImageDestinationFinalize(dest) else { throw CameraError.captureFailed("no se pudo codificar la foto simulada") }
+                    guard CGImageDestinationFinalize(dest) else { throw CameraError.captureFailed("couldn't encode the simulated photo") }
                     cont.resume(returning: CapturedPhoto(fileData: data as Data, fileExtension: "jpg", preview: nil, previewImage: image,
                                                          depth: nil, uprightSize: size,
                                                          intrinsics: scene.intrinsics(width: size.width, height: size.height)))

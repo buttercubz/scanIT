@@ -1,21 +1,21 @@
 import Foundation
 import simd
 
-/// Defectos locales de la superficie: bultos, hoyos (abolladuras) y huecos, con dónde están y cuánto miden, para que el
-/// asistente (o quien sea) los vea y los arregle uno a uno con `MeshEdit`.
+/// Local surface defects: bumps, dents and holes, with where they are and how big they are, so that the assistant (or
+/// whoever) sees them and fixes them one by one with `MeshEdit`.
 ///
-/// La referencia es la propia malla suavizada respetando las aristas vivas (los vecinos solo se promedian si sus normales
-/// se parecen): un bulto o un hoyo de unos milímetros se va al suavizar y queda como diferencia; una arista o una cara
-/// plana no. Las piezas muy finas (un cable) también encogen al suavizar y pueden salir como «bulto»: hay que mirarlas.
+/// The reference is the mesh itself smoothed while respecting sharp edges (neighbors are only averaged if their normals are
+/// similar): a bump or a dent of a few millimeters goes away with smoothing and remains as a difference; an edge or a flat
+/// face does not. Very thin parts (a cable) also shrink when smoothed and may come out as a "bump": they need a look.
 public enum SurfaceDefects {
     public enum Kind: String, Codable, Sendable {
         case bump, pit, hole
 
         public var displayName: String {
             switch self {
-            case .bump: "bulto"
-            case .pit: "hoyo"
-            case .hole: "hueco"
+            case .bump: "bump"
+            case .pit: "dent"
+            case .hole: "hole"
             }
         }
     }
@@ -23,47 +23,47 @@ public enum SurfaceDefects {
     public struct Defect: Codable, Sendable, Equatable {
         public var id: String
         public var kind: Kind
-        /// Centro (mm, sistema de la malla).
+        /// Center (mm, mesh frame).
         public var center: [Double]
-        /// Radio aproximado de la zona (mm).
+        /// Approximate radius of the area (mm).
         public var radius: Double
-        /// Altura (+, bulto) o profundidad (−, hoyo) máxima respecto a la superficie suavizada (mm); perímetro en huecos.
+        /// Maximum height (+, bump) or depth (−, dent) relative to the smoothed surface (mm); perimeter for holes.
         public var height: Double
         public var area: Double
-        /// Normal media de la zona.
+        /// Mean normal of the area.
         public var normal: [Double]
-        /// La superficie alrededor es plana: se arregla aplanando contra ella.
+        /// The surrounding surface is flat: it is fixed by flattening against it.
         public var onFlatFace: Bool
 
         public var text: String {
             let c = center.map { String(format: "%.1f", $0) }.joined(separator: ", ")
             if kind == .hole {
-                return String(format: "%@ hueco: perímetro %.1f mm, centro (%@)", id, height, c)
+                return String(format: "%@ hole: perimeter %.1f mm, center (%@)", id, height, c)
             }
-            return String(format: "%@ %@ de %.2f mm, Ø %.1f mm (%.0f mm²), centro (%@)%@", id, kind.displayName, abs(height),
-                          2 * radius, area, c, onFlatFace ? ", en una cara plana" : "")
+            return String(format: "%@ %@ of %.2f mm, Ø %.1f mm (%.0f mm²), center (%@)%@", id, kind.displayName, abs(height),
+                          2 * radius, area, c, onFlatFace ? ", on a flat face" : "")
         }
     }
 
     public struct Options: Sendable {
-        /// Radio de la referencia (mm): se ven bien los defectos de hasta ~la mitad de este tamaño.
+        /// Radius of the reference (mm): defects up to ~half this size show up well.
         public var scale = 8.0
-        /// Desviación mínima para contar (mm), además de 4 veces el ruido típico de la malla.
+        /// Minimum deviation to count (mm), besides 4 times the mesh's typical noise.
         public var minHeight = 0.25
         public var minArea = 2.0
-        /// Ángulo entre normales a partir del cual dos vecinos no se promedian (arista viva).
+        /// Angle between normals beyond which two neighbors are not averaged (sharp edge).
         public var featureAngleDegrees = 35.0
         public var maxDefects = 20
 
         public init() {}
     }
 
-    /// Defectos ordenados de más a menos graves, y la desviación de cada vértice (mm, + hacia fuera).
+    /// Defects sorted from most to least severe, and the deviation of each vertex (mm, + outward).
     public static func find(_ mesh: TriangleMesh, options: Options = Options()) -> (defects: [Defect], deviation: [Double]) {
         let topo = Topology(mesh)
         guard topo.count > 0 else { return ([], []) }
         let normals = topo.vertexNormals
-        // Desviación de cada vértice respecto a la superficie que forman sus vecinos (ajuste robusto: el defecto no cuenta).
+        // Deviation of each vertex from the surface its neighbors form (robust fit: the defect does not count).
         let deviation = topo.robustDeviation(radius: options.scale, featureAngle: options.featureAngleDegrees)
         let sorted = deviation.map(abs).sorted()
         let mad = sorted[sorted.count / 2]
@@ -71,7 +71,7 @@ public enum SurfaceDefects {
 
         var defects: [Defect] = []
         var seen = [Bool](repeating: false, count: topo.count)
-        // La tapa de la base (cara plana más baja, mirando hacia abajo) la pone el recorte: no es superficie escaneada.
+        // The base cap (lowest flat face, looking down) is added by the crop: it is not scanned surface.
         if let lowest = topo.positions.map(\.z).min() {
             for i in 0..<topo.count where topo.positions[i].z - lowest < 0.05 && topo.normal(at: i).z < -0.5 { seen[i] = true }
         }
@@ -82,7 +82,7 @@ public enum SurfaceDefects {
             seen[start] = true
             while let v = stack.popLast() {
                 region.append(v)
-                // La zona sigue mientras la desviación tenga el mismo signo y pase de la mitad del umbral.
+                // The area goes on as long as the deviation has the same sign and exceeds half the threshold.
                 for w in topo.neighbors[v] where !seen[w] && (deviation[w] > 0) == sign && abs(deviation[w]) > threshold / 2 {
                     seen[w] = true
                     stack.append(w)
@@ -102,20 +102,20 @@ public enum SurfaceDefects {
         }
         defects.sort { abs($0.height) * $0.area.squareRoot() > abs($1.height) * $1.area.squareRoot() }
         defects = Array(defects.prefix(options.maxDefects))
-        // Huecos (bordes abiertos).
+        // Holes (open borders).
         for hole in MeshAnalyzer.analyze(mesh).holes {
             defects.append(Defect(id: "", kind: .hole, center: [hole.centroid.x, hole.centroid.y, hole.centroid.z],
                                   radius: hole.perimeter / (2 * .pi), height: hole.perimeter, area: hole.area,
                                   normal: [hole.normal.x, hole.normal.y, hole.normal.z], onFlatFace: false))
         }
         for i in defects.indices { defects[i].id = "S\(i + 1)" }
-        // Desviación por vértice original (para el mapa de color).
+        // Deviation per original vertex (for the color map).
         return (defects, topo.original.map { deviation[$0] })
     }
 }
 
 extension SurfaceDefects {
-    /// Desviación máxima (mm) dentro de una zona: solo se calculan sus vértices (rápido, para el antes y después).
+    /// Maximum deviation (mm) within an area: only its vertices are computed (fast, for before and after).
     public static func worstDeviation(_ mesh: TriangleMesh, center c: SIMD3<Double>, radius: Double, options: Options = Options()) -> Double {
         let topo = Topology(mesh)
         let dev = topo.robustDeviation(radius: options.scale, featureAngle: options.featureAngleDegrees,
@@ -124,43 +124,43 @@ extension SurfaceDefects {
     }
 }
 
-/// Un retoque local de la malla que se imprime, guardado en la preparación (`PrintPrep.meshEdits`) para que el STL, el
-/// visor y el 3MF salgan siempre iguales y se pueda deshacer. Coordenadas en mm, en el sistema del STL.
+/// A local touch-up of the printed mesh, stored in the preparation (`PrintPrep.meshEdits`) so that the STL, the viewer and
+/// the 3MF always come out the same and it can be undone. Coordinates in mm, in the STL frame.
 public struct MeshEdit: Codable, Sendable, Hashable {
     public enum Operation: String, Codable, Sendable, CaseIterable {
-        /// Suavizar la zona sin redondear aristas vivas (bultos y hoyos en superficies curvas, ondulaciones).
+        /// Smooth the area without rounding sharp edges (bumps and dents on curved surfaces, ripples).
         case smooth
-        /// Llevar la zona al plano de la cara que la rodea (un hoyo o un bulto en una cara plana).
+        /// Take the area to the plane of the surrounding face (a dent or a bump on a flat face).
         case flatten
-        /// Tapar huecos de hasta `size` mm de perímetro (en toda la pieza).
+        /// Cap holes of up to `size` mm of perimeter (across the whole part).
         case fillHoles = "fill_holes"
-        /// Pieza de revolución: devolver una abolladura grande a la redondez, llevando hacia fuera lo hundido hasta el
-        /// radio de la parte sana de cada sección (percentil 85 del radio a esa altura).
+        /// Part of revolution: bring a large dent back to roundness, taking what is sunk outward up to the radius of the
+        /// healthy part of each section (85th percentile of the radius at that height).
         case round
-        /// Llevar la zona exactamente a un cilindro (`axis`, `radius`): un agujero o un resalte perfecto.
+        /// Take the area exactly to a cylinder (`axis`, `radius`): a perfect hole or boss.
         case cylinder
     }
 
     public var operation: Operation
     public var center: [Double]
-    /// Radio de la zona (mm); en `fillHoles`, perímetro máximo.
+    /// Radius of the area (mm); in `fillHoles`, maximum perimeter.
     public var size: Double
-    /// 0…1: cuánto se suaviza.
+    /// 0…1: how much is smoothed.
     public var strength: Double
-    /// `flatten` contra un plano exacto (normal x, y, z y desplazamiento: n · p = d), p. ej. el de una cara detectada.
+    /// `flatten` against an exact plane (normal x, y, z and offset: n · p = d), e.g. that of a detected face.
     public var plane: [Double]?
-    /// `cylinder`: punto y dirección del eje (6 valores) y radio (mm).
+    /// `cylinder`: point and direction of the axis (6 values) and radius (mm).
     public var axis: [Double]?
     public var radius: Double?
-    /// Forma exacta que se reajusta a la malla al aplicarse (cara plana o cilindro): si la reconstrucción cambia (volver
-    /// a procesar la deja medio milímetro distinta), el plano o el cilindro se vuelven a medir en la malla nueva en vez
-    /// de imponer la posición antigua. `fixedRadius`: el radio es una cota (no se reajusta).
+    /// Exact shape that is refitted to the mesh when applied (flat face or cylinder): if the reconstruction changes
+    /// (processing again leaves it half a millimeter different), the plane or the cylinder is measured again on the new
+    /// mesh instead of imposing the old position. `fixedRadius`: the radius is a dimension (it is not refitted).
     public var refit: Bool?
     public var fixedRadius: Bool?
-    /// Reconstrucción sobre la que se hizo (para avisar si ya es otra).
+    /// Reconstruction it was made on (to warn if it is now a different one).
     public var reconstruction: String?
 
-    /// Distancia máxima al plano exacto de una cara para contar como parte de ella (mm).
+    /// Maximum distance to a face's exact plane to count as part of it (mm).
     public static let facePlaneTolerance = 1.5
 
     public init(operation: Operation, center: [Double], size: Double, strength: Double = 1, plane: [Double]? = nil,
@@ -177,15 +177,15 @@ public struct MeshEdit: Codable, Sendable, Hashable {
     public var text: String {
         let c = center.map { String(format: "%.1f", $0) }.joined(separator: ", ")
         switch operation {
-        case .smooth: return String(format: "suavizar Ø %.1f mm en (%@)", 2 * size, c)
-        case .flatten: return String(format: "aplanar Ø %.1f mm en (%@)", 2 * size, c)
-        case .fillHoles: return String(format: "tapar huecos de hasta %.0f mm de perímetro", size)
-        case .round: return String(format: "redondear Ø %.1f mm en (%@)", 2 * size, c)
-        case .cylinder: return String(format: "cilindro exacto de Ø %.2f mm en (%@)", 2 * (radius ?? 0), c)
+        case .smooth: return String(format: "smooth Ø %.1f mm at (%@)", 2 * size, c)
+        case .flatten: return String(format: "flatten Ø %.1f mm at (%@)", 2 * size, c)
+        case .fillHoles: return String(format: "cap holes of up to %.0f mm of perimeter", size)
+        case .round: return String(format: "round Ø %.1f mm at (%@)", 2 * size, c)
+        case .cylinder: return String(format: "exact cylinder of Ø %.2f mm at (%@)", 2 * (radius ?? 0), c)
         }
     }
 
-    /// Aplica el retoque. Devuelve la malla y cuántos vértices se movieron (o huecos se taparon).
+    /// Applies the touch-up. Returns the mesh and how many vertices were moved (or holes capped).
     public func apply(to mesh: TriangleMesh) -> (mesh: TriangleMesh, changed: Int) {
         switch operation {
         case .fillHoles:
@@ -201,7 +201,7 @@ public struct MeshEdit: Codable, Sendable, Hashable {
             guard center.count == 3, size > 0 else { return (mesh, 0) }
             let c = SIMD3(center[0], center[1], center[2])
             let topo = Topology(mesh)
-            // Peso 1 hasta el 60 % del radio y cae suave a 0 en el borde (sin escalón).
+            // Weight 1 up to 60% of the radius, falling smoothly to 0 at the border (no step).
             @Sendable func weight(_ p: SIMD3<Double>) -> Double {
                 let d = simd_distance(p, c) / size
                 if d >= 1 { return 0 }
@@ -211,7 +211,7 @@ public struct MeshEdit: Codable, Sendable, Hashable {
             }
             var target = topo.positions
             if operation == .smooth {
-                // A la superficie que forman los vecinos (ajuste robusto que no cuenta el defecto); dos pasadas.
+                // To the surface the neighbors form (robust fit that does not count the defect); two passes.
                 let s = min(1, max(0.05, strength))
                 let scale = max(3 * topo.medianEdge, size)
                 var current = topo
@@ -230,8 +230,8 @@ public struct MeshEdit: Codable, Sendable, Hashable {
                 }
                 if refit == true, let e = exact { exact = Self.refitPlane(topo, near: c, size: size, guess: e) ?? e }
                 guard let plane = exact ?? topo.surroundingPlane(center: c, inner: size, outer: size * 1.8 + 1) else { return (mesh, 0) }
-                // Solo lo que está EN esa cara: mira hacia el mismo lado y está cerca de su plano. Otra cara paralela (la
-                // tapa de un resalte 14 mm más arriba) no se toca: aplanarla contra esta deformaba la pieza.
+                // Only what is ON that face: it faces the same way and is close to its plane. Another parallel face (the
+                // cap of a boss 14 mm higher) is not touched: flattening it against this one deformed the part.
                 let tolerance = exact != nil ? Self.facePlaneTolerance : max(2.0, 0.5 * size)
                 for i in 0..<topo.count where weight(topo.positions[i]) > 0 {
                     let p = topo.positions[i]
@@ -257,7 +257,7 @@ public struct MeshEdit: Codable, Sendable, Hashable {
 }
 
 extension MeshEdit {
-    /// Cuánto se aparta de la forma ideal lo que este retoque toca (plano exacto o cilindro): RMS y máximo en mm.
+    /// How far what this touch-up touches is from the ideal shape (exact plane or cylinder): RMS and maximum in mm.
     public func conformance(in mesh: TriangleMesh) -> (rms: Double, max: Double, count: Int)? {
         guard center.count == 3 else { return nil }
         let c = SIMD3(center[0], center[1], center[2])
@@ -284,8 +284,8 @@ extension MeshEdit {
         return ((d.map { $0 * $0 }.reduce(0, +) / Double(d.count)).squareRoot(), d.map(abs).max() ?? 0, d.count)
     }
 
-    /// El plano de la cara en esta malla, partiendo del guardado: los vértices cercanos que miran hacia el mismo lado
-    /// (a menos de 3 mm, por si la reconstrucción se movió), y la mediana de su distancia como nuevo desplazamiento.
+    /// The face's plane on this mesh, starting from the stored one: the nearby vertices that face the same way (less than 3
+    /// mm away, in case the reconstruction moved), and the median of their distance as the new offset.
     static func refitPlane(_ topo: Topology, near c: SIMD3<Double>, size: Double,
                            guess: (point: SIMD3<Double>, normal: SIMD3<Double>)) -> (point: SIMD3<Double>, normal: SIMD3<Double>)? {
         var d: [Double] = []
@@ -298,15 +298,16 @@ extension MeshEdit {
         return (guess.point + d[d.count / 2] * guess.normal, guess.normal)
     }
 
-    /// `cylinder`: los vértices de la zona cuya normal es radial (no las tapas ni las caras vecinas) van al radio exacto.
+    /// `cylinder`: the vertices of the area whose normal is radial (not the caps or neighboring faces) go to the exact
+    /// radius.
     func exactCylinder(_ mesh: TriangleMesh) -> (mesh: TriangleMesh, changed: Int) {
         guard let a = axis, a.count == 6, var radius, radius > 0, center.count == 3, size > 0 else { return (mesh, 0) }
         var point = SIMD3(a[0], a[1], a[2])
         let dir = simd_normalize(SIMD3(a[3], a[4], a[5]))
         let c = SIMD3(center[0], center[1], center[2])
         let topo = Topology(mesh)
-        // Reajuste a esta malla: centro del eje (círculo por mínimos cuadrados en el plano perpendicular) y, si el radio no
-        // es una cota, también el radio (mediana).
+        // Refit to this mesh: center of the axis (least-squares circle in the perpendicular plane) and, if the radius is
+        // not a dimension, the radius too (median).
         if refit == true {
             let helper: SIMD3<Double> = abs(dir.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
             let u = simd_normalize(simd_cross(helper, dir)), v = simd_cross(dir, u)
@@ -340,8 +341,8 @@ extension MeshEdit {
         return (out, changed)
     }
 
-    /// `round`: el eje de la pieza (`RevolutionFit`), y en cada rodaja de 1 mm el radio de su parte sana (percentil 85:
-    /// las abolladuras se hunden). Lo hundido dentro de la zona sale hasta ese radio, con caída suave en el borde.
+    /// `round`: the part's axis (`RevolutionFit`), and in each 1 mm slice the radius of its healthy part (85th percentile:
+    /// dents sink in). What is sunk inside the area comes out to that radius, with a smooth falloff at the border.
     func round(_ mesh: TriangleMesh) -> (mesh: TriangleMesh, changed: Int) {
         guard center.count == 3, size > 0, let fit = RevolutionFit.detect(mesh) else { return (mesh, 0) }
         let c = SIMD3(center[0], center[1], center[2])
@@ -361,7 +362,7 @@ extension MeshEdit {
             let s = b.sorted()
             return s[Int(Double(s.count - 1) * 0.85)]
         }
-        // Contorno suave a lo largo del eje (mediana de 7 rodajas, 14 mm).
+        // Smooth outline along the axis (median of 7 slices, 14 mm).
         let target: [Double?] = (0..<n).map { i in
             let w = (max(0, i - 3)...min(n - 1, i + 3)).compactMap { envelope[$0] }.sorted()
             return w.isEmpty ? nil : w[w.count / 2]
@@ -378,25 +379,25 @@ extension MeshEdit {
         for i in p.indices {
             let w = weight(p[i])
             guard w > 0, r[i] > 1e-9, let t = target[bin(h[i])], t > r[i] else { continue }
-            // Lo que se hunde más de la mitad del radio no es una abolladura (un agujero, un hueco de la pieza).
+            // What sinks more than half the radius is not a dent (a hole, a cavity of the part).
             guard t - r[i] < t / 2 else { continue }
             let newR = r[i] + (t - r[i]) * w * min(1, max(0.05, strength))
             out.positions[i] = SIMD3<Float>(fit.point + h[i] * d + radial[i] / r[i] * newR)
             changed += 1
         }
-        // Lo rellenado queda con las caras estiradas y arrugadas: un suavizado suave de la zona lo deja liso.
+        // What was filled in is left with stretched and wrinkled faces: a gentle smoothing of the area leaves it clean.
         guard changed > 0 else { return (out, 0) }
         return (MeshEdit(operation: .smooth, center: center, size: size, strength: 0.08).apply(to: out).mesh, changed)
     }
 }
 
-// MARK: - Topología soldada
+// MARK: - Welded topology
 
-/// Vértices soldados (los que coinciden) con sus vecinos: las mallas con costuras de UV o sin indexar tienen copias.
+/// Welded vertices (those that coincide) with their neighbors: meshes with UV seams or unindexed have copies.
 struct Topology {
     var positions: [SIMD3<Double>]
     var neighbors: [[Int]]
-    /// Vértice soldado de cada vértice original.
+    /// Welded vertex of each original vertex.
     var original: [Int]
     var triangles: [SIMD3<Int>]
     var count: Int { positions.count }
@@ -438,7 +439,7 @@ struct Topology {
     }
 
     func normal(at i: Int) -> SIMD3<Double> { vertexNormals[i] }
-    /// Normales de la malla de partida (calculadas una vez).
+    /// Normals of the starting mesh (computed once).
     private(set) var vertexNormals: [SIMD3<Double>] = []
 
     func vertexAreas() -> [Double] {
@@ -450,7 +451,7 @@ struct Topology {
         return a
     }
 
-    /// Mediana de la longitud de las aristas.
+    /// Median edge length.
     var medianEdge: Double {
         var lengths: [Double] = []
         for t in triangles.prefix(30000) {
@@ -473,22 +474,22 @@ struct Topology {
         return n > 0 ? sum / Double(n) : 1
     }
 
-    /// Iteraciones de suavizado para llegar a unos `radius` mm (la difusión avanza ~√n aristas).
+    /// Smoothing iterations to reach about `radius` mm (diffusion advances ~√n edges).
     func iterations(forRadius radius: Double) -> Int {
         let e = max(1e-3, meanEdge)
         return min(250, max(4, Int(((radius / e) * (radius / e)).rounded())))
     }
 
-    /// Suavizado de Taubin (sin encoger) que no promedia a través de aristas vivas. `only`: vértices que se mueven.
+    /// Taubin smoothing (without shrinking) that does not average across sharp edges. `only`: vertices that move.
     func smoothed(iterations: Int, featureAngle: Double, only: ((Int) -> Bool)? = nil) -> [SIMD3<Double>] {
         let cosLimit = cos(featureAngle * .pi / 180)
         let n = vertexNormals
-        // Pesos fijos (normales de la malla original): así una arista viva sigue siéndolo en todas las pasadas.
+        // Fixed weights (normals of the original mesh): that way a sharp edge stays sharp in every pass.
         let weights: [[Double]] = neighbors.enumerated().map { i, ns in
             ns.map { j in simd_dot(n[i], n[j]) >= cosLimit ? 1.0 : 0.0 }
         }
-        // Solo vecinos cercanos: las tapas (la de la base, los huecos tapados) tienen aristas largas de lado a lado y,
-        // promediadas, encogían el borde hacia el centro (salía todo el borde como «bulto»).
+        // Only nearby neighbors: caps (the base one, the capped holes) have long edges from side to side and, when
+        // averaged, they shrank the border toward the center (the whole border came out as a "bump").
         let limit = 3 * medianEdge
         let weights2: [[Double]] = weights.enumerated().map { i, ws in
             ws.enumerated().map { k, w in w > 0 && simd_distance(positions[i], positions[neighbors[i][k]]) <= limit ? 1.0 : 0.0 }
@@ -509,7 +510,7 @@ struct Topology {
         return p
     }
 
-    /// Rejilla espacial para buscar vecinos por distancia.
+    /// Spatial grid to search for neighbors by distance.
     func grid(cell: Double) -> [SIMD3<Int32>: [Int]] {
         var g: [SIMD3<Int32>: [Int]] = [:]
         for (i, p) in positions.enumerated() { g[Self.key(p, cell), default: []].append(i) }
@@ -520,12 +521,12 @@ struct Topology {
         SIMD3(Int32((p.x / cell).rounded(.down)), Int32((p.y / cell).rounded(.down)), Int32((p.z / cell).rounded(.down)))
     }
 
-    /// Desviación (mm, + hacia fuera) de cada vértice respecto a una superficie cuadrática ajustada a sus vecinos a menos
-    /// de `radius` con normal parecida (no se mezclan caras tras una arista viva), por mínimos cuadrados ponderados y
-    /// robustos (Tukey, dos vueltas): el propio bulto u hoyo queda fuera del ajuste y su desviación se ve entera.
+    /// Deviation (mm, + outward) of each vertex from a quadratic surface fitted to its neighbors within `radius` with a
+    /// similar normal (faces across a sharp edge are not mixed), by weighted, robust least squares (Tukey, two rounds): the
+    /// bump or dent itself is left out of the fit and its deviation shows in full.
     ///
-    /// El ajuste usa solo el anillo de vecinos entre `inner`·radio y el radio, y se extrapola al centro: un defecto más
-    /// pequeño que el disco interior no entra en la referencia (una cuadrática ajustada a todo se doblaba hacia él).
+    /// The fit uses only the ring of neighbors between `inner`·radius and the radius, and is extrapolated to the center: a
+    /// defect smaller than the inner disk does not enter the reference (a quadratic fitted to everything bent toward it).
     func robustDeviation(radius: Double, featureAngle: Double, inner: Double = 0.45, only: (@Sendable (Int) -> Bool)? = nil) -> [Double] {
         let cosLimit = cos(featureAngle * .pi / 180)
         let g = grid(cell: radius)
@@ -543,8 +544,8 @@ struct Topology {
                 }
             } } }
             guard near.count >= 10 else { return 0 }
-            // El anillo tiene que rodear el vértice (en un borde, una esquina o una curva cerrada no lo rodea y la
-            // extrapolación no vale): al menos 9 de 12 sectores de 30° con vecinos.
+            // The ring has to surround the vertex (at a border, a corner or a tight curve it does not surround it and the
+            // extrapolation is no good): at least 9 of 12 sectors of 30° with neighbors.
             do {
                 let h0: SIMD3<Double> = abs(ni.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
                 let u0 = simd_normalize(simd_cross(h0, ni)), v0 = simd_cross(ni, u0)
@@ -555,7 +556,7 @@ struct Topology {
                 }
                 if sectors.count < 9 { return 0 }
             }
-            // Como mucho ~240 vecinos (escalas grandes): se toman repartidos.
+            // At most ~240 neighbors (large scales): they are taken spread out.
             if near.count > 240 { let step = near.count / 240 + 1; near = stride(from: 0, to: near.count, by: step).map { near[$0] } }
             let helper: SIMD3<Double> = abs(ni.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
             let u = simd_normalize(simd_cross(helper, ni)), v = simd_cross(ni, u)
@@ -563,7 +564,7 @@ struct Topology {
             var robust = [Double](repeating: 1, count: local.count)
             var c0 = 0.0
             for pass in 0..<3 {
-                // z = c0 + c1 x + c2 y + c3 x² + c4 xy + c5 y², pesos gaussianos por distancia × robustos.
+                // z = c0 + c1 x + c2 y + c3 x² + c4 xy + c5 y², Gaussian distance weights × robust ones.
                 var ata = [[Double]](repeating: [Double](repeating: 0, count: 6), count: 6), atb = [Double](repeating: 0, count: 6)
                 for (q, w0) in zip(local, robust) where w0 > 0 {
                     let w = w0
@@ -578,10 +579,10 @@ struct Topology {
                 let t = max(0.03, 4.685 * 1.4826 * mad)
                 robust = residuals.map { e in let x = e / t; return abs(x) < 1 ? (1 - x * x) * (1 - x * x) : 0 }
             }
-            // Más de un tercio del radio de la referencia no es un defecto que se pueda medir así (curvatura fuerte).
+            // More than a third of the reference radius is not a defect that can be measured this way (strong curvature).
             return abs(c0) <= radius / 3 ? -c0 : 0
         }
-        // Cada vértice por su cuenta: repartido entre los núcleos (era casi todo lo que tardaba `find_defects`).
+        // Each vertex on its own: spread across the cores (it was almost all of the time `find_defects` took).
         var out = [Double](repeating: 0, count: count)
         let n = count, chunk = 256
         out.withUnsafeMutableBufferPointer { buffer in
@@ -593,7 +594,7 @@ struct Topology {
         return out
     }
 
-    /// Sistema lineal pequeño por eliminación gaussiana con pivote (con un poco de regularización).
+    /// Small linear system by Gaussian elimination with pivoting (with a little regularization).
     static func solve(_ a0: [[Double]], _ b0: [Double]) -> [Double]? {
         var a = a0, b = b0
         let n = b.count
@@ -611,12 +612,12 @@ struct Topology {
         return (0..<n).map { b[$0] / a[$0][$0] }
     }
 
-    /// Plano de la superficie que rodea una zona (anillo entre `inner` y `outer`), por mínimos cuadrados; `nil` si no hay
-    /// bastante o no es plana.
+    /// Plane of the surface around an area (ring between `inner` and `outer`), by least squares; `nil` if there is not
+    /// enough or it is not flat.
     func surroundingPlane(center: SIMD3<Double>, inner: Double, outer: Double) -> (point: SIMD3<Double>, normal: SIMD3<Double>)? {
         let ring = (0..<count).filter { let d = simd_distance(positions[$0], center); return d >= inner && d <= outer }
         guard ring.count >= 8 else { return nil }
-        // La cara dominante del anillo: normales parecidas a la media (no el canto de al lado).
+        // The dominant face of the ring: normals similar to the mean (not the adjacent edge face).
         let n0 = simd_normalize(ring.map { normal(at: $0) }.reduce(.zero, +))
         let face = ring.filter { simd_dot(normal(at: $0), n0) > 0.8 }
         guard face.count >= 8 else { return nil }
@@ -624,7 +625,7 @@ struct Topology {
         let c = pts.reduce(.zero, +) / Double(pts.count)
         var cov = simd_double3x3(0)
         for p in pts { let v = p - c; cov += simd_double3x3(columns: (v * v.x, v * v.y, v * v.z)) }
-        // Normal = vector propio menor: iteración de potencias sobre (traza·I − cov).
+        // Normal = smallest eigenvector: power iteration on (trace·I − cov).
         let shifted = simd_double3x3(diagonal: SIMD3(repeating: cov[0][0] + cov[1][1] + cov[2][2])) - cov
         var x = n0
         for _ in 0..<60 { let y = shifted * x; let l = simd_length(y); guard l > 1e-15 else { break }; x = y / l }

@@ -2,11 +2,11 @@ import Foundation
 import Testing
 @testable import ScanCore
 
-@Suite("Contrato de sesión")
+@Suite("Session contract")
 struct SessionTests {
     @Test func manifestRoundTripPreservesEverything() throws {
         let root = try TestSupport.temporaryDirectory()
-        var manifest = SessionManifest(name: "Soporte", captureMode: .bayerRaw12, depthSource: .lidar, depthStrategy: .alternating)
+        var manifest = SessionManifest(name: "Bracket", captureMode: .bayerRaw12, depthSource: .lidar, depthStrategy: .alternating)
         manifest.camera = LockedCameraParameters(
             deviceModel: "iPhone15,4", deviceType: "AVCaptureDeviceTypeBuiltInWideAngleCamera", lensPosition: 0.62,
             exposureDurationSeconds: 1 / 120, iso: 64, whiteBalanceGains: .init(red: 2, green: 1, blue: 1.6),
@@ -24,7 +24,7 @@ struct SessionTests {
         let folder = try SessionFolder.create(at: root, manifest: manifest)
         let read = try folder.readManifest()
         #expect(read == manifest)
-        // Precisión de milisegundos conservada (la necesita la poda por ráfagas).
+        // Millisecond precision preserved (burst pruning needs it).
         let raw = try String(contentsOf: folder.manifestURL, encoding: .utf8)
         #expect(raw.contains("."))
         #expect(read.hasDepth)
@@ -107,16 +107,16 @@ struct SessionTests {
     }
 
     @Test func intrinsicsFollowEXIFRotation() {
-        // Sensor 4032×3024 (horizontal). Orientación 6: se muestra girada 90° en sentido horario.
+        // 4032×3024 sensor (landscape). Orientation 6: shown rotated 90° clockwise.
         let k = CameraIntrinsics(fx: 3000, fy: 3100, cx: 2000, cy: 1500, referenceSize: .init(width: 4032, height: 3024))
         let r = k.applyingEXIFOrientation(6)
         #expect(r.referenceSize == PixelSize(width: 3024, height: 4032))
-        // Un punto 3D proyectado en el sensor y luego girado debe coincidir con la proyección con intrínsecos girados.
+        // A 3D point projected onto the sensor and then rotated must match the projection with rotated intrinsics.
         let X = 0.1, Y = -0.05, Z = 1.0
         let u = k.fx * X / Z + k.cx, v = k.fy * Y / Z + k.cy
-        // Giro 90° horario de la imagen: (u, v) → (H − v, u)
+        // 90° clockwise rotation of the image: (u, v) → (H − v, u)
         let expected = (3024 - v, u)
-        // En el marco girado la cámara ve (X', Y') = (−Y, X).
+        // In the rotated frame the camera sees (X', Y') = (−Y, X).
         let u2 = r.fx * (-Y) / Z + r.cx, v2 = r.fy * X / Z + r.cy
         #expect(abs(u2 - expected.0) < 1e-9)
         #expect(abs(v2 - expected.1) < 1e-9)
@@ -125,16 +125,16 @@ struct SessionTests {
     }
 }
 
-@Suite("Profundidad estéreo")
+@Suite("Stereo depth")
 struct StereoDepthSessionTests {
     @Test func stereoDepthIsNotLiDAR() throws {
-        var m = SessionManifest(name: "estéreo", captureMode: .heif48)
+        var m = SessionManifest(name: "stereo", captureMode: .heif48)
         m.depthSource = .stereo
         var shot = ShotRecord(index: 1, frameFile: "frames/0001.heic", sha256: "a", byteCount: 1, ring: .low)
         shot.depthFile = "depth/0001_depth.tif"
         shot.depthAccuracy = "relative"
         m.shots = [shot]
-        // No entra en la escala LiDAR ni en la reconstrucción; sí en la comprobación estéreo.
+        // It does not enter the LiDAR scale or the reconstruction; it does enter the stereo check.
         #expect(!m.hasDepth)
         #expect(m.hasStereoDepth)
         let data = try ScanJSON.encoder().encode(m)
@@ -143,10 +143,10 @@ struct StereoDepthSessionTests {
     }
 }
 
-@Suite("Profundidad por foto")
+@Suite("Depth per photo")
 struct PerShotDepthTests {
     @Test func mixedScanUsesOnlyMetricDepth() {
-        var m = SessionManifest(name: "combinado", captureMode: .heif48)
+        var m = SessionManifest(name: "combined", captureMode: .heif48)
         func shot(_ i: Int, _ source: DepthSource?, accuracy: String? = "absolute") -> ShotRecord {
             var s = ShotRecord(index: i, frameFile: "frames/\(SessionFolder.padded(i)).heic", sha256: "\(i)", byteCount: 1, ring: .low)
             if let source {
@@ -157,12 +157,12 @@ struct PerShotDepthTests {
             return s
         }
         m.shots = [shot(1, nil), shot(2, .truedepth), shot(3, .stereo), shot(4, .truedepth, accuracy: "relative")]
-        // Guiada sin profundidad + TrueDepth métrica + estéreo (solo comprobación) + una relativa.
+        // Guided without depth + metric TrueDepth + stereo (check only) + a relative one.
         #expect(m.hasDepth)
         #expect(m.hasStereoDepth)
         #expect(m.shots.filter { m.hasMetricDepth($0) }.map(\.index) == [2])
         #expect(m.depthSourcesUsed == [.stereo, .truedepth])
-        // Una sesión LiDAR antigua (sin fuente por foto) sigue contando como métrica.
+        // An old LiDAR session (without a per-photo source) still counts as metric.
         var old = SessionManifest(name: "lidar", captureMode: .heif48, depthSource: .lidar)
         var s = ShotRecord(index: 1, frameFile: "frames/0001.heic", sha256: "a", byteCount: 1, ring: .low)
         s.depthFile = "depth/0001_depth.tif"
@@ -171,9 +171,9 @@ struct PerShotDepthTests {
     }
 }
 
-@Suite("Codificación de la profundidad")
+@Suite("Depth encoding")
 struct DepthEncodingTests {
-    /// Escena de 60 × 80: la pieza (un rectángulo centrado) a 0,17 m y el fondo a 0,7 m.
+    /// 60 × 80 scene: the part (a centered rectangle) at 0.17 m and the background at 0.7 m.
     static func scene(_ encoding: DepthEncoding) -> (values: [Float], w: Int, h: Int, inside: (Int, Int) -> Bool) {
         let (w, h) = (60, 80)
         let inside: (Int, Int) -> Bool = { x, y in (20..<40).contains(x) && (25..<70).contains(y) }
@@ -193,19 +193,19 @@ struct DepthEncodingTests {
             let meters = truth.meters(s.values)
             #expect(abs(meters[50 * s.w + 30] - 0.17) < 1e-5 && abs(meters[50 * s.w + 5] - 0.7) < 1e-5)
         }
-        // Mayoría; empate o sin votos, sin decisión.
+        // Majority; tie or no votes, no decision.
         let m = DepthEncodingCheck.Vote(inside: 0.2, outside: 0.7, says: .meters)
         let i = DepthEncodingCheck.Vote(inside: 5, outside: 1.4, says: .inverseMeters)
         #expect(DepthEncodingCheck.decide([i, i, m]) == .inverseMeters)
         #expect(DepthEncodingCheck.decide([i, m]) == nil && DepthEncodingCheck.decide([]) == nil)
-        // Solo la pieza (nada detrás al alcance del sensor): decide el valor.
+        // Only the part (nothing behind within sensor range): the value decides.
         for truth in [DepthEncoding.meters, .inverseMeters] {
             let s = Self.scene(truth)
             let alone = s.values.enumerated().map { i, v in s.inside(i % s.w, i / s.w) ? v : Float.nan }
             #expect(DepthEncodingCheck.vote(values: alone, width: s.w, height: s.h, inside: s.inside) == nil)
             #expect(DepthEncodingCheck.magnitudeVote(values: alone, width: s.w, height: s.h, inside: s.inside)?.says == truth)
         }
-        // Pieza y fondo a la misma distancia: no vota.
+        // Part and background at the same distance: no vote.
         let flat = [Float](repeating: 0.5, count: 60 * 80)
         #expect(DepthEncodingCheck.vote(values: flat, width: 60, height: 80, inside: Self.scene(.meters).inside) == nil)
     }
@@ -213,7 +213,7 @@ struct DepthEncodingTests {
     @Test func aSessionWithDisparityIsReadInMeters() throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "enc-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
-        var m = SessionManifest(name: "frontal", captureMode: .heif48, depthSource: .truedepth)
+        var m = SessionManifest(name: "front", captureMode: .heif48, depthSource: .truedepth)
         let folder = try SessionFolder.create(at: root, manifest: m)
         try FileManager.default.createDirectory(at: folder.depthDirectory, withIntermediateDirectories: true)
         let s = Self.scene(.inverseMeters)
@@ -224,26 +224,26 @@ struct DepthEncodingTests {
             try AuxiliaryImageIO.writeDepthTIFF(values: s.values, width: s.w, height: s.h, to: folder.resolve(shot.depthFile!))
             m.shots.append(shot)
         }
-        // Sin máscaras vota el centro de la foto, donde se apunta a la pieza.
+        // Without masks, the center of the photo votes, where one aims at the part.
         let check = DepthEncodingCheck.trueDepthEncoding(folder: folder, manifest: m)
         #expect(check.encoding == .inverseMeters && check.votes.count == 3)
         let read = try AuxiliaryImageIO.readDepthMeters(from: folder.resolve(m.shots[0].depthFile!), encoding: check.encoding)
         #expect(abs(read.values[50 * s.w + 30] - 0.17) < 1e-5)
-        // Las demás fuentes no se tocan.
+        // The other sources are not touched.
         var lidar = m.shots[0]
         lidar.depthSource = .lidar
         #expect(DepthEncodingCheck.encoding(of: lidar, trueDepth: .inverseMeters) == .meters)
     }
 }
 
-@Suite("Gravedad de la cámara")
+@Suite("Camera gravity")
 struct CameraGravityTests {
     @Test func frontCameraLooksThroughTheScreenSide() {
         var s = ShotRecord(index: 1, frameFile: "frames/0001.heic", sha256: "a", byteCount: 1, ring: .low)
-        s.gravity = Vector3(x: -0.1, y: -0.94, z: 0.33) // escaneo TrueDepth real, frontal en picado
-        #expect(s.cameraGravity == s.gravity) // trasera: los ejes del teléfono
+        s.gravity = Vector3(x: -0.1, y: -0.94, z: 0.33) // real TrueDepth scan, front camera looking steeply down
+        #expect(s.cameraGravity == s.gravity) // rear camera: the phone axes
         s.depthSource = .truedepth
-        // La cámara mira hacia −z: en picado, la gravedad tiene componente hacia delante (z negativa).
+        // The camera looks toward −z: looking steeply down, gravity has a forward component (negative z).
         #expect(s.cameraGravity == Vector3(x: 0.1, y: -0.94, z: -0.33))
     }
 }

@@ -2,14 +2,14 @@ import Foundation
 import ScanCore
 import simd
 
-/// Lo que se ajusta a las fotos: una superficie que se puede mover con parámetros (o ninguno, si es una malla).
+/// What gets fitted to the photos: a surface that can be moved with parameters (or none, if it is a mesh).
 public protocol FitSurface: Sendable {
     associatedtype Field: DistanceField
     var field: Field { get }
     var parameterCount: Int { get }
-    /// Cuánto cambia la distancia en un punto por unidad de cada parámetro.
+    /// How much the distance at a point changes per unit of each parameter.
     func derivatives(_ p: SIMD3<Double>, value: Double, into out: inout [Double])
-    /// Copia para un hilo (ver `DistanceField.independent`); sin `linear` no hacen falta las derivadas.
+    /// Copy for one thread (see `DistanceField.independent`); without `linear` the derivatives are not needed.
     func independent(linear: Bool) -> Self
 }
 
@@ -24,12 +24,12 @@ public struct RigidSurface<Field: DistanceField>: FitSurface {
     public func derivatives(_ p: SIMD3<Double>, value: Double, into out: inout [Double]) {}
 }
 
-/// Un modelo de formas con los parámetros que se ajustan y, para cada uno, el modelo con ese parámetro un poco cambiado.
+/// A shape model with the parameters being fitted and, for each one, the model with that parameter slightly changed.
 public struct ModelSurface: FitSurface {
     public let field: ShapeSolid
-    /// Con cada parámetro un poco mayor y un poco menor. Hacen falta los dos lados: en una arista viva (y el contorno de una
-    /// pieza facetada son casi todo aristas) el cambio hacia un solo lado sale sesgado, y el ajuste arrastraba todas las
-    /// medidas a la vez.
+    /// With each parameter slightly larger and slightly smaller. Both sides are needed: at a sharp edge (and the outline of
+    /// a faceted part is almost all edges) a one-sided change comes out biased, and the fit dragged all the dimensions
+    /// along at once.
     let moved: [(up: ShapeSolid, down: ShapeSolid)]
     let steps: [Double]
     public var parameterCount: Int { moved.count }
@@ -43,9 +43,9 @@ public struct ModelSurface: FitSurface {
                 v[name, default: 0] += d
                 return try? ShapeSolid(model, parameters: v)
             }
-            // En el límite de lo posible (un radio que llega a cero) queda un solo lado.
+            // At the limit of what is possible (a radius reaching zero) only one side remains.
             let step = 0.01, up = solid(step), down = solid(-step)
-            guard up != nil || down != nil else { throw ShapeError("el parámetro \(name) no se puede mover") }
+            guard up != nil || down != nil else { throw ShapeError("parameter \(name) cannot be moved") }
             moved.append((up ?? field, down ?? field))
             steps.append(up != nil && down != nil ? 2 * step : step)
         }
@@ -64,44 +64,45 @@ public struct ModelSurface: FitSurface {
     }
 }
 
-/// Ajuste de una pieza, las cámaras y la hoja a lo que se ve en las fotos.
+/// Fits a part, the cameras and the sheet to what is seen in the photos.
 ///
-/// Por cada punto del contorno real de la pieza en una foto sale un rayo que, en la realidad, la roza. El error es la
-/// distancia (mm) entre ese rayo y la superficie: negativa si el rayo atraviesa la pieza (sobra), positiva si pasa de
-/// largo (falta). Se minimiza moviendo a la vez las medidas del modelo y un poco cada cámara; las esquinas de los códigos
-/// de la hoja, si se ven, sujetan las cámaras. Los puntos muy desviados (una máscara que se comió un cable) no cuentan.
+/// For each point of the part's real outline in a photo there is a ray that, in reality, grazes it. The error is the
+/// distance (mm) between that ray and the surface: negative if the ray goes through the part (excess), positive if it
+/// passes by (missing). It is minimized by moving the model's dimensions and each camera a little, all at once; the corners
+/// of the sheet's codes, if visible, anchor the cameras. Points that are far off (a mask that swallowed a cable) do not
+/// count.
 public enum PhotoFit {
     public struct Options: Sendable {
         public var iterations = 24
         public var moveCameras = true
         public var useSheet = true
-        /// Error (mm) a partir del cual un punto deja de contar, al empezar y al terminar.
+        /// Error (mm) beyond which a point stops counting, at the start and at the end.
         public var startTolerance = 6.0
         public var endTolerance = 1.0
-        /// Cuánto se puede haber equivocado RealityKit en cada cámara.
+        /// How far off RealityKit may have been on each camera.
         public var cameraTurn = 0.01
         public var cameraShift = 2.0
-        /// Los puntos de un contorno se equivocan juntos (la máscara, el desenfoque, la sombra): cada foto cuenta como estos
-        /// puntos independientes. Contándolos todos, esos errores comunes estiraban la escena entera: el ancho de la pieza
-        /// cambiaba un 3 % solo con más vueltas.
+        /// The points of an outline are wrong together (the mask, the blur, the shadow): each photo counts as this many
+        /// independent points. Counting them all, those common errors stretched the whole scene: the width of the part
+        /// changed by 3% just with more iterations.
         public var independentPoints = 12.0
-        /// Ajustar el centro óptico y la focal de cada cámara (iguales en todas sus fotos). El iPhone da como centro óptico
-        /// de la frontal el centro justo de la foto, que es un valor de relleno: en la de prueba está a 25 píxeles, y sin
-        /// corregirlo la pieza entera se desplazaba milímetros para compensarlo.
+        /// Fit the optical center and focal length of each camera (the same in all its photos). The iPhone gives the exact
+        /// center of the photo as the optical center of the front camera, which is a placeholder value: on the test one it
+        /// is 25 pixels off, and without correcting it the whole part shifted by millimeters to compensate.
         public var fitLens = true
-        /// Holgura del centro óptico (parte del lado largo) y de la focal (parte de su valor).
+        /// Slack of the optical center (fraction of the long side) and of the focal length (fraction of its value).
         public var lensCenter = 0.015
-        /// Con poca: focal, tamaño de la pieza y distancia se compensan entre sí, y con holgura un error en cualquier sitio
-        /// acababa cambiando la escala.
+        /// Not much: focal length, part size and distance compensate for one another, and with slack an error anywhere
+        /// ended up changing the scale.
         public var lensFocal = 0.005
-        /// La pieza estaba apoyada en la hoja: su punto más bajo toca el plano de los códigos.
+        /// The part was resting on the sheet: its lowest point touches the plane of the codes.
         public var restsOnSheet = true
-        /// Hasta esta altura sobre la hoja (mm) el contorno casi no cuenta: la sombra y el contacto lo falsean.
+        /// Up to this height above the sheet (mm) the outline barely counts: the shadow and the contact distort it.
         public var shadowBand = 4.0
         public init() {}
     }
 
-    /// Movimiento de una cámara (mm, sistema del STL): x → R·x + t.
+    /// Motion of a camera (mm, STL system): x → R·x + t.
     public struct Move: Sendable, Equatable {
         public var rotation = simd_quatd(ix: 0, iy: 0, iz: 0, r: 1)
         public var translation = SIMD3<Double>.zero
@@ -114,7 +115,7 @@ public enum PhotoFit {
         }
     }
 
-    /// Corrección de la óptica: centro (píxeles) y focal (1 = la que da el iPhone).
+    /// Correction of the optics: center (pixels) and focal length (1 = the one given by the iPhone).
     public struct Lens: Codable, Sendable, Equatable {
         public var x = 0.0, y = 0.0, focal = 1.0
         public init() {}
@@ -126,61 +127,61 @@ public enum PhotoFit {
     }
 
     public struct Stats: Sendable, Equatable {
-        /// Mediana de |error| y con qué error se quedan 9 de cada 10 puntos (mm), sin los descartados.
+        /// Median of |error| and the error that 9 out of 10 points stay within (mm), excluding the discarded ones.
         public var median = 0.0
         public var p90 = 0.0
-        /// Mediana con signo: + la pieza se queda corta frente a las fotos, − sobra.
+        /// Signed median: + the part falls short against the photos, − it is in excess.
         public var bias = 0.0
-        /// Parte de los puntos que no cuadran con nada (máscara mala o algo que al modelo le falta).
+        /// Share of the points that do not match anything (bad mask or something the model is missing).
         public var discarded = 0.0
         public var points = 0
         public var photos = 0
-        /// Esquinas de los códigos de la hoja: error mediano (mm) a la distancia de la pieza.
+        /// Corners of the sheet's codes: median error (mm) at the part's distance.
         public var sheet: Double?
     }
 
-    /// Sitio donde varias fotos coinciden en que a la pieza le falta o le sobra algo.
+    /// Spot where several photos agree that the part is missing something or has something extra.
     public struct Zone: Sendable, Equatable {
         public var id = ""
         public var center: SIMD3<Double>
         public var radius: Double
-        /// mm: + falta material (la foto muestra algo que la pieza no tiene), − sobra.
+        /// mm: + material is missing (the photo shows something the part does not have), − excess.
         public var error: Double
         public var photos: [Int]
         public var text: String {
-            String(format: "%@ en (%.1f, %.1f, %.1f), radio %.0f mm: ", id, center.x, center.y, center.z, radius)
-                + String(format: error > 0 ? "le faltan %.1f mm" : "le sobran %.1f mm", abs(error))
-                + " según \(photos.count) fotos (#\(photos.prefix(4).map(String.init).joined(separator: ", #")))"
+            String(format: "%@ at (%.1f, %.1f, %.1f), radius %.0f mm: ", id, center.x, center.y, center.z, radius)
+                + String(format: error > 0 ? "missing %.1f mm" : "%.1f mm in excess", abs(error))
+                + " according to \(photos.count) photos (#\(photos.prefix(4).map(String.init).joined(separator: ", #")))"
         }
     }
 
     public struct Result: Sendable {
         public var values: [Double]
-        /// Incertidumbre de cada parámetro (mm o grados).
+        /// Uncertainty of each parameter (mm or degrees).
         public var sigmas: [Double]
-        /// Lo que saben las fotos de los parámetros (matriz de información, por filas).
+        /// What the photos know about the parameters (information matrix, by rows).
         public var information: [Double]
         public var moves: [Int: Move]
         public var before: Stats
         public var after: Stats
         public var zones: [Zone]
-        /// La hoja tras el ajuste: altura bajo la pieza (mm, sistema del STL) e inclinación (grados). La base de una pieza
-        /// apoyada en ella está ahí.
+        /// The sheet after the fit: height under the part (mm, STL system) and tilt (degrees). The base of a part resting
+        /// on it is there.
         public var sheetHeight: Double?
         public var sheetTilt: Double?
-        /// Cuánto se ha movido la hoja desde su sitio de partida (el que daba la escala).
+        /// How far the sheet has moved from its starting place (the one given by the scale).
         public var sheetMove: Move?
-        /// Error por foto (mediana de |error|, mm), de la peor a la mejor.
+        /// Error per photo (median of |error|, mm), from worst to best.
         public var worstPhotos: [(index: Int, median: Double, discarded: Double)]
         public var iterations: Int
     }
 
-    /// Esquinas de códigos de la hoja vistas en una foto.
+    /// Corners of sheet codes seen in a photo.
     public struct SheetView: Sendable {
         public var index: Int
         public var corners: [(sheet: SIMD2<Double>, pixel: SIMD2<Double>)]
     }
-    /// La hoja y dónde está (sistema del STL): X = R·(x, y, 0) + t.
+    /// The sheet and where it is (STL system): X = R·(x, y, 0) + t.
     public struct Sheet: Sendable {
         public var rotation: simd_quatd
         public var translation: SIMD3<Double>
@@ -194,10 +195,10 @@ public enum PhotoFit {
         return Ray(origin: c.center, direction: simd_normalize(c.rotation * d))
     }
 
-    /// Punto del rayo más cercano a la superficie (o más hondo, si la atraviesa).
+    /// Point of the ray closest to the surface (or deepest, if it goes through it).
     @inline(__always) static func closest<F: DistanceField>(_ f: F, _ ray: Ray) -> (value: Double, t: Double) {
         let mid = simd_dot(f.center - ray.origin, ray.direction)
-        // Fuera de la esfera de la pieza no hay nada: basta con la cuerda.
+        // Outside the part's sphere there is nothing: the chord is enough.
         let off = simd_length_squared(ray.origin + ray.direction * mid - f.center), R = f.radius * 1.05 + 1
         let half = off < R * R ? (R * R - off).squareRoot() : 1
         var samples: [(t: Double, v: Double)] = []
@@ -211,7 +212,7 @@ public enum PhotoFit {
             if t >= end || samples.count > 400 { break }
             t = min(end, t + max(0.6, abs(v) * 0.9))
         }
-        // Entre dos muestras puede haber un punto más cercano: se mira donde cabe.
+        // Between two samples there may be a closer point: it is checked where one fits.
         var stack: [(Double, Double, Double, Double)] = []
         for i in 1..<max(1, samples.count) { stack.append((samples[i - 1].t, samples[i - 1].v, samples[i].t, samples[i].v)) }
         var budget = 120
@@ -225,10 +226,10 @@ public enum PhotoFit {
         return best
     }
 
-    /// Un punto del contorno ya comparado con la superficie.
+    /// An outline point already compared with the surface.
     struct Sample { var error: Double; var weight: Double; var point: SIMD3<Double> }
 
-    /// Lo que aporta una foto a las ecuaciones.
+    /// What a photo contributes to the equations.
     struct Block {
         var gg: [Double], gc: [Double], cc = simd6(), bg: [Double], bc = [Double](repeating: 0, count: 6)
         var cost = 0.0
@@ -247,15 +248,15 @@ public enum PhotoFit {
         return c * c / 6 * (1 - k * k * k)
     }
 
-    /// La hoja casi no puede cambiar de tamaño: es la que da la escala.
+    /// The sheet can barely change size: it is what gives the scale.
     private static let sigmaContour = 0.25, sigmaSheet = 0.35, sheetStretch = 0.002
 
     /// - Parameters:
-    ///   - make: la superficie para unos valores de los parámetros.
-    ///   - initial, spreads: valor de partida y holgura de cada parámetro.
-    ///   - placement: los que solo colocan la pieza (origen y giros). La incertidumbre de los demás se da con la pieza
-    ///     quieta: que toda ella pueda estar 1 mm más allá no hace incierto su largo.
-    ///   - moves, sheetMove: cámaras y hoja tal como quedaron en el ajuste anterior.
+    ///   - make: the surface for given parameter values.
+    ///   - initial, spreads: starting value and slack of each parameter.
+    ///   - placement: the ones that only place the part (origin and rotations). The uncertainty of the others is given with
+    ///     the part held still: that all of it may be 1 mm further over does not make its length uncertain.
+    ///   - moves, sheetMove: cameras and sheet as they ended up in the previous fit.
     public static func solve<S: FitSurface>(contours: [PhotoContour], cameras: [PartCamera], sheet: Sheet? = nil,
                                             initial: [Double] = [], spreads: [Double] = [], limit: @Sendable ([Double]) -> [Double] = { $0 },
                                             placement: Set<Int> = [], moves start: [Int: Move] = [:], sheetMove: Move? = nil, options: Options = Options(),
@@ -263,11 +264,11 @@ public enum PhotoFit {
                                             make: @Sendable ([Double]) throws -> S) throws -> Result {
         let byIndex = Dictionary(cameras.map { ($0.shotIndex, $0) }, uniquingKeysWith: { a, _ in a })
         let views = contours.compactMap { c in byIndex[c.index].map { (contour: c, camera: $0) } }
-        guard views.count >= 4 else { throw ShapeError("hacen falta al menos 4 fotos alineadas con la pieza recortada (hay \(views.count))") }
+        guard views.count >= 4 else { throw ShapeError("at least 4 aligned photos with the part cut out are needed (there are \(views.count))") }
         let np = initial.count
         let sheetViews = options.useSheet ? Dictionary((sheet?.views ?? []).map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a }) : [:]
         let useSheet = sheetViews.count >= 3
-        // Fotos de la misma cámara (misma focal, más o menos, y mismo tamaño): comparten la corrección de la óptica.
+        // Photos from the same camera (same focal length, more or less, and same size): they share the optics correction.
         func family(_ c: PartCamera) -> String { "\(Int(c.width))x\(Int(c.height))·\(Int((log(c.fx / c.width) / 0.12).rounded()))" }
         let families = Array(Set(views.map { family($0.camera) })).sorted(), group = views.map { v in families.firstIndex(of: family(v.camera))! }
         let ng = options.fitLens && options.moveCameras ? families.count : 0
@@ -281,7 +282,7 @@ public enum PhotoFit {
         var surface = try make(values)
         let pivot = surface.field.center
         var moves = views.map { start[$0.contour.index] ?? Move() }
-        // Hoja: giro y desplazamiento sobre su sitio de partida, y estirado en horizontal y vertical.
+        // Sheet: rotation and translation from its starting place, and horizontal and vertical stretch.
         var sheetPose = (rotation: sheet?.rotation ?? simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), translation: sheet?.translation ?? .zero,
                          stretch: SIMD2<Double>(1, 1))
         let sheetStart = sheetPose
@@ -294,7 +295,7 @@ public enum PhotoFit {
             pose.rotation.act(SIMD3(s.x * pose.stretch.x, s.y * pose.stretch.y, 0)) + pose.translation
         }
 
-        /// Recorre todas las fotos; con `linear`, además las ecuaciones.
+        /// Goes through all the photos; with `linear`, also the equations.
         func evaluate(_ surface: S, _ moves: [Move], _ lenses: [Lens], _ sheetPose: (rotation: simd_quatd, translation: SIMD3<Double>, stretch: SIMD2<Double>),
                       tolerance: Double, linear: Bool) -> [Block] {
             let out = UnsafeMutableBufferPointer<Block>.allocate(capacity: views.count)
@@ -345,7 +346,7 @@ public enum PhotoFit {
                     let g = surface.field.gradient(x), m = simd_cross(x - pivot, g)
                     jc[0] = m.x; jc[1] = m.y; jc[2] = m.z; jc[3] = g.x; jc[4] = g.y; jc[5] = g.z
                     if ng > 0 {
-                        // El mismo píxel mira a otro sitio si cambia la óptica.
+                        // The same pixel looks somewhere else if the optics change.
                         let u = (p.pixel.x - camera.cx) / camera.fx, v = (p.pixel.y - camera.cy) / camera.fy
                         let s = hit.t / (1 + u * u + v * v).squareRoot(), up = camera.convention == .openGL ? -1.0 : 1.0
                         let q = camera.rotation.transpose * g * s
@@ -358,7 +359,7 @@ public enum PhotoFit {
                 if useSheet, let view = sheetViews[views[k].contour.index] {
                     for i in 0..<np { jg[i] = 0 }
                     let mmPerPixel = simd_distance(camera.center, pivot) / camera.fx
-                    // Cuatro esquinas de un mismo código tampoco son cuatro medidas.
+                    // Four corners of the same code are not four measurements either.
                     let s2 = sigmaSheet * sigmaSheet * max(1, Double(view.corners.count) / 6), tol = max(2.5, tolerance * 0.8)
                     for c in view.corners {
                         let X = corner(c.sheet, sheetPose)
@@ -368,7 +369,7 @@ public enum PhotoFit {
                         b.cost += loss(l, tol) / s2
                         let w = tukey(l, tol) / s2
                         guard linear, w > 0 else { continue }
-                        // Derivadas numéricas de la proyección respecto al punto.
+                        // Numerical derivatives of the projection with respect to the point.
                         let h = 0.01
                         var J = [SIMD2<Double>](repeating: .zero, count: 3)
                         for a in 0..<3 {
@@ -400,12 +401,13 @@ public enum PhotoFit {
             return Array(out)
         }
 
-        /// Cuánto se separa de la hoja el punto más bajo de la pieza (mm; negativo si la atraviesa), dónde, y su aportación.
+        /// How far the lowest point of the part is from the sheet (mm; negative if it goes through it), where, and its
+        /// contribution.
         func contact(_ surface: S, _ sheetPose: (rotation: simd_quatd, translation: SIMD3<Double>, stretch: SIMD2<Double>), linear: Bool) -> Block? {
             guard useSheet, options.restsOnSheet else { return nil }
             let f = surface.field, ex = sheetPose.rotation.act([1, 0, 0]), ey = sheetPose.rotation.act([0, 1, 0]), n = sheetPose.rotation.act([0, 0, 1])
             let middle = f.center - n * simd_dot(f.center - sheetPose.translation, n)
-            // Lo más cerca de la pieza que se está en el plano de la hoja: barrido y afinado.
+            // The closest one gets to the part in the sheet's plane: sweep and refinement.
             var best = (value: Double.greatestFiniteMagnitude, u: 0.0, v: 0.0), step = max(2, f.radius / 12)
             for i in -12...12 { for j in -12...12 {
                 let u = Double(i) * step, v = Double(j) * step, d = f.value(middle + ex * u + ey * v)
@@ -420,8 +422,8 @@ public enum PhotoFit {
                 } }
             }
             var b = Block(gg: [Double](repeating: 0, count: linear ? G * G : 0), gc: [], bg: [Double](repeating: 0, count: linear ? G : 0))
-            // Tan firme como una hoja de papel, pero sin arrastrar las cámaras si al modelo le falta de verdad algo por debajo
-            // (unas patas): a partir de un cuarto de milímetro tira siempre igual.
+            // As firm as a sheet of paper, but without dragging the cameras if the model really is missing something
+            // underneath (some legs): beyond a quarter of a millimeter it always pulls the same.
             let d = best.value, soft = 0.25, x = middle + ex * best.u + ey * best.v
             let w = 250 * min(1, soft / max(abs(d), 1e-9))
             b.cost = abs(d) <= soft ? 125 * d * d : 250 * soft * (abs(d) - soft / 2)
@@ -434,7 +436,7 @@ public enum PhotoFit {
             return b
         }
 
-        /// Alejarse del punto de partida también cuesta.
+        /// Moving away from the starting point also has a cost.
         func priorCost(_ values: [Double], _ moves: [Move], _ lenses: [Lens], _ s: (rotation: simd_quatd, translation: SIMD3<Double>, stretch: SIMD2<Double>)) -> Double {
             var c = 0.0
             for i in 0..<np { c += pow((values[i] - initial[i]) / spreads[i], 2) / 2 }
@@ -465,19 +467,19 @@ public enum PhotoFit {
                          points: used.count, photos: blocks.count, sheet: sh.isEmpty ? nil : sh[sh.count / 2])
         }
 
-        let report = 2.5 // mm: más desviado que esto no es imprecisión, es otra cosa
+        let report = 2.5 // mm: further off than this is not imprecision, it is something else
         var blocks = evaluate(surface, moves, lenses, sheetPose, tolerance: report, linear: false)
         let before = stats(blocks, tolerance: report)
         var tolerance = options.startTolerance
-        // Si ya encaja bien, no hace falta empezar tan abierto.
+        // If it already fits well, there is no need to start so wide.
         if before.p90 < 1.5, before.discarded < 0.15 { tolerance = max(options.endTolerance, 2.5) }
-        /// Lo que se minimiza al final, para saber si un estado es mejor que otro.
+        /// What is minimized at the end, to know whether one state is better than another.
         func objective() -> Double {
             evaluate(surface, moves, lenses, sheetPose, tolerance: options.endTolerance, linear: false).reduce(0) { $0 + $1.cost }
                 + (contact(surface, sheetPose, linear: false)?.cost ?? 0) + priorCost(values, moves, lenses, sheetPose)
         }
         let first = (values, surface, moves, lenses, sheetPose, cost: objective())
-        // Casi sin amortiguar desde el principio: amortiguar reparte mal lo que se mueve la pieza entre su origen y sus medidas.
+        // Almost undamped from the start: damping badly splits the part's movement between its origin and its dimensions.
         var damping = 1e-7, iterations = 0
         var covariance = [Double](repeating: 0, count: np)
 
@@ -488,7 +490,7 @@ public enum PhotoFit {
             let cost = blocks.reduce(0) { $0 + $1.cost } + (touch?.cost ?? 0) + priorCost(values, moves, lenses, sheetPose)
             var improved = false, moving = false
             for _ in 0..<5 {
-                // Cada cámara se despeja por separado (complemento de Schur): el sistema grande solo tiene los parámetros.
+                // Each camera is solved separately (Schur complement): the large system only has the parameters.
                 var A = [Double](repeating: 0, count: G * G), rhs = [Double](repeating: 0, count: G)
                 if let touch {
                     for i in 0..<(G * G) { A[i] += touch.gg[i] }
@@ -509,7 +511,7 @@ public enum PhotoFit {
                     for i in 0..<6 { cc[i, i] *= 1 + damping }
                     guard let inv = cc.inverted() else { inverses.append(nil); continue }
                     inverses.append(inv)
-                    blocks[k].bc = b.bc // sin tocar: el prior se suma en cada intento
+                    blocks[k].bc = b.bc // without touching: the prior is added on each attempt
                     guard G > 0 else { continue }
                     var gi = [Double](repeating: 0, count: G * 6)
                     for i in 0..<G { for j in 0..<6 { var s = 0.0; for l in 0..<6 { s += b.gc[i * 6 + l] * inv[l, j] }; gi[i * 6 + j] = s } }
@@ -579,7 +581,7 @@ public enum PhotoFit {
                 for g in 0..<ng {
                     let at = lensAt + 3 * g
                     nextLenses[g].x += dg[at]; nextLenses[g].y += dg[at + 1]
-                    // Relativa a la focal ya corregida.
+                    // Relative to the already corrected focal length.
                     nextLenses[g].focal *= 1 + max(-0.03, min(0.03, dg[at + 2]))
                 }
                 guard let candidate = np > 0 ? try? make(next) : surface else { damping *= 10; continue }
@@ -603,7 +605,8 @@ public enum PhotoFit {
             }
         }
 
-        // Con pocas fotos, abrir la tolerancia puede llevar a un sitio peor que el de partida: entonces no se cambia nada.
+        // With few photos, widening the tolerance can lead to a worse place than the starting one: in that case nothing is
+        // changed.
         if objective() > first.cost { (values, surface, moves, lenses, sheetPose) = (first.0, first.1, first.2, first.3, first.4) }
         blocks = evaluate(surface, moves, lenses, sheetPose, tolerance: report, linear: np > 0)
         let after = stats(blocks, tolerance: report)
@@ -616,7 +619,7 @@ public enum PhotoFit {
             worst.append((views[k].contour.index, e[e.count / 2], Double(e.filter { $0 > report }.count) / Double(e.count)))
         }
         worst.sort { $0.median > $1.median }
-        // Una foto con media silueta fuera de sitio tiene mala la máscara: no opina sobre qué le falta a la pieza.
+        // A photo with half its silhouette out of place has a bad mask: it has no say on what the part is missing.
         let suspicious = Set(worst.filter { $0.discarded > 0.35 }.map(\.index))
         var height: Double?, tilt: Double?
         if useSheet {
@@ -634,7 +637,7 @@ public enum PhotoFit {
                       sheetHeight: height, sheetTilt: tilt, sheetMove: useSheet ? drift : nil, worstPhotos: worst, iterations: iterations)
     }
 
-    /// Giro (vector) y desplazamiento del pivote de un movimiento.
+    /// Rotation (vector) and translation of the pivot of a motion.
     static func shift(_ m: Move, _ pivot: SIMD3<Double>) -> (SIMD3<Double>, SIMD3<Double>) {
         let q = m.rotation.real < 0 ? simd_quatd(vector: -m.rotation.vector) : m.rotation
         let s = simd_length(q.imag), a = 2 * atan2(s, q.real)
@@ -648,7 +651,7 @@ public enum PhotoFit {
         return Move(rotation: simd_normalize(dq * m.rotation), translation: dq.act(m.translation - pivot) + pivot + t, lens: m.lens)
     }
 
-    /// Agrupa los puntos que no encajan: solo cuenta lo que varias fotos ven en el mismo sitio.
+    /// Groups the points that do not fit: only what several photos see in the same spot counts.
     static func zones(_ samples: [(photo: Int, sample: Sample)], typical: Double) -> [Zone] {
         struct Key: Hashable { var x: Int, y: Int, z: Int, sign: Bool }
         let cell = 4.0, threshold = max(0.6, 3 * typical)
@@ -672,7 +675,7 @@ public enum PhotoFit {
             guard photos.count >= 4 else { continue }
             let c = members.map { samples[$0].sample.point }.reduce(.zero, +) / Double(members.count)
             let far = members.map { simd_distance(samples[$0].sample.point, c) }.sorted()
-            // Lo que ve cada foto en su peor punto, y de ahí la mediana.
+            // What each photo sees at its worst point, and from that the median.
             let peaks = photos.values.map { $0.map { samples[$0].sample.error }.max { abs($0) < abs($1) }! }.sorted()
             out.append(Zone(center: c, radius: far[far.count * 9 / 10], error: peaks[peaks.count / 2],
                             photos: photos.sorted { ($0.value.count, $1.key) > ($1.value.count, $0.key) }.map(\.key)))
@@ -682,7 +685,7 @@ public enum PhotoFit {
     }
 }
 
-/// Matriz 6 × 6 de una cámara.
+/// 6 × 6 matrix of a camera.
 struct simd6: Sendable {
     private var m = [Double](repeating: 0, count: 36)
     subscript(_ i: Int, _ j: Int) -> Double { get { m[i * 6 + j] } set { m[i * 6 + j] = newValue } }

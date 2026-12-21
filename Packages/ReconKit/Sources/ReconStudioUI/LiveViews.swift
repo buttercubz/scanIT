@@ -4,15 +4,15 @@ import RealityKit
 import ScanCore
 import SwiftUI
 
-/// Captura en vivo: lo que ve la cámara del iPhone, qué parte de la cúpula (o de los anillos) lleva cubierta y, cada
-/// pocas fotos, una vista previa 3D reconstruida en el Mac con las zonas que aún han visto pocas cámaras.
+/// Live capture: what the iPhone camera sees, how much of the dome (or of the rings) is covered and, every few photos, a 3D
+/// preview reconstructed on the Mac with the areas that few cameras have seen so far.
 struct LiveCaptureView: View {
     @Environment(StudioModel.self) private var model
     @ViewState private var pane = Pane.camera
 
-    enum Pane: String, CaseIterable { case camera = "Cámara", preview = "Vista previa 3D" }
+    enum Pane: String, CaseIterable { case camera = "Camera", preview = "3D preview" }
 
-    /// Por debajo de este ancho, cámara y vista previa no caben juntas: se muestra una con un selector arriba.
+    /// Below this width, camera and preview don't fit together: one is shown with a picker at the top.
     static let twoColumnWidth: CGFloat = 660
 
     var body: some View {
@@ -28,7 +28,7 @@ struct LiveCaptureView: View {
                     .padding(16)
                 } else {
                     VStack(spacing: 12) {
-                        Picker("Vista", selection: $pane) {
+                        Picker("View", selection: $pane) {
                             ForEach(Pane.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                         }
                         .pickerStyle(.segmented)
@@ -42,20 +42,20 @@ struct LiveCaptureView: View {
                 }
             }
             .navigationTitle(live.deviceName)
-            .navigationSubtitle(live.state?.sessionName ?? (live.isConnected ? "Esperando la primera foto" : "Captura terminada"))
+            .navigationSubtitle(live.state?.sessionName ?? (live.isConnected ? "Waiting for the first photo" : "Capture finished"))
             .toolbar {
                 ToolbarItem(placement: .primaryAction) {
-                    Button { model.openLiveSession() } label: { Label("Abrir escaneo", systemImage: "arrow.up.forward.square") }
+                    Button { model.openLiveSession() } label: { Label("Open scan", systemImage: "arrow.up.forward.square") }
                         .buttonStyle(.glassProminent)
                         .disabled(live.sessionRoot == nil)
-                        .help("Abre el escaneo para revisarlo en calidad final")
+                        .help("Opens the scan to review it in final quality")
                 }
-                ToolbarItem { Button { model.dismissLive() } label: { Label("Cerrar", systemImage: "xmark") } }
+                ToolbarItem { Button { model.dismissLive() } label: { Label("Close", systemImage: "xmark") } }
             }
         }
     }
 
-    // MARK: Cámara
+    // MARK: Camera
 
     private func camera(_ live: StudioModel.LiveCapture) -> some View {
         VStack(spacing: 12) {
@@ -67,7 +67,7 @@ struct LiveCaptureView: View {
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: live.isConnected ? "iphone.radiowaves.left.and.right" : "iphone.slash").font(.system(size: 40))
-                        Text(live.isConnected ? "Esperando la cámara del iPhone…" : "El iPhone cerró el enlace")
+                        Text(live.isConnected ? "Waiting for the iPhone camera…" : "The iPhone closed the link")
                     }
                     .foregroundStyle(.white.opacity(0.7))
                 }
@@ -92,20 +92,20 @@ struct LiveCaptureView: View {
                         LiveRingsView(state: state).frame(width: 128, height: 128)
                     }
                     Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
-                        GridRow { Text("Fotos").foregroundStyle(.secondary); Text("\(state.shotCount)").fontWeight(.semibold) }
+                        GridRow { Text("Photos").foregroundStyle(.secondary); Text("\(state.shotCount)").fontWeight(.semibold) }
                         if let captured = state.domeCaptured {
                             let total = CaptureDome.standard(flipped: state.domeFlipped == true).targets.count
-                            GridRow { Text("Cúpula").foregroundStyle(.secondary); Text("\(captured.count) de \(total)\(state.domeFlipped == true ? " · volteada" : "")") }
+                            GridRow { Text("Dome").foregroundStyle(.secondary); Text("\(captured.count) of \(total)\(state.domeFlipped == true ? " · flipped" : "")") }
                         } else {
-                            GridRow { Text("Anillo").foregroundStyle(.secondary); Text(state.ring.displayName) }
+                            GridRow { Text("Ring").foregroundStyle(.secondary); Text(state.ring.displayName) }
                         }
                         GridRow {
-                            Text("Óptica").foregroundStyle(.secondary)
-                            Text(state.opticsLocked ? "bloqueada" : "sin bloquear").foregroundStyle(state.opticsLocked ? .green : .orange)
+                            Text("Optics").foregroundStyle(.secondary)
+                            Text(state.opticsLocked ? "locked" : "unlocked").foregroundStyle(state.opticsLocked ? .green : .orange)
                         }
-                        if let e = state.elevationDegrees { GridRow { Text("Inclinación").foregroundStyle(.secondary); Text(String(format: "%.0f°", e)) } }
+                        if let e = state.elevationDegrees { GridRow { Text("Tilt").foregroundStyle(.secondary); Text(String(format: "%.0f°", e)) } }
                         if state.pendingUploads > 0 {
-                            GridRow { Text("Por subir").foregroundStyle(.secondary); Text("\(state.pendingUploads) archivos").foregroundStyle(.orange) }
+                            GridRow { Text("To upload").foregroundStyle(.secondary); Text("\(state.pendingUploads) files").foregroundStyle(.orange) }
                         }
                     }
                     .font(.callout.monospacedDigit())
@@ -117,22 +117,22 @@ struct LiveCaptureView: View {
         }
     }
 
-    // MARK: Vista previa 3D
+    // MARK: 3D preview
 
     private func preview(_ live: StudioModel.LiveCapture) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Label("Vista previa 3D", systemImage: "cube.transparent").font(.title3.weight(.semibold))
+                    Label("3D preview", systemImage: "cube.transparent").font(.title3.weight(.semibold))
                     Spacer()
                     if live.previewRunning { ProgressView().controlSize(.small) }
-                    Button { model.refreshLivePreview() } label: { Label("Actualizar", systemImage: "arrow.clockwise") }
+                    Button { model.refreshLivePreview() } label: { Label("Refresh", systemImage: "arrow.clockwise") }
                         .buttonStyle(.glass)
                         .disabled(live.previewRunning || !live.isConnected || live.sessionRoot == nil)
                 }
                 if let root = live.sessionRoot, model.autoRunningID == root, let p = model.autoProgress {
                     VStack(alignment: .leading, spacing: 6) {
-                        Label("Procesando el escaneo terminado: \(p.stage.displayName)", systemImage: "wand.and.sparkles")
+                        Label("Processing the finished scan: \(p.stage.displayName)", systemImage: "wand.and.sparkles")
                         ProgressView(value: p.fraction)
                     }
                     .padding(12)
@@ -142,15 +142,15 @@ struct LiveCaptureView: View {
                     if let progress = feedback.previewProgress { ProgressView(value: progress) }
                     if let status = feedback.status { Text(status).foregroundStyle(.secondary) }
                     HStack(spacing: 22) {
-                        metric("En el Mac", "\(feedback.receivedShots) fotos")
-                        if let c = feedback.coverageWellSeen { metric("Cobertura", String(format: "%.0f %%", c * 100)) }
+                        metric("On the Mac", "\(feedback.receivedShots) photos")
+                        if let c = feedback.coverageWellSeen { metric("Coverage", String(format: "%.0f%%", c * 100)) }
                         if let s = feedback.sizeMillimeters, s.count == 3 {
-                            metric("Tamaño aprox.", String(format: "%.0f × %.0f × %.0f mm", s[0], s[1], s[2]))
+                            metric("Approx. size", String(format: "%.0f × %.0f × %.0f mm", s[0], s[1], s[2]))
                         }
-                        if let t = live.previewTriangles { metric("Malla", "\(t / 1000)k triángulos") }
+                        if let t = live.previewTriangles { metric("Mesh", "\(t / 1000)k triangles") }
                     }
                 } else {
-                    Text("Con 12 fotos el Mac reconstruye un modelo rápido y marca las zonas que faltan; se rehace solo cada pocas fotos.")
+                    Text("With 12 photos the Mac reconstructs a quick model and marks the missing areas; it redoes it on its own every few photos.")
                         .foregroundStyle(.secondary)
                 }
 
@@ -163,13 +163,13 @@ struct LiveCaptureView: View {
                     Image(decorative: coverage, scale: 1).resizable().scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .frame(maxHeight: 320)
-                    Text("Verde: zona vista por 3 cámaras o más · naranja: pocas · rojo: ninguna. El iPhone recibe esta misma imagen.")
+                    Text("Green: area seen by 3 cameras or more · orange: few · red: none. The iPhone receives this same image.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
 
                 if let hints = live.feedback?.hints, !hints.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Qué falta").font(.headline)
+                        Text("What's missing").font(.headline)
                         ForEach(hints, id: \.self) { hint in
                             Label(hint, systemImage: "exclamationmark.triangle.fill")
                                 .symbolRenderingMode(.multicolor)
@@ -180,7 +180,7 @@ struct LiveCaptureView: View {
                     .glassEffect(.regular, in: .rect(cornerRadius: 16))
                 }
                 if let flagged = live.feedback?.flaggedShots, !flagged.isEmpty {
-                    Text("Fotos sin alinear: " + flagged.prefix(20).map { "#\($0)" }.joined(separator: ", "))
+                    Text("Unaligned photos: " + flagged.prefix(20).map { "#\($0)" }.joined(separator: ", "))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -196,8 +196,8 @@ struct LiveCaptureView: View {
     }
 }
 
-/// La cúpula de la captura guiada vista desde arriba: anillo exterior = puntos bajos, centro = desde arriba.
-/// Verde = foto hecha, gris = pendiente.
+/// The guided capture dome seen from above: outer ring = low points, center = from above. Green = photo taken, gray =
+/// pending.
 struct DomeRadarView: View {
     let flipped: Bool
     let captured: Set<Int>
@@ -224,16 +224,16 @@ struct DomeRadarView: View {
         }
         .overlay {
             VStack(spacing: 0) {
-                Text("\(Int((dome.progress(captured: captured) * 100).rounded())) %").font(.headline.monospacedDigit())
-                Text("\(shots) fotos").font(.caption2).foregroundStyle(.secondary)
+                Text("\(Int((dome.progress(captured: captured) * 100).rounded()))%").font(.headline.monospacedDigit())
+                Text("\(shots) photos").font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .help("Cúpula de la captura guiada vista desde arriba: fuera los puntos bajos, en el centro los altos")
+        .help("Guided capture dome seen from above: low points on the outside, high ones in the center")
     }
 }
 
-/// Anillos de captura (modo manual) vistos desde arriba: bajo (interior), 45° y superior (exterior).
-/// Verde = sector con foto; blanco = hacia dónde apunta ahora el iPhone.
+/// Capture rings (manual mode) seen from above: low (inner), 45° and top (outer). Green = sector with a photo; white =
+/// where the iPhone is pointing now.
 struct LiveRingsView: View {
     let state: LiveCaptureState
     private let rings: [CaptureRing] = [.low, .mid, .high]
@@ -259,11 +259,11 @@ struct LiveRingsView: View {
             }
         }
         .overlay { Text("\(state.shotCount)").font(.title3.monospacedDigit().bold()) }
-        .help("Anillos bajo (interior), 45° y superior (exterior)")
+        .help("Low (inner), 45° and top (outer) rings")
     }
 }
 
-/// Modelo de la vista previa en el visor orbital (se recarga cada vez que el Mac termina una pasada).
+/// Preview model in the orbit viewer (reloaded every time the Mac finishes a pass).
 struct LivePreviewModel: View {
     let root: URL
     let stamp: Date?

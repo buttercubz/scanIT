@@ -1,7 +1,7 @@
 import SwiftUI
 import ReconEngine
 
-/// Comprobar la precisión sin calibre: imprimir la pieza de referencia, escanearla y compararla con su diseño.
+/// Check accuracy without calipers: print the reference part, scan it and compare it with its design.
 struct ReferencePartSection: View {
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
@@ -9,7 +9,7 @@ struct ReferencePartSection: View {
     var body: some View {
         GroupBox {
             VStack(alignment: .leading, spacing: 8) {
-                Text("¿Sin calibre? Imprime la pieza de referencia (placa 70 × 45 × 12 mm con agujero Ø10 y resalte Ø16), píntale puntos con rotulador por todas las caras, escanéala con la captura guiada sobre la hoja y compárala aquí con su diseño.")
+                Text("No calipers? Print the reference part (70 × 45 × 12 mm plate with a Ø10 hole and a Ø16 boss), mark dots on all its faces with a marker pen, scan it on the sheet with guided capture and compare it here with its design.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -23,7 +23,7 @@ struct ReferencePartSection: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } label: {
-            Label("Pieza de referencia", systemImage: "checkmark.seal")
+            Label("Reference part", systemImage: "checkmark.seal")
         }
     }
 
@@ -31,10 +31,10 @@ struct ReferencePartSection: View {
         Button {
             model.compareWithReference(item)
         } label: {
-            Label("Comparar con el diseño", systemImage: "ruler")
+            Label("Compare with the design", systemImage: "ruler")
         }
         .disabled(model.checkingReference.contains(item.id) || model.selectedIsReconstructing)
-        Button("Guardar el STL para imprimir…") { model.saveReferenceSTL() }
+        Button("Save the STL to print…") { model.saveReferenceSTL() }
         if model.checkingReference.contains(item.id) {
             ProgressView().controlSize(.small)
         }
@@ -48,7 +48,7 @@ struct ReferenceResults: View {
         VStack(alignment: .leading, spacing: 6) {
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 4) {
                 GridRow {
-                    Text("Cota"); Text("Diseño"); Text("Escaneo"); Text("Diferencia")
+                    Text("Dimension"); Text("Design"); Text("Scan"); Text("Difference")
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
@@ -60,14 +60,14 @@ struct ReferenceResults: View {
                         if let d = m.deviation {
                             Text(String(format: "%+.2f mm", d)).monospacedDigit().foregroundStyle(Self.color(d))
                         } else {
-                            Text("sin detectar").foregroundStyle(.secondary)
+                            Text("not detected").foregroundStyle(.secondary)
                         }
                     }
                 }
             }
             .font(.callout)
             if let e = report.meanAbsoluteError {
-                Text("Error medio: \(String(format: "%.2f", e)) mm · \(report.checkedAt.formatted(date: .omitted, time: .shortened))")
+                Text("Mean error: \(String(format: "%.2f", e)) mm · \(report.checkedAt.formatted(date: .omitted, time: .shortened))")
                     .font(.callout.weight(.semibold))
             }
             ForEach(report.notes, id: \.self) { note in

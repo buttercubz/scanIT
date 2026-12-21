@@ -1,41 +1,41 @@
 import Foundation
 import Network
 
-/// Enlace en vivo iPhone → Mac durante la captura.
+/// Live iPhone → Mac link during capture.
 ///
-/// Mantiene dos conexiones con ReconStudio:
-/// - el **canal en vivo**: fotogramas de la vista previa y estado de la captura hacia el Mac, y de vuelta lo que
-///   el Mac va viendo (fotos recibidas, reconstrucción previa, zonas que faltan);
-/// - un **canal de archivos** por sesión: cada foto se sube en cuanto se guarda, así que al terminar de
-///   fotografiar el Mac ya tiene la sesión entera y verificada.
+/// It keeps two connections with ReconStudio:
+/// - the **live channel**: preview frames and capture state to the Mac, and back again what the Mac is seeing (photos
+///   received, preview reconstruction, missing areas);
+/// - one **file channel** per session: each photo is uploaded as soon as it is saved, so by the time the shooting ends the
+///   Mac already has the whole session, verified.
 ///
-/// Todo es reanudable: si la Wi‑Fi se corta, la siguiente sincronización reenvía solo lo que falte.
+/// Everything is resumable: if the Wi‑Fi drops, the next sync resends only what is missing.
 public actor LiveLink {
     public struct Feedback: Sendable {
         public var info: LiveFeedback
-        /// JPEG opcional: render de la reconstrucción previa hecha en el Mac.
+        /// Optional JPEG: render of the preview reconstruction made on the Mac.
         public var image: Data?
     }
 
     public struct SyncReport: Sendable, Equatable {
         public var filesSent: Int
         public var bytesSent: Int64
-        /// Fotos del manifest sincronizado.
+        /// Photos in the synced manifest.
         public var shots: Int
-        /// Archivos que el Mac echa en falta tras la tanda (se reenvían en la siguiente).
+        /// Files the Mac finds missing after the batch (they are resent in the next one).
         public var missing: [String]
     }
 
     public enum LinkError: Error, LocalizedError {
         case notConnected
 
-        public var errorDescription: String? { "Sin enlace con el Mac" }
+        public var errorDescription: String? { "No link to the Mac" }
     }
 
-    /// Nombre Bonjour del Mac hasta conectar; después, la dirección concreta del canal en vivo (los canales de
-    /// archivos van a la misma, sin volver a resolver).
+    /// Bonjour name of the Mac until connected; afterwards, the concrete address of the live channel (the file channels go
+    /// to the same one, without resolving again).
     private var endpoint: NWEndpoint
-    /// El código, o la clave propia de este iPhone; en cuanto el Mac da una, se usa esa.
+    /// The code, or this iPhone's own key; as soon as the Mac gives one, that is what is used.
     private var key: LinkKey
     private let deviceName: String
     private let linkID = UUID()
@@ -43,7 +43,7 @@ public actor LiveLink {
     private var control: FramedConnection?
     private var readerTask: Task<Void, Never>?
     private var fileLane: (sessionID: UUID, connection: FramedConnection)?
-    /// Archivos que el Mac ya confirmó en este enlace ("ruta|sha").
+    /// Files the Mac has already confirmed on this link ("path|sha").
     private var confirmed: Set<String> = []
     private var previewBusy = false
     private var previewSequence = 0
@@ -54,10 +54,10 @@ public actor LiveLink {
     private var lastHeard = ContinuousClock.now
     private var viable = true
 
-    /// Lo que va diciendo el Mac. Termina cuando el enlace se cierra.
+    /// What the Mac keeps saying. Ends when the link closes.
     public nonisolated let feedback: AsyncStream<Feedback>
     private let feedbackContinuation: AsyncStream<Feedback>.Continuation
-    /// Fotos que pide el Mac, con una imagen por vista.
+    /// Photos the Mac requests, with one image per view.
     public nonisolated let photoRequests: AsyncStream<(PhotoRequest, [Data])>
     private let requestContinuation: AsyncStream<(PhotoRequest, [Data])>.Continuation
 
@@ -73,16 +73,16 @@ public actor LiveLink {
         self.init(endpoint: endpoint, key: .code(pairingCode), deviceName: deviceName)
     }
 
-    /// La clave propia que ha dado el Mac en esta conexión (para guardarla), si se entró con el código.
+    /// The own key the Mac gave on this connection (to save it), if the connection was made with the code.
     public var issuedKey: LinkKey? { issued }
     private var issued: LinkKey?
 
     public var isConnected: Bool { control != nil }
 
-    /// Abre el canal en vivo (una sola vez por enlace). Devuelve el nombre del Mac.
+    /// Opens the live channel (only once per link). Returns the Mac's name.
     @discardableResult
     public func connect(timeout: TimeInterval = 15) async throws -> String {
-        precondition(control == nil && !isConnecting, "LiveLink.connect se llama una sola vez; para reconectar crea otro enlace")
+        precondition(control == nil && !isConnecting, "LiveLink.connect is called only once; to reconnect, create another link")
         isConnecting = true
         defer { isConnecting = false }
         let hello = TransferHello(sessionID: linkID, sessionName: "", deviceName: deviceName, fileCount: 0, totalBytes: 0,
@@ -111,15 +111,15 @@ public actor LiveLink {
         return welcome.serverName
     }
 
-    // MARK: - Notar un corte
+    // MARK: - Noticing a dropout
 
-    /// Sin noticias del Mac durante este rato, el enlace está roto. TCP tardaba unos 25 s en darse cuenta.
+    /// No news from the Mac for this long means the link is broken. TCP took about 25 s to notice.
     static let silenceLimit: Duration = .seconds(8)
     static let pulseInterval: Duration = .seconds(2)
 
     private func heard() { lastHeard = .now }
 
-    /// Una señal cada dos segundos, y lo que sea que llegue vale de respuesta.
+    /// One signal every two seconds, and whatever arrives counts as a reply.
     private func startPulse(_ connection: FramedConnection) {
         pulse = Task { [weak self] in
             var n = 0, before = ContinuousClock.now
@@ -135,13 +135,13 @@ public actor LiveLink {
 
     private func beat(_ n: Int, asleep: Bool, _ connection: FramedConnection) {
         guard control === connection else { return }
-        // Con la app suspendida no corre nada: el silencio de ese rato no es del Mac. Se le da otra oportunidad.
+        // With the app suspended nothing runs: the silence during that time is not the Mac's fault. It gets another chance.
         if asleep { lastHeard = .now }
         guard lastHeard.duration(to: .now) < Self.silenceLimit else { close(); return }
         Task { try? await connection.send(.ping(n)) }
     }
 
-    /// La red dejó de servir (se fue la Wi‑Fi). A veces vuelve al momento, al cambiar de punto de acceso.
+    /// The network stopped working (the Wi‑Fi went away). Sometimes it comes right back, when switching access points.
     private func viability(_ ok: Bool, _ connection: FramedConnection) async {
         guard control === connection else { return }
         viable = ok
@@ -155,15 +155,15 @@ public actor LiveLink {
         close()
     }
 
-    /// Corta el canal de archivos (la sincronización en curso falla y no sale nada más). Se usa al descartar un
-    /// escaneo: así ningún archivo tardío vuelve a crear en el Mac la carpeta que acaba de ir a la Papelera.
+    /// Cuts the file channel (the sync in progress fails and nothing else goes out). Used when a scan is discarded: that
+    /// way no late file recreates on the Mac the folder that has just gone to the Trash.
     public func dropFileLane() {
         fileLane?.connection.cancel()
         fileLane = nil
         pendingSync = nil
     }
 
-    /// Cierra el enlace. Después hay que crear otro `LiveLink`.
+    /// Closes the link. After that, another `LiveLink` has to be created.
     public func close() {
         readerTask?.cancel()
         readerTask = nil
@@ -177,15 +177,15 @@ public actor LiveLink {
         requestContinuation.finish()
     }
 
-    // MARK: - Canal en vivo
+    // MARK: - Live channel
 
     public func send(state: LiveCaptureState) async throws {
         guard let control else { throw LinkError.notConnected }
         try await control.send(.liveState(state))
     }
 
-    /// Manda un fotograma de la vista previa. Si el anterior aún no ha salido, este se descarta:
-    /// con una red lenta baja el ritmo en vez de acumular retraso.
+    /// Sends a preview frame. If the previous one has not gone out yet, this one is dropped: on a slow network the rate
+    /// drops instead of lag piling up.
     public func sendPreview(jpeg: Data, width: Int, height: Int) async {
         guard let control, !previewBusy, jpeg.count <= TransferProtocol.maxPayloadBytes else { return }
         previewBusy = true
@@ -194,12 +194,11 @@ public actor LiveLink {
         previewBusy = false
     }
 
-    // MARK: - Sincronización de archivos
+    // MARK: - File sync
 
-    /// Sube lo que al Mac le falte de la sesión (fotos, profundidad, máscaras) y después `session.json`.
-    /// Si ya hay una sincronización en marcha, esta queda anotada, se hace al terminar la actual y devuelve `nil`.
-    /// Si la que está en marcha falla, la anotada se pierde con ella: quien llama debe reintentar ante un error
-    /// (`pendingFiles(for:)` dice cuánto queda).
+    /// Uploads whatever the Mac is missing from the session (photos, depth, masks) and then `session.json`. If a sync is
+    /// already in progress, this one is noted, runs when the current one ends and returns `nil`. If the one in progress
+    /// fails, the noted one is lost with it: the caller must retry on error (`pendingFiles(for:)` says how much is left).
     @discardableResult
     public func sync(folder: SessionFolder) async throws -> SyncReport? {
         if isSyncing {
@@ -215,7 +214,7 @@ public actor LiveLink {
             do {
                 report = try await syncOnce(current)
             } catch {
-                // La conexión de archivos queda en un estado desconocido: se abre otra en el siguiente intento.
+                // The file connection is left in an unknown state: another one is opened on the next attempt.
                 fileLane?.connection.cancel()
                 fileLane = nil
                 throw error
@@ -225,7 +224,7 @@ public actor LiveLink {
         return report
     }
 
-    /// Archivos de la sesión que aún no están confirmados por el Mac.
+    /// Session files not yet confirmed by the Mac.
     public func pendingFiles(for folder: SessionFolder) -> Int {
         guard let files = try? TransferPlan.prepare(folder).files else { return 0 }
         return files.filter { !confirmed.contains(Self.key($0)) }.count
@@ -261,10 +260,10 @@ public actor LiveLink {
         try await TransferClient.sendFile(manifestFile, from: folder, over: connection, data: manifestData) { _ in }
         try await connection.send(.finish)
         guard case .finished(_, let missing) = try await connection.receive(timeout: TransferClient.responseTimeout).0 else {
-            throw TransferClientError.unexpected("se esperaba finished")
+            throw TransferClientError.unexpected("expected finished")
         }
         if !missing.isEmpty {
-            // El Mac no tiene algo que dábamos por confirmado (p. ej. se borró allí): se vuelve a ofrecer.
+            // The Mac is missing something we took as confirmed (e.g. it was deleted there): it is offered again.
             let lost = Set(missing)
             confirmed = confirmed.filter { key in !lost.contains(String(key.prefix { $0 != "|" })) }
         }

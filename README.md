@@ -1,281 +1,614 @@
-# scanIT — fotogrametría iPhone → Mac
+# scanIT
 
-Dos apps nativas Swift que se comunican solo a través de una **carpeta de sesión con `session.json`**:
+**Turn a real object into a part you can 3D print, with an iPhone, a Mac and the AI of your choice.**
 
-- **CaptureApp** (iPhone, iOS 26): **grabación guiada con ARKit** — apuntas a la pieza (Vision la contornea en vivo), tocas *Empezar* y, mientras la rodeas, la app dispara sola en cada punto de una cúpula dibujada en realidad aumentada alrededor de la pieza, guardando la pose de ARKit de cada foto (escala en cualquier iPhone y volumen de la pieza). *Cancelar* y *Terminar* explícitos. Modo manual (Ajustes) para piezas difíciles: captura determinista con la gran angular física (foco, exposición y balance de blancos bloqueados, flash apagado), HEIF 48 MP o Bayer RAW 12 MP, HUD de anillos, disparo automático, QA de nitidez en vivo con MPS, máscaras de Vision y envío por Wi‑Fi (Bonjour + SHA‑256).
-  **Modo combinado con LiDAR** en iPhone/iPad Pro: cada toma (o una de cada N, si la salida no admite profundidad a 48 MP) guarda también su profundidad LiDAR y los intrínsecos de la cámara.
-- **ReconStudio** (macOS 26): **proceso automático hasta el STL**, rediseño Liquid Glass con capas en el visor, recepción Wi‑Fi, QA y poda en GPU (MPS), reconstrucción con `PhotogrammetrySession` con todos sus parámetros, monitor de `.automaticDownsampling`, **escala métrica automática con la hoja de calibración o con LiDAR**, verificación con calibre (2 puntos) y STL en milímetros apoyado como estaba la pieza.
-- **Enlace en vivo** entre los dos: mientras capturas, el Mac ve la cámara del iPhone, recibe cada foto al momento y reconstruye
-  una vista previa 3D cada pocas tomas; el iPhone recibe de vuelta la cobertura y qué zonas faltan.
-- **`scanit`** (CLI): lo mismo sin interfaz, para benchmarks y para trabajar sin Xcode.
+scanIT is two native Swift apps and a command line tool:
 
-**Cómo se usa:** [docs/GUIA.md](docs/GUIA.md), paso a paso para el iPhone y el Mac. Es la misma guía que muestran las
-apps (se abre sola la primera vez; después, botón «?» en el iPhone y Ayuda › Guía de ReconStudio, ⌘?, en el Mac).
-Los textos viven en `ScanCore/Guide/Guide.swift`; tras cambiarlos, `scanit guide --out docs/GUIA.md` regenera la copia.
+- **CaptureApp** (iPhone) guides you around the object and takes the photos on its own.
+- **ReconStudio** (Mac) receives them live, reconstructs the object, works out its real size in millimeters, isolates it from the
+  table and leaves an STL or 3MF ready for the slicer.
+- **An MCP server** built into ReconStudio lets any AI that speaks [MCP](https://modelcontextprotocol.io) (Claude, Codex, Gemini…)
+  look at the part, measure it in the photos, repair it or rebuild it with exact shapes, while you watch in the app.
 
-## Estructura
+No 3D scanner, no turntable, no cloud service and no API keys inside the app. The aim is not metrology: it is a model as close to the
+real object as a phone allows, that a person can finish with a few quick corrections.
+
+| Photo | Segmentation | Point cloud | Reconstruction | Polished over MCP |
+|:---:|:---:|:---:|:---:|:---:|
+| <img src="docs/images/blower-1-photo.jpg" width="160" alt="Photo of a black handheld blower on the calibration sheet"> | <img src="docs/images/blower-2-segmentation.jpg" width="160" alt="The blower outlined in blue, with the rest dimmed"> | <img src="docs/images/blower-3-cloud.jpg" width="160" alt="Sparse point cloud, mostly on the printed codes"> | <img src="docs/images/blower-4-reconstructed-clay.jpg" width="160" alt="Reconstructed blower with soft edges and dents"> | <img src="docs/images/blower-5-polished-clay.jpg" width="160" alt="Rebuilt blower with flat faces, sharp edges and engraved lines"> |
+| <img src="docs/images/can-1-photo.jpg" width="160" alt="Photo of an aerosol can on the calibration sheet"> | <img src="docs/images/can-2-segmentation.jpg" width="160" alt="The can outlined in blue"> | <img src="docs/images/can-3-cloud.jpg" width="160" alt="Point cloud of the can's label"> | <img src="docs/images/can-4-reconstructed-clay.jpg" width="160" alt="Reconstructed can with a dented surface and a lumpy cap"> | <img src="docs/images/can-5-polished-clay.jpg" width="160" alt="Rebuilt can, smooth and round, with a clean nozzle"> |
+| <img src="docs/images/lever-1-photo.jpg" width="160" alt="Photo of a black brake lever on the calibration sheet"> | <img src="docs/images/lever-2-segmentation.jpg" width="160" alt="The lever outlined in blue"> | <img src="docs/images/lever-3-cloud.jpg" width="160" alt="Point cloud with hardly any point on the lever"> | <img src="docs/images/lever-4-reconstructed-clay.jpg" width="160" alt="Reconstructed lever still joined to the sheet"> | <img src="docs/images/lever-5-polished-clay.jpg" width="160" alt="Rebuilt lever, clean and separate from the sheet"> |
+
+*Three real scans made with an iPhone 15 Plus (no LiDAR). Every image in a row is drawn from the position of the same photo.*
+[How each one evolved ↓](#from-photo-to-part-three-real-examples)
+
+---
+
+## Contents
+
+1. [What to expect](#what-to-expect)
+2. [From photo to part: three real examples](#from-photo-to-part-three-real-examples)
+3. [Quick start](#quick-start)
+4. [Architecture](#architecture)
+5. [Capture on the iPhone](#capture-on-the-iphone)
+6. [Live link](#live-link)
+7. [Processing on the Mac](#processing-on-the-mac)
+8. [Real size: where the millimeters come from](#real-size-where-the-millimeters-come-from)
+9. [Preparing the part for printing](#preparing-the-part-for-printing)
+10. [Diagnosis](#diagnosis)
+11. [The MCP server](#the-mcp-server)
+12. [ReconStudio, the Mac app](#reconstudio-the-mac-app)
+13. [Command line](#command-line)
+14. [Building and testing](#building-and-testing)
+15. [Validation](#validation)
+16. [Limits and open issues](#limits-and-open-issues)
+17. [Privacy and security](#privacy-and-security)
+18. [Map of the code](#map-of-the-code)
+
+More documents: the step-by-step [user guide](docs/GUIDE.md) (the same text the apps show), the
+[engineering log](docs/ENGINEERING_LOG.md) with every problem found and how it was solved, and the calibration sheet to print
+([A4](docs/calibration-sheet-A4.pdf), [Letter](docs/calibration-sheet-letter.pdf)).
+
+---
+
+## What to expect
+
+- **Any recent iPhone works.** LiDAR (Pro models) and TrueDepth (the Face ID camera) help when they are there; neither is required.
+- **A scan takes about 3–5 minutes** to capture and a few more to process on an Apple silicon Mac.
+- **The size** comes from a printed calibration sheet (around ±0.2–0.5% when you measure your print), from depth sensors (±0.5%) or
+  from ARKit's own tracking (±1.5%, with nothing to print).
+- **The shape** photogrammetry gives is good on textured objects and poor on shiny, smooth or black ones: dents, soft edges, bits of
+  table stuck to the base. That is what the MCP server is for: an AI can rebuild a manufactured object with flat faces, true cylinders and
+  named dimensions, fitted to the outline of the object in your photos.
+- **You keep control.** The reconstruction is never modified; everything done on top can be seen on a timeline and undone.
+
+---
+
+## From photo to part: three real examples
+
+All three parts were photographed at home with an iPhone 15 Plus on the calibration sheet, reconstructed by ReconStudio and then
+finished by Claude Code connected to scanIT over MCP. They are hard cases on purpose: two glossy black objects and a printed
+aluminum can.
+
+**1. Photo.** The iPhone locks focus, exposure and white balance, and takes the photos by itself as you move around.
+
+**2. Segmentation.** Each photo is separated into *part* and *everything else*. Vision tends to take the sheet and the part on top of it
+as a single object, so scanIT uses the codes printed on the sheet and, once there is a model, its projection in each photo, to keep
+only the part.
+
+**3. Point cloud.** RealityKit finds points that repeat across photos and works out where each camera was. Look at the blower and the
+lever: nearly all the points are on the printed codes. A glossy black surface offers nothing to match, and that is exactly why their
+raw surface comes out dented.
+
+**4. Reconstruction.** The mesh, isolated from the table and in millimeters. The colors look right; the shape underneath does not.
+
+**5. Polished over MCP.** The AI looks at the photos and the mesh, measures, rebuilds the part and checks it against the real outline in
+the photos.
+
+| | Reconstruction, with texture | Same mesh, shape only | Polished, with color |
+|---|:---:|:---:|:---:|
+| **Blower** | <img src="docs/images/blower-4-reconstructed-texture.jpg" width="220" alt="Textured reconstruction of the blower"> | <img src="docs/images/blower-4-reconstructed-clay.jpg" width="220" alt="Shape of the reconstructed blower"> | <img src="docs/images/blower-5-polished-texture.jpg" width="220" alt="Rebuilt blower with color"> |
+| **Aerosol can** | <img src="docs/images/can-4-reconstructed-texture.jpg" width="220" alt="Textured reconstruction of the can"> | <img src="docs/images/can-4-reconstructed-clay.jpg" width="220" alt="Shape of the reconstructed can"> | <img src="docs/images/can-5-polished-texture.jpg" width="220" alt="Rebuilt can with its label"> |
+| **Brake lever** | <img src="docs/images/lever-4-reconstructed-texture.jpg" width="220" alt="Textured reconstruction of the lever"> | <img src="docs/images/lever-4-reconstructed-clay.jpg" width="220" alt="Shape of the reconstructed lever"> | <img src="docs/images/lever-5-polished-texture.jpg" width="220" alt="Rebuilt lever in black"> |
+
+| | Photos used | Points in the cloud | Depth sensor | What was hard |
+|---|---:|---:|---|---|
+| Blower | 100 | 3,377 | TrueDepth | Matte black plastic, thin engraved lines, a grille |
+| Aerosol can | 99 of 121 | 8,100 | none | Curved shiny metal, a cap with almost no texture |
+| Brake lever | 103 of 115 | 5,700 | TrueDepth in 43 photos | Thin, glossy black, lying flat on the sheet |
+
+**How the polishing was done, precisely.** Claude Code used scanIT's tools to see each part from any angle, crop and enlarge the photos,
+inspect the topology and measure how far the mesh was from the outline in the photos. For these three parts it then wrote its own
+geometry code to build the new mesh, which was put in the scan in place of the reconstructed one. That work is what led to the
+exact-shape tools the server has now (`build_model`, `fit_model`, `face_photo`…), so that the next AI does not have to write code
+to get there. A person still reviews the result: details an AI could not see are listed under *What to check*.
+
+---
+
+## Quick start
+
+You need a Mac with Apple silicon on macOS 26 or later, an iPhone on iOS 26 or later, and Xcode 27 to build.
+
+```bash
+git clone https://github.com/buttercubz/scanIT.git
+open scanIT/scanIT.xcodeproj
+```
+
+1. In Xcode choose **your own team** under *Signing & Capabilities* for both targets (a free personal team works) and, if Xcode asks for
+   it, change the bundle identifiers. Turn on Developer Mode on the iPhone.
+2. Run the **ReconStudio** scheme on the Mac, in *Release*, and the **CaptureApp** scheme on the iPhone.
+3. In ReconStudio, *File › Calibration sheet…* prints the sheet and records what your printer really did.
+4. On the iPhone tap the Mac capsule, type the 6-digit code ReconStudio shows and choose your Mac.
+5. Put the object on the sheet, aim, tap **Start** and move around it. Tap **Finish**: the Mac does the rest and tells you when the STL is
+   ready.
+6. Optional: connect an AI (*Inspector › AI › Connect an AI…*) and ask it to improve the part.
+
+---
+
+## Architecture
+
+### The big picture
+
+```mermaid
+flowchart LR
+  subgraph iPhone["iPhone · CaptureApp"]
+    cam["Camera, ARKit,<br/>LiDAR / TrueDepth"] --> guide["Guided capture<br/>dome, shutter, voice"]
+    guide --> s1[("Session folder")]
+  end
+  s1 <-->|"Live link<br/>TLS-PSK over Wi‑Fi"| s2
+  subgraph Mac["Mac · ReconStudio"]
+    s2[("Session folder")] --> auto["Automatic process<br/>RealityKit + scale + crop"]
+    auto --> s2
+    s2 --> ui["Viewer, inspector,<br/>timeline"]
+    s2 --> out["STL / 3MF"]
+    mcp["MCP server<br/>(separate process)"] <--> s2
+  end
+  ai["Claude, Codex, Gemini…"] <-->|stdio| mcp
+```
+
+Four ideas hold it together:
+
+1. **The session folder is the contract.** Everything the apps, the command line and the MCP server know about a scan is in one
+   portable folder with a `session.json`. They never talk to each other through shared memory: they read and write that folder. You can
+   copy it, send it by AirDrop or process it on another Mac.
+2. **The reconstruction is immutable.** Repairs, touch-ups, exact models and scale are recorded next to it and applied when the STL is
+   made. Any of them can be undone, and processing again does not lose them.
+3. **What can be measured is measured by code.** Deterministic code computes sizes, holes, coverage and error against the photos. The AI
+   interprets, decides and describes; it does not invent numbers.
+4. **The app has no AI of its own.** It exposes tools. You bring the AI, with your account, and can change it whenever you like.
+
+### Packages
+
+```mermaid
+flowchart TD
+  CaptureApp --> ScanCore
+  ReconStudio --> ReconStudioUI
+  ReconStudioUI --> ReconEngine
+  scanit["scanit (CLI)"] --> ReconEngine
+  ReconEngine --> ScanCore
+```
+
+| Module | Platform | What it holds |
+|---|---|---|
+| **ScanCore** | iOS + macOS | Session contract, capture dome and shutter logic, calibration sheet and marker scale, geometry (meshes, distance fields, feature detection, exact shapes), photo quality on the GPU, part segmentation, link protocol and encryption, texts of the guide |
+| **ReconEngine** | macOS | RealityKit reconstruction, automatic process, live preview, part masks, crop, diagnosis, comparison with photos and depth, exact-model fitting, print preparation, 3MF, MCP server |
+| **ReconStudioUI** | macOS | The Mac app: library, viewer, inspector, live view, AI panel, timeline, demo video |
+| **scanit** | macOS | The same engine without an interface |
+| **CaptureApp** | iOS | Camera, ARKit, guided and manual capture, requested photos |
+
+There are no third-party dependencies. The heavy lifting is done by Apple frameworks: RealityKit (`PhotogrammetrySession`), ARKit,
+Vision, Metal Performance Shaders, Network, SceneKit and SwiftUI.
+
+### The session folder
 
 ```
-Packages/ScanCore    contrato de sesión, SHA-256, grafo MPS, máscaras Vision, profundidad, OBJ/STL, BVH,
-                     estimador de escala LiDAR, protocolo Wi-Fi (iOS + macOS)
-Packages/ReconKit    ReconEngine (PhotogrammetrySession, poda, fusión LiDAR, STL), ReconStudioUI, scanit
-Apps/CaptureApp      app de iPhone (SwiftUI + AVFoundation)
-Apps/ReconStudio     punto de entrada de la app de Mac
-scanIT.xcodeproj     proyecto de Xcode (dos apps; las carpetas de Apps/ se sincronizan solas con el disco)
+session.json                 manifest: photos, camera, scales, known dimensions, print settings
+frames/0001.heic|dng         original photos, never recompressed
+masks/0001_part.tif          silhouette of the part (8 bits)
+depth/0001_depth.tif         depth in meters (float32), if there was a sensor
+meta/0001.json               quality of each photo
+exports/
+  obj/                       reconstructed mesh and textures
+  poses.json                 where each photo was taken from
+  sparse_cloud.ply           point cloud
+  crop.json                  volume of the part
+  part_masks.json            silhouettes redone with the model
+  auto.json                  report of the automatic process
+  diagnostics.json           report of the diagnosis, plus rendered views
+  exact/                     exact models: draft.json, M1.json, M2.json…
+  ai_history/                shape of the part after each change (timeline)
+  assistant_edits.json       every change, with its reason and its way back
+  ai_activity.json           what the connected AI is doing right now
+  live/                      preview made while capturing
+  part_scaled_mm.stl         the part, in millimeters
 ```
 
-Carpeta de sesión: `session.json`, `frames/0001.heic|dng`, `masks/0001_mask.tif`, `depth/0001_depth.tif`,
-`meta/0001.json`, `exports/` (`model.usdz`, `obj/`, `poses.json`, `sparse_cloud.ply`, `part_scaled_mm.stl`, `bench.json`).
+Writes are atomic, and changes to `session.json` go through a read–modify–write lock, because the app, the link and the MCP server may
+all want to change it at once.
 
-Escala, en todo el proyecto: `mm = coordenada del modelo (m) × 1000 × factor`. Prioridad por defecto:
-hoja de calibración → LiDAR → calibre de 2 puntos; las demás fuentes quedan como verificación cruzada.
+### Coordinates and scale
 
-## Hoja de calibración (cualquier iPhone, también sin LiDAR)
+A single convention across the whole project:
 
-Hay un **asistente** en las dos apps: en el iPhone, *Ajustes › Hoja de calibración* (o tocando el aviso «Hoja detectada
-sin medir» al apuntar); en el Mac, *Archivo › Hoja de calibración…* (⇧⌘K). Imprimir, medir y guardar, una vez por hoja.
+> **real millimeters = model coordinate (meters) × 1000 × factor**
 
-1. Imprime el PDF **al 100 %** (desde el asistente, o `scanit sheet hoja.pdf --paper a4|letter`).
-2. Mide con el calibre la distancia entre las cruces A–B y C–D (nominal 140 mm). Las impresoras se desvían 0,5–1,5 %
-   y a veces distinto en cada eje; la app lo corrige con estas dos medidas. El asistente las comprueba al vuelo
-   (exacta < 0,5 %, normal ≤ 2 %, más de un 2 % suele ser «ajustar a la página», y avisa si parecen centímetros).
-3. Apoya la pieza en el recuadro y apunta: el iPhone reconoce la hoja (basta un código) y lo confirma antes de empezar;
-   las medidas del iPhone viajan con cada escaneo y el Mac las adopta si aún no tiene las suyas. Para la pasada
-   volteada, retira la hoja (el iPhone lo recuerda si la sigue viendo).
-4. Tras reconstruir, ReconStudio/`scanit` detecta los 8 códigos QR con Vision, los triangula con las poses de RealityKit,
-   estima la focal con un ajuste conjunto (Levenberg–Marquardt) que trata la hoja como cuerpo rígido y obtiene escala,
-   residuo de la hoja en mm, deformación H/V y el plano de la hoja: el STL sale apoyado en la cama como en la captura.
-5. **Precisión lograda**: Inspector › Escala muestra la precisión estimada sobre el lado mayor de la pieza
-   («±0,2 % · ±0,27 mm en 109 mm»; hoja medida ±0,2 %, sin medir ±1,2 %, LiDAR ±0,5 %, ARKit ±1,5 %, calibre ±0,5 mm
-   sobre lo medido) y avisa si otra fuente se aparta más de lo que explican las dos. También va en el aviso «STL listo»
-   y en el iPhone. Si mediste la hoja después de procesar, «Recalcular la escala con la hoja medida» la mejora.
+The printed part has its own frame: millimeters, Z up, centered in XY and resting on Z = 0. The STL, the diagnosis, the viewer and every
+MCP tool use it, so a coordinate read in one place is valid in the others.
 
-## Grabación guiada (iPhone)
+---
 
-1. **Apunta** a la pieza: Vision la detecta y la contornea en azul (si hay varios objetos, toca el que quieres).
-2. **Empezar**: ARKit fija la pieza en el espacio con los puntos que caen dentro del contorno y el plano de la mesa
-   (centro, radio, altura); se bloquean foco, exposición y balance de blancos.
-3. **Rodéala**: alrededor aparece una cúpula de 60 puntos (24 a 10°, 24 a 35°, 12 a 62°). La foto se hace sola cuando la
-   cámara está sobre un punto pendiente, la pieza en el centro, a la distancia de la primera foto y el teléfono quieto
-   0,25 s (vibra y el punto se pone verde). Arriba, una indicación («Rodea hacia la derecha», «Sube…», «Más despacio»);
-   abajo, el mapa de la cúpula visto desde arriba y el progreso por anillo. El centro se afina con el cruce de los ejes
-   ópticos de las fotos ya hechas. Capas (contorno, cúpula, mapa) activables.
-4. **Voltear** (opcional): segunda pasada con la pieza boca abajo (28 puntos), en un mundo de ARKit nuevo.
-5. **Terminar** marca la captura como completa (`captureFinishedAt`) y el Mac la procesa sola; **✕** la descarta: borra las
-   fotos del iPhone y el Mac manda su copia a la Papelera (antes se corta la subida para que nada la recree).
+## Capture on the iPhone
 
-Las fotos son las de alta resolución de ARKit (`captureHighResolutionFrame`, ~12 MP según el iPhone) con su pose
-(`ShotRecord.arkit`) e intrínsecos; la lógica (cúpula, disparo, localización) está en `ScanCore/Capture/CaptureDome.swift`
-con tests. En el simulador, la escena sintética hace de cámara y un «usuario virtual» sigue las indicaciones (o te mueves
-arrastrando): completa la cúpula en ~1 minuto. Allí las poses llevan un 1,2 % de error de escala a propósito, como una IMU real.
+### Guided mode
 
-## Enlace en vivo iPhone ↔ Mac
+1. **Aim.** Vision finds the object and draws its outline live. If there are several, tap yours.
+2. **Start.** ARKit places the part in space using the points that fall inside the outline and the plane of the table: center, radius
+   and height. Focus follows the part; exposure and white balance are locked so that all the photos match.
+3. **Move around it.** A dome of 60 points appears around the part: 24 at 18° above the table, 24 at 38° and 12 at 62°. A photo is taken
+   when the camera is over a pending point, the part is centered, the distance is right and the *image* is still. The limit on movement
+   is computed from the exposure and the focal length (at most about 4 pixels of blur), not from a fixed speed. The phone vibrates and
+   the point turns green.
+4. **No room to walk around?** Choose *Half turn* or *Front only*: you photograph what is in front of you, turn the part in place and carry on.
+   The sheet turning with the part tells the app how much it moved.
+5. **Flip** (optional): a second, smaller dome with the part upside down, for the base.
+6. **Finish.** The app reviews the scan and tells you what is worth repeating before you put the object away.
 
-1. En ReconStudio, el receptor Wi‑Fi muestra un código de 6 dígitos.
-2. En el iPhone, botón del Mac (arriba a la izquierda) → escribe el código → elige tu Mac. Queda recordado: la próxima vez
-   se enlaza solo, y sin código, en cuanto ambos están en la misma red.
-3. Captura como siempre. Mientras tanto:
-   - **El Mac ve la cámara** (~8 fotogramas/s a 640 px), los anillos cubiertos y el último mensaje del iPhone.
-   - **Cada foto sube al guardarse** (con su profundidad y su máscara), verificada por SHA‑256. Al terminar de fotografiar,
-     la sesión ya está completa en el Mac. Si la Wi‑Fi se corta, al volver solo sube lo que falte. Las subidas van en
-     cola, de una en una: una foto nueva no corta la que está subiendo, y un escaneo terminado sigue subiéndose aunque
-     empieces otro, el Mac no esté a la vista o cierres la app (la cola se recuerda hasta que el Mac lo confirma).
-   - **Vista previa 3D**: con 12 fotos, y después cada ~8 fotos nuevas, el Mac reconstruye un modelo rápido (detalle
-     `preview`, fotos a 1600 px: 3–10 s), calcula qué partes han visto menos de 3 cámaras y lo convierte en avisos:
-     «Zona poco vista: lado −X (40 cm²)», «Falta la parte de arriba: haz el anillo Superior», «3 fotos sin alinear».
-   - **El iPhone recibe** el recuento de fotos ya en el Mac, el porcentaje de cobertura, el tamaño aproximado de la pieza
-     (si hay LiDAR u hoja) y el mapa de cobertura (verde / naranja / rojo) para ver el hueco con la pieza aún en la mesa.
+Photos are ARKit's high-resolution frames with their pose and intrinsics. The pose gives a scale on any iPhone and the volume of the
+part, which the Mac uses later to remove the table.
 
-4. **Fotos que faltan.** El Mac puede pedir fotos de un escaneo ya hecho (desde Diagnóstico, o la IA con `request_photos`). Llegan
-   al iPhone por el canal en vivo con una imagen por vista, se hacen como un escaneo corto (`session.json`: `complements`) y el
-   Mac las suma al original y lo vuelve a procesar. La petición vive en `exports/photo_request.json`.
+### Manual mode
 
-El iPhone y el Mac se mandan una señal cada 2 s: un corte se nota en unos 8 s (TCP solo tardaba unos 25) y el iPhone vuelve a
-enlazarse casi al momento. Las novedades se negocian al saludar (`features`): una versión anterior sigue funcionando sin ellas.
+For small or difficult objects: photo by photo with the physical wide camera at 48 MP HEIF or 12 MP Bayer RAW, with everything locked,
+a ring guide and an automatic shutter that fires when the phone is still.
 
-Todo queda en `exports/live/` de la sesión: no toca el modelo final ni las escalas. Lo que el Mac haya editado en una sesión
-(fotos excluidas, calibración, cotas) se conserva cuando el iPhone vuelve a enviarla o sigue sincronizando.
+### Depth sensors
 
-Sin iPhone se puede probar igual: la app en el **simulador de iOS** usa una cámara simulada (una pieza sintética sobre la
-hoja de calibración, con "LiDAR" exacto) y recorre los anillos sola con el disparo automático; y por terminal,
-`scanit serve <carpeta>` hace de Mac y `scanit live-send <sesión> --code … --port …` hace de iPhone.
+| Source | Where | Used for |
+|---|---|---|
+| LiDAR | iPhone Pro | Scale, and a second opinion on the shape |
+| TrueDepth | Front camera, any Face ID iPhone | The same at close range. The screen faces the part, so the guidance is **spoken** |
+| Dual camera (stereo) | Manual mode | Relative check only |
 
-### Seguridad del enlace
+A TrueDepth pass can be part of the same scan, or two scans of the same part can be merged on the Mac.
 
-Todo el enlace (vista previa, fotos, avisos) va **cifrado** con TLS 1.2 y una clave precompartida (suite
-`TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`):
+### Photo quality while there is still time
 
-- **La primera vez**, la que los dos derivan del código (HKDF‑SHA256). El código no viaja nunca: si no coincide, el handshake
-  falla y el iPhone dice «Código de emparejamiento incorrecto» (y no reintenta solo con ese código). Tras 5 códigos erróneos en un
-  minuto el Mac corta toda conexión durante 30 s antes del handshake, incluso con el código bueno, para no confirmar un acierto.
-- **A partir de ahí**, una clave propia de ese iPhone: 32 bytes al azar que el Mac le da en esa primera conexión, ya cifrada. Cada uno
-  la guarda en su Llavero (`LinkKey`, `LinkKeyring`; hasta 12 iPhones). El código deja de usarse.
+- A Metal graph (`Lanczos → Laplacian → variance + histogram`) scores each photo in a few milliseconds and asks to repeat blurry ones.
+- Apple's lens detector warns if the lens is dirty: a fingerprint puts haze over every photo and is easy to miss.
+- Low light, wrong distance and a sheet that moved are detected and explained.
 
-El receptor solo acepta equipos de la red local. «Generar código nuevo» en ReconStudio olvida todos los iPhones: tendrán que teclear el
-nuevo. No hay reanudación de sesiones TLS, para que eso valga al momento.
+### Segmentation
 
-**El límite real:** 6 dígitos son un millón de combinaciones. Quien solo escucha la Wi‑Fi no puede probarlas (la parte ECDHE lo
-impide), pero alguien en tu red que se haga pasar por tu Mac **justo mientras emparejas** podría adivinar el código con ese intento. Después ya
-no: sin la clave no hay nada que adivinar, y si el iPhone ve que «tu Mac» no la reconoce, no prueba el código por su cuenta; te pide que
-lo teclees. En una red que no controlas, empareja en casa.
+The iPhone saves the silhouette of the part next to each photo; the photo itself is never altered. When the part is on the sheet,
+`PartSegmenter` reads the sheet's codes to know which pixels are paper. On the Mac, the silhouettes are computed again once there is a
+model: it is projected into each photo to know exactly where to look, and with macOS 27 Apple's iterative segmenter is told which
+object it is with a box, on the Neural Engine.
 
-## Proceso automático en el Mac (de las fotos al STL)
+---
 
-Cuando el iPhone pulsa **Terminar**, ReconStudio procesa la captura sola y avisa con «STL listo» (aviso del sistema y en el
-iPhone, si sigue enlazado); el botón **Procesar** lo repite para cualquier escaneo (también importado) y `scanit auto` hace
-lo mismo en la terminal. Pasos, con su informe en `exports/auto.json`:
+## Live link
 
-1. **Fotos**: nitidez y exposición en GPU y poda prudente (si quisiera descartar más de un 30 %, se usan todas y avisa).
-2. **Reconstrucción**: `full` a resolución completa con fotos de hasta ~25 MP (las de la captura guiada); con 48 MP, los
-   ajustes por memoria del Mac. Siempre con las **máscaras de Vision** del iPhone si las hay: aíslan la pieza del fondo.
-3. **Escala**: hoja de calibración si aparece en las fotos, LiDAR si hay profundidad y **ARKit** si la captura fue guiada.
-   La de ARKit compara las posiciones del iPhone medidas por ARKit (metros reales) con las de la reconstrucción: mediana
-   de los cocientes de distancias entre cámaras, tomas que no encajan fuera, y alineación por pasada (Horn). Funciona en
-   cualquier iPhone, sin LiDAR ni hoja; precisión típica ±1–2 % (la de la IMU), así que la hoja sigue siendo la referencia
-   fina (±0,2 %). Todas las fuentes disponibles se comparan entre sí.
-4. **Aislar la pieza**: con el centro, radio, altura y mesa que midió el iPhone y la alineación ARKit ↔ modelo, se
-   construye el volumen de la pieza (`exports/crop.json`): fuera la mesa (corte exacto por su plano), el suelo, objetos
-   vecinos y restos sueltos, y la base se cierra con una tapa plana; con pasada volteada se conserva la cara que tocaba la
-   mesa. El STL sale además orientado con la vertical real (apoyado como estaba). Se puede desactivar en *Exportar*.
-5. **Diagnóstico** (sin LLM) y **STL** en milímetros.
+The Mac announces itself with Bonjour. After pairing once, the iPhone reconnects on its own whenever both are on the same network.
 
-En el visor 3D, las **capas** se encienden desde el panel flotante: textura, forma (sombreado), cobertura por cámaras,
-pieza aislada (tal como sale en el STL), cámaras de la reconstrucción, trayectoria de ARKit (si coincide con las cámaras,
-la escala es fiable), volumen de recorte y cúpula de la captura guiada (puntos hechos y pendientes). En *Fotos*, el
-interruptor *Máscaras* resalta lo que Vision considera la pieza en cada foto.
+```mermaid
+sequenceDiagram
+  participant P as iPhone
+  participant M as Mac
+  P->>M: hello (session, features)
+  M-->>P: welcome (features, own key the first time)
+  par Live channel
+    P->>M: camera preview, capture state
+    M-->>P: photos received, coverage, what is missing
+    M-->>P: photo request (one image per view)
+    P->>M: ping
+    M-->>P: pong
+  and File channel, for each photo
+    P->>M: offer (path, size, SHA‑256)
+    M-->>P: offerReply (resume from byte N)
+    P->>M: chunks, complete
+    M-->>P: fileResult (verified)
+  end
+  P->>M: finish
+  M-->>P: finished (missing files, if any)
+```
 
-## Diagnóstico
+- **Each photo travels as soon as it is taken**, verified by SHA‑256. If the Wi‑Fi drops, uploading resumes where it stopped. The queue
+  survives closing the app: a finished scan keeps uploading even if you start another one.
+- **Preview while you capture.** From 12 photos on, the Mac builds a quick model every few shots (3–10 s), works out which areas fewer
+  than 3 cameras have seen and turns that into advice on the phone: *"Zone poorly seen: −X side"*.
+- **Heartbeat.** Both sides signal every 2 s, so a lost connection is noticed in about 8 s instead of the 25 that TCP needs.
+- **Missing photos.** From the diagnosis, or from an AI with `request_photos`, the Mac can ask for photos of a scan already made. They
+  arrive on the phone with a picture of how each one should look, are taken as a short scan and are added to the original.
+- **Versions can differ.** New features are negotiated in the greeting; an older app keeps working without them.
 
-`scanit diagnose` o pestaña *Diagnóstico*: huecos y piezas sueltas de la malla, caras planas y cilindros detectados
-(agujeros/resaltes con Ø), cobertura de cámaras (zonas poco vistas, p. ej. la base sin pasada volteada), comprobación de **cotas
-conocidas** (diámetro, espesor, distancia, longitud total) y una lista de problemas por reglas con su recomendación. Todo en mm y
-en el mismo sistema que el STL. Vistas renderizadas en `exports/diagnostics/`.
+### How the link is protected
 
-## IA por MCP
+Everything travels encrypted with TLS 1.2 and a pre-shared key (`TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256`).
 
-La app no lleva IA dentro ni guarda claves: es un **servidor MCP**, y cualquier programa que hable MCP (Claude, Codex, Gemini…) mira,
-mide, corrige y rehace las piezas con la cuenta del usuario. *Inspector › IA › Conectar una IA…* da la línea para cada programa:
+- **First time:** both sides derive the key from the 6-digit code (HKDF‑SHA256). The code never travels. After 5 wrong codes in a minute the
+  Mac refuses every connection for 30 s.
+- **From then on:** the Mac has given that iPhone a random 32-byte key of its own, over the already encrypted connection. Both keep it in
+  the Keychain and the code is no longer used.
+- Only devices on the local network are accepted, and generating a new code in ReconStudio forgets every paired iPhone at once.
+
+**The real limit:** six digits are a million combinations. Someone who only listens to your Wi‑Fi cannot try them, but someone on your
+network pretending to be your Mac *at the very moment you pair* could guess the code from that attempt. Pair on a network you trust.
+
+---
+
+## Processing on the Mac
+
+When you tap *Finish*, ReconStudio runs this without asking anything (`AutoPipeline`). *Process* repeats it, and `scanit auto` does it from
+the terminal.
+
+```mermaid
+flowchart LR
+  A["Review photos"] --> B["Reconstruct"] --> C["Compute scale"] --> D["Isolate the part"] --> E["Diagnose"] --> F["Export STL"]
+```
+
+1. **Review the photos.** Sharpness and exposure on the GPU. Bad photos are left out, but carefully: if more than 30% would go, all are
+   used and you are told. Photos you excluded by hand stay excluded.
+2. **Reconstruct** with RealityKit's `PhotogrammetrySession`, with settings chosen for the memory of the Mac. With guided captures,
+   RealityKit's automatic cropping is turned off: tests with a known shape showed that it swells the surface by 0.4–0.8 mm. The
+   reconstruction is bounded to the volume of the part instead.
+3. **Compute the scale** from every source available and compare them ([next section](#real-size-where-the-millimeters-come-from)).
+4. **Isolate the part.** The volume measured by ARKit on the iPhone is carried over to the model. The table is cut by its plane, loose bits
+   are dropped, the base is closed and the silhouettes are used to remove scraps of paper: anything that falls *outside* the part's
+   silhouette in most photos is not the part.
+5. **Diagnose**: holes, coverage, flat faces and cylinders, known dimensions ([Diagnosis](#diagnosis)).
+6. **Export** the STL in millimeters, standing as the object stood.
+
+If the part had already been improved, by you or by an AI, it is **kept**: the previous part becomes a version, is placed on the new
+reconstruction and is still the one that gets printed. Using the new scan instead is one click, and has a way back.
+
+---
+
+## Real size: where the millimeters come from
+
+Photogrammetry alone does not know whether it is looking at a can or a water tank. scanIT obtains the scale from up to five sources and
+uses the best one:
+
+| Priority | Source | Typical accuracy | Needs |
+|:---:|---|---|---|
+| 1 | Calibration sheet | ±0.2% measured with calipers · ±1.2% unmeasured | A printer |
+| 2 | LiDAR or TrueDepth | ±0.5% | The sensor |
+| 3 | Calipers between two points of the model | ±0.5 mm over what you measured | Calipers |
+| 4 | ARKit trajectory | ±1.5% | Nothing |
+| – | A real measurement given to the AI (`set_scale`) | As good as the measurement | Any ruler |
+
+The app shows the expected error on the part itself (*"±0.2% · ±0.2 mm over 109 mm"*) and warns when two sources differ by more than
+their uncertainties explain.
+
+### The calibration sheet
+
+Eight QR codes at known positions around a free rectangle, plus two pairs of crosses, A–B and C–D, exactly 140 mm apart on paper.
+
+- The codes are found with Vision in every photo and refined to sub-pixel corners.
+- They are triangulated with the camera poses and solved together with the focal length (Levenberg–Marquardt), treating the sheet as a
+  rigid body. The result is the scale, the residual in millimeters, the difference between axes and the plane of the paper.
+- Some pairs of codes are kept out of the calculation to check it: that is the figure shown as *Checked*.
+- **Printers lie.** They are usually off by 0.5–1.5%, and "fit to page" shrinks everything by several percent. Measure A–B and C–D once and
+  type the values: the scale follows them.
+
+---
+
+## Preparing the part for printing
+
+`PrintPrepare` turns the isolated mesh into the one that is printed. Each step can be turned off and none touches the reconstruction:
+
+- **Repair**: closes holes, removes loose pieces and non-manifold edges, and checks that the result is watertight.
+- **Fit to the silhouettes**: the real part never sticks out of its silhouette in any photo. What sticks out is pushed in, and false dents in
+  shiny areas are filled up to the outline (a visual hull).
+- **Straighten**: detected flat faces become planes and holes and bosses become cylinders.
+- **Part of revolution**: for bottles and knobs, finds the axis and makes the sections round.
+- **Known dimensions**: with a few measurements it separates scale error from surface swelling and corrects both.
+- **Exact model or imported mesh**: replaces the mesh completely.
+
+Then come the adjustments for the printer: shrinkage per material, XY compensation and a minimum wall warning, with an estimate of
+weight, time and filament. The result is an STL or a 3MF in millimeters that opens directly in Bambu Studio, OrcaSlicer, PrusaSlicer or
+Cura.
+
+---
+
+## Diagnosis
+
+Rules, not AI. It lists what is wrong and what to do about it: holes and loose pieces of the mesh, areas that few cameras saw, how well the
+scale sources agree, detected flat faces (`P1`, `P2`…) and cylinders (`C1`…, holes and bosses with their diameter), and your **known
+dimensions** against the model. If an area was poorly seen, a button asks the iPhone for the missing photos.
+
+The **reference part** is a way to check the whole chain without calipers: print it, scan it, and the app compares the scan with the design
+(70 × 45 × 12 mm plate, Ø10 hole, Ø16 boss).
+
+---
+
+## The MCP server
+
+ReconStudio is also an MCP server: the same executable, started with the argument `mcp`, speaks JSON-RPC over standard input and output.
+The AI program starts it, so nothing runs in the background and no port is opened.
 
 ```bash
 claude mcp add --scope user scanit -- "/Applications/ReconStudio.app/Contents/MacOS/ReconStudio" mcp
+```
+
+```bash
 codex mcp add scanit -- "/Applications/ReconStudio.app/Contents/MacOS/ReconStudio" mcp
+```
+
+```bash
 gemini mcp add --scope user scanit "/Applications/ReconStudio.app/Contents/MacOS/ReconStudio" mcp
 ```
 
-- **Formas exactas**: el LLM describe la pieza con prismas, cilindros, conos, revolución, grabados y texto, con medidas con nombre
-  (`modeling_guide`, `build_model`, `edit_model`), y `fit_model` ajusta esas medidas, las cámaras y la óptica al contorno real de la pieza
-  en todas las fotos. `apply_model` la pone en lugar de la malla escaneada, que no se toca.
-- **Medir en las fotos**: `face_photo` (una cara de frente, con regla en mm y mapa de relieve), `zoom_photo`, `locate_points`, `section_part`.
-- **Comprobar**: `compare_with_photos`, `compare_with_depth`, `inspect_topology`, `find_defects`, `view_part`.
-- **Retocar la malla**: `clean_remnants`, `edit_mesh`, `perfect_shape`, `apply_print_fix`. **Escala**: `set_scale`. **Traer una malla hecha
-  fuera** (OpenSCAD, Blender…): `import_model`. **Entregar**: `export_part`, `report_findings`.
-- En la app, panel *IA*: lo que hace en vivo (con el borrador en el visor), qué revisar, las medidas para corregirlas con un número y
-  una línea de tiempo con cada cambio y cada borrador, para recorrer en el visor cómo evoluciona la pieza y volver a cualquier punto.
+Then ask in plain words: *"Rebuild the blower with exact shapes and tell me what you assumed."*
 
-## Sin Xcode (solo Command Line Tools)
+### Two ways to improve a part
 
-```bash
-./scripts/test.sh                                   # tests de ScanCore y ReconKit
-cd Packages/ReconKit && swift build -c release
-.build/release/scanit info                          # disponibilidad y límites de PhotogrammetrySession en este Mac
-.build/release/scanit import ~/Fotos/pieza ~/Sesiones/pieza    # fotos sueltas (AirDrop/app Cámara) → sesión
-.build/release/scanit qa ~/Sesiones/pieza --prune
-.build/release/scanit auto ~/Sesiones/pieza         # todo: poda, reconstrucción, escala, recorte, diagnóstico y STL
-.build/release/scanit recon ~/Sesiones/pieza        # ajustes por defecto según la memoria del Mac
-.build/release/scanit scale ~/Sesiones/pieza        # escala por LiDAR y/o la trayectoria de ARKit
-.build/release/scanit markers ~/Sesiones/pieza --sheet-h 139.6 --sheet-v 140.2   # escala por la hoja
-.build/release/scanit calibrate ~/Sesiones/pieza --a x,y,z --b x,y,z --mm 50.0
-.build/release/scanit stl ~/Sesiones/pieza
-.build/release/scanit dims ~/Sesiones/pieza add --name "Alto" --kind overall --nominal 42.0 --axis z
-.build/release/scanit diagnose ~/Sesiones/pieza
-.build/release/scanit mcp ~/Sesiones               # el servidor MCP, sin la app
-.build/release/scanit preview ~/Sesiones/pieza      # vista previa 3D rápida + cobertura (lo que hace el enlace en vivo)
-.build/release/scanit serve ~/Sesiones --code 123456                     # receptor sin interfaz, con vista previa en vivo
-swift run -c release reconstudio                    # la app de Mac, sin empaquetar
+**A · Rebuild it with exact shapes.** For anything manufactured: flat faces, cylinders, cones, parts of revolution.
+
+```mermaid
+flowchart LR
+  look["Look<br/>get_part_photos<br/>view_part"] --> measure["Measure<br/>section_part<br/>face_photo"]
+  measure --> build["build_model<br/>(draft)"] --> fit["fit_model"]
+  fit --> check{"compare_with_photos<br/>face_photo with edges"}
+  check -->|"something missing"| edit["edit_model"] --> fit
+  check -->|"it matches"| apply["apply_model"] --> report["report_findings"]
 ```
 
-Usa siempre `-c release` para trabajar de verdad: en depuración el análisis de mallas grandes es unas 20 veces más lento
-(un diagnóstico de 1 M de triángulos pasa de ~5 s a más de un minuto).
+The AI describes the part in a small JSON language: boxes, cylinders, prisms with any outline, solids of revolution, hulls, engravings
+and text, joined, cut or repeated, with **named dimensions** and expressions:
 
-`scanit synth <carpeta> [--part rock|bracket] [--sheet --print-scale 0.985,0.992] [--no-depth] [--arkit [--arkit-scale-error 0.015]]`
-genera una sesión sintética (render SceneKit, profundidad exacta, hoja mal impresa a propósito y, con `--arkit`, poses tipo
-ARKit con rumbo y origen arbitrarios, el error de escala de la IMU que se indique y 1,5 mm de ruido) con verdad de terreno en
-`truth/`. La pieza por defecto es la piedra; `--part bracket` es una escuadra mecánica (placa 70 × 45 × 12 mm con un agujero
-pasante de Ø10 y un saliente de Ø16 × 14 mm) para validar caras planas, diámetros y alturas: `truth/truth.json` añade sus
-medidas nominales en el sistema de `truth_mm.stl`.
-
-## Con Xcode 26+
-
-Requisitos: iOS 26 / macOS 26 (Liquid Glass y la foto de alta resolución de ARKit con ajustes propios).
-
-```bash
-open scanIT.xcodeproj
+```json
+{"name": "Bracket",
+ "params": {"length": {"value": 60, "sigma": 3}, "width": {"value": 30, "sigma": 3},
+            "bore": {"value": 8, "fit": false, "note": "measured with calipers"}},
+ "parts": [
+  {"id": "base", "shape": "prism", "plane": "xy", "range": [0, 12], "profile": {"rect": [0, 0, "length", "width"], "round": 4}},
+  {"id": "hole", "op": "cut", "shape": "cylinder", "from": [0, 0, -1], "to": [0, 0, 20], "r": "bore/2"}]}
 ```
 
-Esquemas `CaptureApp` (iPhone o simulador) y `ReconStudio` (Mac). Para el iPhone, pon tu equipo en *Signing & Capabilities*
-(sirve el equipo personal gratuito) y activa el Modo de desarrollador en el teléfono. Para ReconStudio usa la configuración
-Release (*Product › Scheme › Edit Scheme › Run › Build Configuration*).
+`fit_model` then moves all the dimensions at once, and each camera slightly, until the outline of the model falls on the real edge of the part
+in every photo. That edge is located to sub-pixel precision in the full-resolution photo, not in the mask. Every dimension comes back with
+its uncertainty, or with a warning that the photos do not determine it. Afterwards you can change any of them in ReconStudio by typing a
+number.
 
-Flujo: ReconStudio muestra un código de 6 dígitos → en el iPhone, botón del Mac, escribe el código y elige el Mac → captura
-(el Mac va recibiendo y avisando) → QA y poda → Reconstruir → pestaña *Modelo, escala y STL*. Una sesión guardada también
-se puede enviar entera después desde *Sesiones*.
+**B · Touch up the mesh.** For organic shapes: find bumps, dents and holes with their position and size, and fix them one at a time.
 
-## Validación hecha (sesión sintética, M4 Pro 24 GB)
+### The tools
 
-Pieza de 143,5 × 110,0 × 124,1 mm, 72 vistas 1600×1200, detalle `reduced`:
-
-| | Tiempo | Memoria pico | Tamaño de la malla |
-|---|---|---|---|
-| Con profundidad LiDAR | 57 s | 1,3 GB | +1,5 % sin escalar; **+0,9 % tras la escala LiDAR** (×0,9938, residuo RMS 0,26 mm) |
-| Sin profundidad | 106 s | 1,1 GB | escala arbitraria (≈4,9× el tamaño real): necesita hoja o calibre |
-
-Hoja de calibración, **sin LiDAR** (caso iPhone 15 Plus): pieza de 107,6 × 93,1 × 82,5 mm sobre una hoja impresa al
-98,5 % × 99,2 %, 80 vistas 1600×1200, sin intrínsecos (focal estimada):
-
-| | Resultado |
+| Purpose | Tools |
 |---|---|
-| Detección | 8 marcadores, 419 avistamientos en 80/80 fotos |
-| Hoja sin medir | escala con el error de la impresora; deformación H/V detectada: −0,71 % (simulada −0,71 %) |
-| Hoja medida | residuo 0,13 mm RMS (máx. 0,19 mm), deformación −0,01 %, focal 0,902 (real 0,905) |
-| Escala vs. verdad | −0,28 % con focal estimada · +0,12 % con focal conocida |
-| Superficie (`full`) | +0,3 / +0,4 mm en la zona bien vista; ≈ +1 mm en la mitad inferior (vista rasante) y base sin capturar (no hubo pasada volteada) |
+| **Find your way** | `list_sessions` · `get_session_context` · `get_diagnostics` · `list_photos` · `modeling_guide` |
+| **Look** | `get_part_photos` (background dimmed, or outlined) · `get_photos` · `view_part` (any angle; thickness, fidelity or feature map) · `render_view` · `render_region` |
+| **Measure** | `section_part` (cut, with its outline in mm) · `face_photo` (a face seen head-on, with a ruler) · `zoom_photo` · `locate_points` (3D points from two photos) · `measure_features` |
+| **Check** | `compare_with_photos` (mm against the real outline) · `compare_with_depth` (second opinion from the sensor) · `inspect_topology` · `inspect_print_mesh` · `find_defects` · `check_known_dimensions` |
+| **Rebuild** | `build_model` · `edit_model` · `fit_model` · `get_model` · `apply_model` · `use_model` · `import_model` (a mesh made in OpenSCAD, Blender…) |
+| **Touch up** | `clean_remnants` · `edit_mesh` (flatten, smooth, round, fill holes) · `perfect_shape` · `apply_print_fix` · `set_crop` |
+| **Size** | `set_scale` · `add_known_dimension` · `ask_measurement` (asks you) |
+| **Work with you** | `request_photos` (to your iPhone) · `request_processing` · `processing_status` · `list_edits` · `undo_edit` · `report_findings` · `export_part` |
 
-Lo que queda era geometría de la malla de RealityKit, no calibración: el inflado venía de su recorte automático.
-Sin él y con la malla acotada a la pieza (capturas guiadas, desde dic. 2026), la superficie queda a **−0,02 mm** de la
-verdad (P10 −0,08 · P90 +0,03) en la piedra y la escuadra sintéticas, con agujero Ø10 → 9,98 y resalte Ø16 → 16,01.
+### How it behaves
 
-Enlace en vivo (dic. 2026, simulador de iOS ↔ este Mac): 37 fotos con profundidad capturadas con el disparo automático,
-todas recibidas y verificadas; vistas previas 3D en 3–7 s con 12–28 fotos; la cobertura subió de 61 % a 76 % al añadir el
-anillo de 45°; el aviso «lado −X» y el mapa de cobertura llegaron al iPhone. Con el iPhone virtual (`scanit live-send`,
-72 fotos con LiDAR contra la app ReconStudio): cuatro vistas previas y cobertura final del 98 %.
+- **It is a separate process**, and ReconStudio follows it by watching the scan's folder. You see each step live, with the draft in the viewer.
+- **Every change needs a title and a reason**, and goes on the timeline with before and after.
+- **Long jobs do not block.** With the MCP *tasks* extension the AI's program waits by itself and gives the result to the AI when it is ready; in programs without
+  it, `processing_status` can wait.
+- **Requests run concurrently**: a cancellation does not wait for the tool that is running.
+- **It updates itself.** If ReconStudio is updated in the middle of a conversation, the server swaps itself for the new one.
+- **It says what it does not know.** Parts that no photo shows are marked as assumed and end up under *What to check*.
 
-Enlace cifrado (dic. 2026): tests en loopback que pasan por un relé que copia el tráfico (ni el nombre de la sesión, ni
-las rutas, ni los bytes de las fotos aparecen en claro), código erróneo por IP y por Bonjour (falla en < 1 s y cuenta una
-vez), pausa tras 5 fallos y código regenerado en el mismo puerto. `scanit serve` + `scanit live-send` y el simulador de
-iOS por Bonjour: código erróneo rechazado sin reintentos, el bueno reconecta solo y las fotos llegan con SHA‑256 OK.
-Coste: el handshake añade ~1 ms; una conexión cifrada mueve ~400 MB/s en loopback (sin cifrar, 4–7 GB/s), muy por encima
-de lo que da una Wi‑Fi, y el envío usa 3 conexiones en paralelo.
+---
 
-Proceso automático con captura guiada simulada (dic. 2026, `scanit synth --arkit --arkit-scale-error 0.015` + `scanit auto`,
-build de depuración): 60 fotos → STL en 42 s (reconstrucción `full` 27 s, diagnóstico 14 s). La escala ARKit recupera la de la
-trayectoria con ~0,1 % de error (difiere un 1,41 % del LiDAR exacto, justo el 1,5 % de error de IMU simulado). Pieza sobre la
-hoja reconstruida *sin* recorte de RealityKit (la hoja A4 entra en la malla): el volumen guiado la quita y cierra la base, STL
-107,6 × 95,3 × 81,6 mm frente a 107,6 × 93,1 × 82,5 mm de verdad.
+## ReconStudio, the Mac app
 
-## Pendiente de verificar
+- **Library** with the status of each scan, and *Live*, with the iPhone's camera, the dome and the photos as they arrive.
+- **3D viewer with layers**: texture, shape, coverage, isolated part, cameras, ARKit path, crop volume, dome, print bed, thin walls and depth
+  points. All of them show the same part: the one that will be printed.
+- **Photos**, with sharpness, masks and the reason why any was left out.
+- **Inspector**: processing settings, scale, AI and export.
+- **Timeline**: walk through the evolution of the part, from the raw scan to the last change, compare two moments and go back to any.
+- **Demo video**: the part turning, or evolving, in 10, 20 or 30 seconds.
 
-- **Grabación guiada en un iPhone real**: probada en el simulador (escena sintética, usuario virtual); en dispositivo queda
-  por ver la resolución real de las fotos de ARKit, el contorno de Vision en vivo con piezas reales, el ritmo del disparo
-  con el teléfono en mano, la precisión real de la escala ARKit (±1–2 % esperado) y el consumo. La app es solo para iPhone:
-  en iPad, iOS 26 ya no permite forzar pantalla completa en vertical y la vista guiada asume el teléfono en vertical.
-- **Modo manual en un iPhone real**: compila y funciona en el simulador con la cámara simulada. Queda
-  por ver en dispositivo: si la salida admite profundidad a 48 MP (`perPhoto`) o hay que alternar; el Bayer RAW; el rumbo
-  de la guía con el teléfono en mano; el ritmo del disparo automático; la vista previa en vivo con la cámara real
-  (añade una salida de vídeo solo mientras hay un Mac enlazado); el reparto por AirDrop de la carpeta; y la convención de
-  la gravedad que espera `PhotogrammetrySample` (interruptor *Usar gravedad*). Del enlace cifrado, en dispositivo: el
-  enlace sin Wi‑Fi común (AWDL, punto a punto), donde la dirección que encuentra `TransferClient.locate` es IPv6 local.
-- ReconStudio rediseñado (barra lateral con estados, inspector, capas del visor, Liquid Glass): revisado en pantalla con
-  escaneos sintéticos; el flujo completo iPhone guiado → «Terminar» → proceso automático → aviso, solo con datos
-  sintéticos (`scanit synth --arkit` + `scanit auto`), no con una captura guiada real.
-- El panel de IA y el visor en vivo: probados con copias de escaneos reales y un cliente MCP de prueba; falta verlos con Codex y Gemini.
-- Con fotos reales: los umbrales de memoria (`ReconSettings.defaults`) y la matriz de benchmarks (`scanit bench`).
+---
+
+## Command line
+
+```bash
+cd Packages/ReconKit
+swift build -c release
+```
+
+```bash
+.build/release/scanit import ~/Photos/part ~/Sessions/part     # loose photos → session
+.build/release/scanit auto ~/Sessions/part                     # the whole process, up to the STL
+.build/release/scanit sheet sheet.pdf --paper a4               # calibration sheet
+.build/release/scanit markers ~/Sessions/part --sheet-h 139.6 --sheet-v 140.2
+.build/release/scanit diagnose ~/Sessions/part
+.build/release/scanit mcp ~/Sessions                           # MCP server without the app
+```
+
+`scanit` with no arguments lists everything. Use `-c release` for real work: without optimization, analyzing a large mesh is about 20 times
+slower.
+
+**Without an iPhone** you can still try the whole chain: the iOS simulator uses a synthetic part on a sheet, with a virtual user that
+follows the guide; `scanit synth` makes sessions with a known shape; and `scanit serve` and `scanit live-send` play the Mac and the
+iPhone over the real link.
+
+---
+
+## Building and testing
+
+| | |
+|---|---|
+| Xcode | 27 or later (it uses macOS 27 APIs where available) |
+| Runs on | macOS 26 and iOS 26 or later; some features need macOS 27 |
+| Dependencies | None |
+
+```bash
+./scripts/test.sh
+```
+
+Around 380 tests cover the shared package and the engine, most of them against shapes whose dimensions are known: scale recovery with
+a badly printed sheet, hole diameters, mesh repair, crop, exact-model fitting, link encryption through a relay that records the traffic,
+and the MCP protocol.
+
+In ReconStudio's scheme use the *Release* configuration to process real scans.
+
+The texts of the guide live in `ScanCore/Guide/Guide.swift`; after changing them, `scanit guide --out docs/GUIDE.md` writes the copy.
+
+---
+
+## Validation
+
+With synthetic scenes, where the truth is known (M4 Pro, 24 GB):
+
+| Test | Result |
+|---|---|
+| Surface against the real shape (guided capture, rock and bracket) | median **−0.02 mm** (P10 −0.08 · P90 +0.03) |
+| Ø10 hole and Ø16 boss | 9.98 and 16.01 mm |
+| Sheet printed at 98.5% × 99.2%, measured | residual 0.13 mm RMS; scale −0.28% with estimated focal length, +0.12% with the known one |
+| Same sheet, not measured | the printer's error goes to the scale; the difference between axes is detected (−0.71%, real −0.71%) |
+| Scale from ARKit with a simulated 1.5% error | recovers the trajectory's scale to ~0.1%, so the total error is that of the sensor |
+| Encrypted link | handshake ~1 ms; ~400 MB/s on the same machine |
+
+With **real** objects the surface is worse, above all on shiny or black ones, and there is no ground truth to give an honest single figure.
+Averaged over a whole scan, TrueDepth itself is off by 0.5–0.7 mm, which is why it is used as a second opinion and not to refine.
+
+---
+
+## Limits and open issues
+
+- **A badly printed sheet is the easiest way to get a wrong size.** The three examples above were scanned on an A4 sheet printed on Letter
+  paper, where 140 mm came out as about 129. The app corrects it if you type the measurement; it does not yet explain clearly what
+  happened when you do not.
+- **The base** is only seen if you flip the part, and paper tends to stick to it in the model.
+- **The iPhone gets hot** in long scans.
+- **Exact models** do not have free curves (splines) yet, so shapes like the lever are better imported or touched up.
+- `import_model` brings in the shape, not the color.
+- The interface of the two apps has few automatic tests; it is checked by hand and in the simulator.
+- Connecting an AI has been tried with Claude Code. Codex and Gemini should work the same way, but have not been tried on real parts.
+- CaptureApp is for iPhone only.
+
+---
+
+## Privacy and security
+
+- Photos and models stay on your devices. The apps make no request to any server.
+- When you connect an AI, **what that program asks for is sent to its provider**: crops of photos, views of the model, measurements. It goes
+  through your account and under its terms.
+- The app stores no AI keys. The link's keys are in the Keychain of each device.
+- The MCP server only reads and writes inside the scans' folder and uses no network.
+
+---
+
+## Map of the code
+
+```
+Apps/
+  CaptureApp/                iPhone app
+    Guided/                  ARKit capture, dome, voice; and its simulated version
+    CameraController.swift   manual mode: locked camera, 48 MP, RAW, depth
+    CaptureModel.swift       state of the app, link and upload queue
+  ReconStudio/               entry point of the Mac app (and of `ReconStudio mcp`)
+Packages/
+  ScanCore/Sources/ScanCore/
+    Session/                 session.json and its folder
+    Capture/                 dome, automatic shutter, guidance, synthetic scenes
+    Calibration/             sheet, code detection, scale estimation
+    Geometry/                meshes, distances, features, repair, exact shapes
+    Quality/                 sharpness, lens, depth, segmentation
+    Transfer/                protocol, encryption, keys, queue, photo requests
+    Guide/                   texts of the user guide
+  ReconKit/Sources/
+    ReconEngine/
+      Guided/                automatic process, part masks, crop, silhouettes
+      Diagnostics/           report, coverage, comparison with photos and depth
+      Exact/                 fitting exact models to the photos
+      Print/                 preparation, estimate, 3MF, slicers
+      Assistant/             MCP server, its tools, timeline
+    ReconStudioUI/           windows and panels of the Mac app
+    scanit/                  command line
+docs/                        guide, engineering log, sheet to print, images
+scripts/test.sh              all the tests
+```
+
+Good places to start reading: `SessionManifest.swift` (what a scan is), `AutoPipeline.swift` (what happens to it) and `MCPServer.swift` (what
+an AI can do with it).

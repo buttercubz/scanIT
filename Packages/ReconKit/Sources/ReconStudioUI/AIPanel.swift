@@ -3,7 +3,7 @@ import ReconEngine
 import ScanCore
 import SwiftUI
 
-/// Panel de la IA, junto al visor: qué está haciendo, qué hay que revisar, las medidas de la pieza y la línea de tiempo.
+/// AI panel, next to the viewer: what it is doing, what needs checking, the part measurements and the timeline.
 struct AIPane: View {
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
@@ -16,16 +16,16 @@ struct AIPane: View {
                 if let activity = ai.activity {
                     AILiveRow(activity: activity, live: ai.isLive, image: ai.lookImage)
                     if ai.isLive {
-                        Toggle("Enseñar el borrador en el visor", isOn: $model.followAI)
-                            .help("Mientras la IA dibuja o ajusta el modelo, el visor lo enseña en vivo")
+                        Toggle("Show the draft in the viewer", isOn: $model.followAI)
+                            .help("While the AI draws or fits the model, the viewer shows it live")
                     }
                     AIStepsList(steps: activity.steps)
                 } else {
-                    Text("Conecta tu IA (Claude, Codex, Gemini u otra) y pídele que mejore esta pieza: mira las fotos, mide, la corrige o la rehace con formas exactas. Aquí verás lo que hace en vivo.")
+                    Text("Connect your AI (Claude, Codex, Gemini or another) and ask it to improve this part: it looks at the photos, measures, corrects it or rebuilds it with exact shapes. Here you'll see what it does live.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                Button { model.showConnectAI = true } label: { Label(ai.activity == nil ? "Conectar una IA…" : "Conectar otra IA…", systemImage: "cable.connector") }
-            } header: { Text("IA conectada") }
+                Button { model.showConnectAI = true } label: { Label(ai.activity == nil ? "Connect an AI…" : "Connect another AI…", systemImage: "cable.connector") }
+            } header: { Text("AI connected") }
 
             if let request = model.photoRequests[item.id], request.status != .cancelled { PhotoRequestSection(item: item, request: request) }
             if !ai.toReview.isEmpty || ai.notes != nil { AIReviewSection(notes: ai.notes, findings: ai.toReview) }
@@ -33,12 +33,12 @@ struct AIPane: View {
             AITimelineSection(item: item)
 
             Section {
-                Toggle("Puede cambiar la pieza", isOn: $model.aiPermissions.edits)
-                    .help("La reconstrucción nunca se toca y cada cambio se puede deshacer. Apagado, la IA solo mira y propone.")
-                Toggle("Puede ver las fotos", isOn: $model.aiPermissions.photos)
-                    .help("Las fotos que pida se envían a la IA que tengas conectada, con tu cuenta. Apagado, trabaja solo con la malla y sus medidas.")
-            } header: { Text("Permisos") } footer: {
-                Text("La app no guarda claves ni se conecta a ningún servicio: lo hace el programa de IA que tú uses.")
+                Toggle("Can change the part", isOn: $model.aiPermissions.edits)
+                    .help("The reconstruction is never touched and every change can be undone. When off, the AI only looks and suggests.")
+                Toggle("Can see the photos", isOn: $model.aiPermissions.photos)
+                    .help("The photos it asks for are sent to the AI you have connected, with your account. When off, it works only with the mesh and its measurements.")
+            } header: { Text("Permissions") } footer: {
+                Text("The app stores no keys and connects to no service: the AI program you use does that.")
             }
         }
         .formStyle(.grouped)
@@ -47,9 +47,9 @@ struct AIPane: View {
     }
 }
 
-// MARK: - En vivo
+// MARK: - Live
 
-/// Lo que hace ahora mismo, con la imagen que está mirando.
+/// What it is doing right now, with the image it is looking at.
 struct AILiveRow: View {
     let activity: AIActivity
     let live: Bool
@@ -65,9 +65,9 @@ struct AILiveRow: View {
                 .symbolEffect(.pulse, isActive: live)
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
-                Text(live ? "\(activity.clientName) está trabajando" : "\(activity.clientName) trabajó en esta pieza").font(.callout.weight(.medium))
+                Text(live ? "\(activity.clientName) is working" : "\(activity.clientName) worked on this part").font(.callout.weight(.medium))
                 if let last {
-                    Text(live && last.finishedAt != nil ? "Pensando el siguiente paso…" : last.title).font(.callout)
+                    Text(live && last.finishedAt != nil ? "Thinking about the next step…" : last.title).font(.callout)
                     if let detail = last.detail, !detail.isEmpty {
                         Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
@@ -80,8 +80,8 @@ struct AILiveRow: View {
                     Image(nsImage: image).resizable().aspectRatio(contentMode: .fill).frame(width: 64, height: 64).clipShape(.rect(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
-                .help("Lo último que miró. Clic para verlo grande")
-                .accessibilityLabel("Lo último que miró la IA")
+                .help("The last thing it looked at. Click to see it large")
+                .accessibilityLabel("The last thing the AI looked at")
                 .popover(isPresented: $showImage, arrowEdge: .leading) {
                     Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).frame(maxWidth: 760, maxHeight: 760).padding(8)
                 }
@@ -98,7 +98,7 @@ struct AIStepsList: View {
     @ViewState private var open = false
 
     var body: some View {
-        DisclosureGroup("Pasos (\(steps.count))", isExpanded: $open) {
+        DisclosureGroup("Steps (\(steps.count))", isExpanded: $open) {
             ForEach(steps.suffix(30).reversed()) { step in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Group {
@@ -120,7 +120,7 @@ struct AIStepsList: View {
     }
 }
 
-// MARK: - Qué revisar
+// MARK: - What to check
 
 struct AIReviewSection: View {
     @Environment(StudioModel.self) private var model
@@ -142,27 +142,27 @@ struct AIReviewSection: View {
                     Spacer(minLength: 4)
                     if let at = f.at {
                         let p = SIMD3(at[0], at[1], at[2])
-                        Button(model.stageMark == p ? "Ocultar" : "Ver") { model.stageMark = model.stageMark == p ? nil : p; model.detailMode = .model }
+                        Button(model.stageMark == p ? "Hide" : "Show") { model.stageMark = model.stageMark == p ? nil : p; model.detailMode = .model }
                             .controlSize(.small)
-                            .help("Señalar el sitio en el visor")
+                            .help("Point out the spot in the viewer")
                     }
                 }
             }
             if let plan = notes?.recapturePlan, !plan.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Para volver a fotografiar").font(.callout.weight(.medium))
+                    Text("To photograph again").font(.callout.weight(.medium))
                     ForEach(Array(plan.enumerated()), id: \.offset) { _, step in Text("· \(step.zone): \(step.how)").font(.caption) }
                 }
             }
-        } header: { Text("Qué revisar") } footer: {
-            if let notes { Text("Lo dejó \(notes.author) \(notes.date.formatted(.relative(presentation: .named))).") }
+        } header: { Text("What to check") } footer: {
+            if let notes { Text("Left by \(notes.author) \(notes.date.formatted(.relative(presentation: .named))).") }
         }
     }
 }
 
-// MARK: - Medidas
+// MARK: - Measurements
 
-/// Las medidas con nombre de la pieza exacta: se corrigen escribiendo un número.
+/// The named dimensions of the exact part: they are corrected by typing a number.
 struct MeasuresSection: View {
     @Environment(StudioModel.self) private var model
     let exact: ExactModel
@@ -170,7 +170,7 @@ struct MeasuresSection: View {
     @ViewState private var error: String?
 
     @ViewState private var showAll = false
-    /// Las que caben sin tapar la línea de tiempo; el resto, a petición (siempre a la vista las que se están cambiando).
+    /// The ones that fit without covering the timeline; the rest, on request (those being changed are always in view).
     static let few = 6
 
     static func label(_ name: String, _ note: String?) -> String {
@@ -178,13 +178,13 @@ struct MeasuresSection: View {
         return text.prefix(1).uppercased() + text.dropFirst()
     }
 
-    /// Solo lo que se nota en el campo: al pasar por él se redondea a dos decimales, y eso no es un cambio.
+    /// Only what shows in the field: passing through it rounds to two decimals, and that is not a change.
     var changed: [String: Double] { draft.filter { k, v in exact.model?.params[k].map { abs($0.value - v) >= 0.0051 } ?? false } }
 
     var body: some View {
         if let shape = exact.model {
             Section {
-                if shape.params.isEmpty { Text("Este modelo no tiene medidas con nombre.").foregroundStyle(.secondary) }
+                if shape.params.isEmpty { Text("This model has no named dimensions.").foregroundStyle(.secondary) }
                 let names = shape.params.keys.sorted()
                 ForEach(names.enumerated().filter { showAll || $0.offset < Self.few || changed[$0.element] != nil }.map(\.element), id: \.self) { name in
                     let p = shape.params[name]!
@@ -192,7 +192,7 @@ struct MeasuresSection: View {
                         HStack(spacing: 6) {
                             if let s = exact.sigmas[name] {
                                 Text("±" + s.formatted(.number.precision(.fractionLength(s < 0.095 ? 2 : 1)))).font(.caption).foregroundStyle(s > 0.6 ? .orange : .secondary)
-                                    .help(s > 0.6 ? "Las fotos no la determinan bien: compruébala" : "Lo que puede fallar según las fotos")
+                                    .help(s > 0.6 ? "The photos don't determine it well: check it" : "What may be wrong according to the photos")
                             }
                             TextField(name, value: Binding(get: { draft[name] ?? p.value }, set: { draft[name] = $0 }), format: .number.precision(.fractionLength(0...2)))
                                 .labelsHidden()
@@ -206,42 +206,42 @@ struct MeasuresSection: View {
                     .help(name)
                 }
                 if names.count > Self.few {
-                    Button(showAll ? "Ver menos" : "Ver las \(names.count) medidas") { withAnimation { showAll.toggle() } }.buttonStyle(.link)
+                    Button(showAll ? "Show less" : "Show all \(names.count) measurements") { withAnimation { showAll.toggle() } }.buttonStyle(.link)
                 }
                 if model.ai.measuresBusy {
-                    HStack { ProgressView().controlSize(.small); Text("Rehaciendo la pieza…").foregroundStyle(.secondary) }
+                    HStack { ProgressView().controlSize(.small); Text("Rebuilding the part…").foregroundStyle(.secondary) }
                 } else if !changed.isEmpty {
                     HStack {
-                        Button("Aplicar \(changed.count == 1 ? "el cambio" : "los \(changed.count) cambios")") {
+                        Button("Apply \(changed.count == 1 ? "the change" : "the \(changed.count) changes")") {
                             let changes = changed
                             Task { error = await model.ai.setMeasures(changes); if error == nil { draft = [:] } }
                         }
                         .buttonStyle(.borderedProminent)
-                        Button("Descartar") { draft = [:]; error = nil }
+                        Button("Discard") { draft = [:]; error = nil }
                     }
                 }
                 if let error { Label(error, systemImage: "xmark.octagon").font(.caption).foregroundStyle(.red) }
-            } header: { Text("Medidas de la pieza (\(exact.id))") } footer: {
+            } header: { Text("Part measurements (\(exact.id))") } footer: {
                 VStack(alignment: .leading, spacing: 2) {
                     if let b = shape.base, abs(b.scale - 1) > 1e-6 {
-                        Text(String(format: "La escala cambió después de hacer el modelo: cada mm escrito aquí son %.4f mm reales.", b.scale)).foregroundStyle(.orange)
+                        Text(String(format: "The scale changed after the model was made: each mm written here is %.4f real mm.", b.scale)).foregroundStyle(.orange)
                     }
-                    Text("En milímetros (y grados). Cada cambio saca una versión nueva y se puede deshacer en la línea de tiempo.")
-                    if let e = exact.medianError { Text(String(format: "Error típico frente a las fotos: %.2f mm.", e)) }
+                    Text("In millimeters (and degrees). Each change produces a new version and can be undone in the timeline.")
+                    if let e = exact.medianError { Text(String(format: "Typical error against the photos: %.2f mm.", e)) }
                 }
             }
             .onChange(of: exact.id) { draft = [:] }
         } else {
-            Section("Pieza que se imprime") {
-                Text("\(exact.id): \(exact.kept == true ? "la pieza de antes de volver a procesar" : "malla hecha fuera" + (exact.importedFrom.map { " (\($0))" } ?? "")). No tiene medidas que cambiar aquí.").font(.callout)
+            Section("Part being printed") {
+                Text("\(exact.id): \(exact.kept == true ? "the part from before processing again" : "mesh made elsewhere" + (exact.importedFrom.map { " (\($0))" } ?? "")). It has no measurements to change here.").font(.callout)
             }
         }
     }
 }
 
-// MARK: - Línea de tiempo
+// MARK: - Timeline
 
-/// Cada cambio de la pieza, en orden: qué, quién, por qué y cómo quedó. Se puede ver en cualquier punto y volver a él.
+/// Each change to the part, in order: what, who, why and how it turned out. You can view it at any point and return to it.
 struct AITimelineSection: View {
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
@@ -251,52 +251,52 @@ struct AITimelineSection: View {
         let edits = model.ai.edits, now = edits.last { !$0.undone }?.id ?? "E0", steps = model.evolutionSteps
         Section {
             if edits.isEmpty, steps.isEmpty {
-                Text("Aún no hay cambios. Cada paso de la IA (y cada medida que corrijas) quedará aquí, y podrás ver en el visor cómo evoluciona la pieza.")
+                Text("No changes yet. Every step by the AI (and every measurement you correct) will stay here, and you'll be able to see in the viewer how the part evolves.")
                     .font(.callout).foregroundStyle(.secondary)
             } else {
                 if steps.count > 1 {
                     Button { model.showEvolution() } label: {
-                        Label("Ver cómo ha evolucionado", systemImage: "play.fill").frame(maxWidth: .infinity)
+                        Label("See how it evolved", systemImage: "play.fill").frame(maxWidth: .infinity)
                     }
                     .controlSize(.large)
-                    .help("Recorre en el visor los \(steps.count) momentos de la pieza, del escaneo a la de ahora")
+                    .help("Go through the \(steps.count) moments of the part in the viewer, from the scan to the current one")
                 } else {
-                    Text("De estos cambios solo se guardó el texto. Desde el próximo cambio podrás ver en el visor cómo evoluciona la pieza.")
+                    Text("Only the text was saved for these changes. From the next change on you'll be able to see in the viewer how the part evolves.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                DraftsRow(title: "Borrador en curso", steps: drafts(steps, after: edits.last?.date, until: nil), viewing: model.evolution?.step) { model.showEvolution(at: $0) }
+                DraftsRow(title: "Draft in progress", steps: drafts(steps, after: edits.last?.date, until: nil), viewing: model.evolution?.step) { model.showEvolution(at: $0) }
                 ForEach(Array(edits.enumerated().reversed()), id: \.element.id) { i, edit in
-                    TimelineRow(title: edit.title, subtitle: "\(edit.author ?? "La IA") · \(edit.date.formatted(date: .abbreviated, time: .shortened))", reason: edit.reason,
+                    TimelineRow(title: edit.title, subtitle: "\(edit.author ?? "The AI") · \(edit.date.formatted(date: .abbreviated, time: .shortened))", reason: edit.reason,
                                 changes: Self.changes(edit), symbol: Self.symbol(edit.tool), isNow: edit.id == now, undone: edit.undone,
                                 viewing: viewing(edit.id), canView: steps.contains { $0.id == edit.id }, canGoBack: !edit.undone && edit.id != now,
                                 newScan: edit.id == now && edit.tool == AssistantEditLog.reprocessed ? { model.useNewScan(item.id) } : nil,
                                 view: { toggle(edit.id) }, back: { confirmBack = edit.id })
-                    DraftsRow(title: "Pasos del modelo", steps: drafts(steps, after: i > 0 ? edits[i - 1].date : nil, until: edit.date), viewing: model.evolution?.step) {
+                    DraftsRow(title: "Model steps", steps: drafts(steps, after: i > 0 ? edits[i - 1].date : nil, until: edit.date), viewing: model.evolution?.step) {
                         model.showEvolution(at: $0)
                     }
                 }
-                TimelineRow(title: "Escaneo original", subtitle: "Antes de los cambios", reason: "", changes: edits.first?.before.map { Self.size($0) } ?? "",
+                TimelineRow(title: "Original scan", subtitle: "Before the changes", reason: "", changes: edits.first?.before.map { Self.size($0) } ?? "",
                             symbol: "camera.viewfinder", isNow: now == "E0", undone: false, viewing: viewing("E0"), canView: steps.first?.id == "E0", canGoBack: now != "E0",
                             view: { toggle("E0") }, back: { confirmBack = "E0" })
             }
-        } header: { Text("Línea de tiempo") }
+        } header: { Text("Timeline") }
         .confirmationDialog(backTitle, isPresented: Binding(get: { confirmBack != nil }, set: { if !$0 { confirmBack = nil } }), presenting: confirmBack) { id in
-            Button("Volver aquí", role: .destructive) { model.evolution = nil; model.ai.goBack(to: id) }
-            Button("Cancelar", role: .cancel) {}
+            Button("Return here", role: .destructive) { model.evolution = nil; model.ai.goBack(to: id) }
+            Button("Cancel", role: .cancel) {}
         } message: { id in
-            Text("Se deshacen: " + model.ai.editsAfter(id).map { "«\($0.title)»" }.joined(separator: ", ") + ". La malla escaneada no se toca.")
+            Text("Will be undone: " + model.ai.editsAfter(id).map { "“\($0.title)”" }.joined(separator: ", ") + ". The scanned mesh is not touched.")
         }
     }
 
     private var backTitle: String {
         let n = confirmBack.map { model.ai.editsAfter($0).count } ?? 0
-        return n == 1 ? "¿Deshacer el último cambio?" : "¿Volver a este punto y deshacer \(n) cambios?"
+        return n == 1 ? "Undo the last change?" : "Return to this point and undo \(n) changes?"
     }
 
     private func viewing(_ id: String) -> Bool { model.evolution?.step == id }
     private func toggle(_ id: String) { if viewing(id) { model.evolution = nil } else { model.showEvolution(at: id) } }
 
-    /// Los borradores que hubo entre dos cambios.
+    /// The drafts there were between two changes.
     private func drafts(_ steps: [EvolutionStep], after: Date?, until: Date?) -> [EvolutionStep] {
         steps.filter { $0.isDraft && $0.date > (after ?? .distantPast) && $0.date <= (until ?? .distantFuture) }
     }
@@ -316,20 +316,20 @@ struct AITimelineSection: View {
         s.sizeMillimeters.count == 3 ? String(format: "%.1f × %.1f × %.1f mm", s.sizeMillimeters[0], s.sizeMillimeters[1], s.sizeMillimeters[2]) : ""
     }
 
-    /// Lo que cambió de verdad, en una línea.
+    /// What actually changed, in one line.
     static func changes(_ e: AssistantEdit) -> String {
         guard let a = e.after else { return "" }
         var parts = [size(a)]
         if let b = e.before {
-            if b.holes != a.holes { parts.append("huecos \(b.holes) → \(a.holes)") }
-            if b.watertight != a.watertight { parts.append(a.watertight ? "ahora cerrada" : "queda abierta") }
+            if b.holes != a.holes { parts.append("holes \(b.holes) → \(a.holes)") }
+            if b.watertight != a.watertight { parts.append(a.watertight ? "now closed" : "left open") }
         }
-        if let error = e.photoError { parts.append(String(format: "error en fotos %.2f mm", error)) }
+        if let error = e.photoError { parts.append(String(format: "photo error %.2f mm", error)) }
         return parts.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
-/// Los borradores por los que pasó el modelo antes de un cambio, plegados: son muchos y pequeños.
+/// The drafts the model went through before a change, folded: they are many and small.
 struct DraftsRow: View {
     let title: String
     let steps: [EvolutionStep]
@@ -351,7 +351,7 @@ struct DraftsRow: View {
                         .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
-                    .help("Verlo en el visor")
+                    .help("See it in the viewer")
                 }
             } label: { Text("\(title) (\(steps.count))").font(.caption).foregroundStyle(.secondary) }
         }
@@ -361,7 +361,7 @@ struct DraftsRow: View {
 struct TimelineRow: View {
     let title: String, subtitle: String, reason: String, changes: String, symbol: String
     let isNow: Bool, undone: Bool, viewing: Bool, canView: Bool, canGoBack: Bool
-    /// Solo en un reprocesado que conservó la pieza: imprimir la reconstrucción nueva.
+    /// Only on a reprocess that kept the part: print the new reconstruction.
     var newScan: (() -> Void)? = nil
     let view: () -> Void, back: () -> Void
 
@@ -374,17 +374,17 @@ struct TimelineRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(title).font(.callout.weight(isNow ? .semibold : .regular)).strikethrough(undone)
-                    if isNow { Text("Actual").font(.caption2.weight(.semibold)).foregroundStyle(.tint) }
-                    if undone { Text("Deshecho").font(.caption2).foregroundStyle(.secondary) }
+                    if isNow { Text("Current").font(.caption2.weight(.semibold)).foregroundStyle(.tint) }
+                    if undone { Text("Undone").font(.caption2).foregroundStyle(.secondary) }
                 }
                 Text(subtitle).font(.caption).foregroundStyle(.secondary)
                 if !changes.isEmpty { Text(changes).font(.caption.monospacedDigit()) }
                 if !reason.isEmpty { Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(3).help(reason) }
                 if canView || canGoBack || newScan != nil {
                     HStack(spacing: 10) {
-                        if canView { Button(viewing ? "Dejar de verla" : "Ver así", action: view) }
-                        if canGoBack { Button("Volver aquí…", action: back) }
-                        if let newScan { Button("Usar el escaneo nuevo", action: newScan).help("Imprimir la reconstrucción nueva. La pieza de antes sigue en la línea de tiempo.") }
+                        if canView { Button(viewing ? "Stop viewing it" : "View like this", action: view) }
+                        if canGoBack { Button("Return here…", action: back) }
+                        if let newScan { Button("Use the new scan", action: newScan).help("Print the new reconstruction. The previous part stays in the timeline.") }
                     }
                     .buttonStyle(.link).font(.caption)
                 }
@@ -394,20 +394,20 @@ struct TimelineRow: View {
     }
 }
 
-// MARK: - Conectar
+// MARK: - Connect
 
-/// Cómo conectar cada programa de IA: la app es el servidor MCP, así que es copiar una línea.
+/// How to connect each AI program: the app is the MCP server, so it's a matter of copying one line.
 struct ConnectAIView: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var client = Client.claudeCode
     @ViewState private var copied = false
 
     enum Client: String, CaseIterable, Identifiable {
-        case claudeCode = "Claude Code", claudeDesktop = "Claude (app)", codex = "Codex", gemini = "Gemini CLI", other = "Otra"
+        case claudeCode = "Claude Code", claudeDesktop = "Claude (app)", codex = "Codex", gemini = "Gemini CLI", other = "Other"
         var id: String { rawValue }
     }
 
-    /// Este mismo programa, arrancado como servidor.
+    /// This same program, started as a server.
     static var executable: String { Bundle.main.executablePath ?? "/Applications/ReconStudio.app/Contents/MacOS/ReconStudio" }
     static var json: String {
         "{\n  \"mcpServers\": {\n    \"scanit\": {\n      \"command\": \"\(executable)\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}"
@@ -423,20 +423,20 @@ struct ConnectAIView: View {
     }
     var how: String {
         switch client {
-        case .claudeCode: "Pega esta línea en el Terminal y abre una conversación nueva de Claude Code."
-        case .claudeDesktop: "En Claude: Ajustes › Desarrollador › Editar configuración. Añade esto al archivo (si ya hay otros servidores, solo la parte de scanit) y vuelve a abrir la app."
-        case .codex: "Pega esta línea en el Terminal y abre una conversación nueva de Codex."
-        case .gemini: "Pega esta línea en el Terminal y abre Gemini CLI."
-        case .other: "Vale cualquier programa que admita servidores MCP locales (stdio). La mayoría usan este formato."
+        case .claudeCode: "Paste this line into Terminal and open a new Claude Code conversation."
+        case .claudeDesktop: "In Claude: Settings › Developer › Edit Config. Add this to the file (if there are other servers already, just the scanit part) and reopen the app."
+        case .codex: "Paste this line into Terminal and open a new Codex conversation."
+        case .gemini: "Paste this line into Terminal and open Gemini CLI."
+        case .other: "Any program that supports local MCP servers (stdio) works. Most of them use this format."
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Conectar una IA").font(.title2.weight(.semibold))
-            Text("La IA que ya uses, con tu cuenta, puede ver tus escaneos, medirlos en las fotos y mejorar la pieza. ReconStudio es el servidor: no hace falta instalar nada más ni dar ninguna clave.")
+            Text("Connect an AI").font(.title2.weight(.semibold))
+            Text("The AI you already use, with your account, can see your scans, measure them in the photos and improve the part. ReconStudio is the server: there is nothing else to install and no key to hand over.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Picker("Programa", selection: $client) { ForEach(Client.allCases) { Text($0.rawValue).tag($0) } }
+            Picker("Program", selection: $client) { ForEach(Client.allCases) { Text($0.rawValue).tag($0) } }
                 .pickerStyle(.segmented).labelsHidden()
             Text(how).fixedSize(horizontal: false, vertical: true)
             Text(text)
@@ -446,18 +446,18 @@ struct ConnectAIView: View {
                 .padding(10)
                 .background(.background.secondary, in: .rect(cornerRadius: 8))
             HStack {
-                Button(copied ? "Copiado" : "Copiar", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(text, forType: .string)
                     copied = true
                 }
                 .buttonStyle(.borderedProminent)
                 Spacer()
-                Button("Cerrar") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             Divider()
-            Text("Después, pídele algo como:").font(.callout)
-            Text("«Con scanit, mira mi último escaneo y rehaz la pieza con formas exactas; cuando termines dime qué tengo que revisar.»")
+            Text("Then ask it something like:").font(.callout)
+            Text("“With scanit, look at my latest scan and rebuild the part with exact shapes; when you're done, tell me what I need to check.”")
                 .italic().textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)

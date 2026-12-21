@@ -1,13 +1,17 @@
 .DS_Store
 .build/
 .swiftpm/
-# El proyecto de Xcode se versiona (escrito a mano, sin XcodeGen); lo personal de cada usuario, no.
+# The Xcode project is versioned (written by hand, no XcodeGen); personal per-user files are not.
 xcuserdata/
 *.xcworkspace/
 project.xcworkspace/
 DerivedData/
-# Sesiones de captura y salidas de reconstrucción (pesadas)
+# Capture sessions and reconstruction outputs (heavy)
 Sessions/
 *.usdz
 *.stl
 !Fixtures/**
+# Local notes and tools
+.claude/
+research_notes/
+reports/

@@ -1,10 +1,10 @@
 import AVFoundation
 
-/// Voz de la captura: en la pasada TrueDepth la pantalla mira a la pieza y no se puede leer nada.
+/// Capture voice: during the TrueDepth pass the screen faces the part and nothing on it can be read.
 @MainActor
 final class VoiceGuide {
     private let synthesizer = AVSpeechSynthesizer()
-    private let voice = AVSpeechSynthesisVoice(language: Locale.preferredLanguages.first { $0.hasPrefix("es") } ?? "es-ES")
+    private let voice = AVSpeechSynthesisVoice(language: Locale.preferredLanguages.first { $0.hasPrefix("en") } ?? "en-US")
     private var last: (text: String, time: Date)?
     private var ready = false
 
@@ -16,7 +16,8 @@ final class VoiceGuide {
         }
     }
 
-    /// Dice `text`. Lo mismo no se repite hasta pasados `every` segundos; `now` corta lo que se esté diciendo.
+    /// Says `text`. The same thing is not repeated until `every` seconds have passed; `now` cuts off whatever is being
+    /// said.
     func say(_ text: String, every: TimeInterval = 8, now: Bool = false) {
         guard enabled else { return }
         if let last, last.text == text, Date().timeIntervalSince(last.time) < every { return }
@@ -25,7 +26,7 @@ final class VoiceGuide {
             synthesizer.stopSpeaking(at: .word)
         }
         if !ready {
-            // Se oye aunque el iPhone esté en silencio, y baja la música en vez de cortarla.
+            // It is heard even if the iPhone is muted, and it lowers the music instead of stopping it.
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .voicePrompt, options: [.duckOthers, .mixWithOthers])
             ready = true
         }

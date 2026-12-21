@@ -3,26 +3,26 @@ import Foundation
 import ImageIO
 import Vision
 
-/// Un marcador de la hoja visto en una foto (píxeles, origen arriba a la izquierda, imagen vertical).
+/// A sheet marker seen in a photo (pixels, origin at the top left, upright image).
 public struct MarkerSighting: Codable, Sendable, Equatable {
     public var id: Int
-    /// Proyección exacta del centro del QR: cruce de las diagonales del cuadrilátero detectado
-    /// (la perspectiva conserva intersecciones; el promedio de las esquinas no).
+    /// Exact projection of the QR center: intersection of the diagonals of the detected quadrilateral (perspective
+    /// preserves intersections; the average of the corners it does not).
     public var center: [Double]
     public var corners: [[Double]]
 
     public var centerPoint: SIMD2<Double> { SIMD2(center[0], center[1]) }
 }
 
-/// Marcadores detectados en una toma (caché en `exports/markers.json`).
+/// Markers detected in a shot (cached in `exports/markers.json`).
 public struct MarkerFrame: Codable, Sendable, Equatable {
     public var index: Int
     public var sha256: String
-    /// Tamaño de la imagen vertical sobre la que se detectó.
+    /// Size of the upright image on which detection ran.
     public var width: Int
     public var height: Int
     public var sightings: [MarkerSighting]
-    /// Focal equivalente a 35 mm del EXIF, si existe (punto de partida para estimar la focal).
+    /// 35 mm equivalent focal length from EXIF, if present (starting point for estimating the focal length).
     public var focal35mm: Double?
 }
 
@@ -38,7 +38,7 @@ public struct MarkerCache: Codable, Sendable {
 
 public enum MarkerDetector {
     public static let version = 1
-    /// Lado largo al que se decodifica para detectar: de 48 MP a 4032 px el QR de 22 mm sigue ocupando >100 px.
+    /// Long side to decode to for detection: from 48 MP down to 4032 px the 22 mm QR still covers >100 px.
     public static let detectionLongSide = 4032
 
     public static func detect(in image: CGImage) async throws -> [MarkerSighting] {
@@ -62,7 +62,7 @@ public enum MarkerDetector {
         return result.sorted { $0.id < $1.id }
     }
 
-    /// Decodifica la foto girada a vertical (como las ve RealityKit) y detecta los marcadores.
+    /// Decodes the photo rotated to upright (as RealityKit sees them) and detects the markers.
     public static func detect(imageAt url: URL, index: Int, sha256: String) async throws -> MarkerFrame {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             throw ScanCoreError.imageDecodingFailed(url.lastPathComponent)
@@ -72,7 +72,7 @@ public enum MarkerDetector {
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
-            // Nunca ampliar: ImageIO amplía si se le pide más que el original.
+            // Never upscale: ImageIO upscales if asked for more than the original.
             kCGImageSourceThumbnailMaxPixelSize: longSide > 0 ? min(detectionLongSide, longSide) : detectionLongSide,
         ] as CFDictionary) else { throw ScanCoreError.imageDecodingFailed(url.lastPathComponent) }
         let exif = props?[kCGImagePropertyExifDictionary] as? [CFString: Any]
@@ -81,7 +81,7 @@ public enum MarkerDetector {
                            sightings: try await detect(in: image), focal35mm: f35)
     }
 
-    /// Cruce de las diagonales 0–2 y 1–3 de un cuadrilátero.
+    /// Intersection of diagonals 0–2 and 1–3 of a quadrilateral.
     static func diagonalIntersection(_ q: [SIMD2<Double>]) -> SIMD2<Double>? {
         guard q.count == 4 else { return nil }
         let d1 = q[2] - q[0], d2 = q[3] - q[1]

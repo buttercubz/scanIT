@@ -3,42 +3,42 @@ import Foundation
 import ScanCore
 import simd
 
-/// Restos de entorno pegados a la pieza (un trozo de hoja junto a la base, una solapa de papel): lo que, visto desde
-/// las fotos, cae fuera de la silueta de la pieza en la mayoría de ellas.
+/// Bits of the surroundings stuck to the part (a piece of sheet next to the base, a flap of paper): whatever, seen from the
+/// photos, falls outside the part silhouette in most of them.
 ///
-/// Un punto de la pieza se proyecta dentro de su silueta en todas las fotos (da igual que esté tapado: la silueta es la
-/// de la pieza entera). Un trozo de hoja pegado al pie solo cae dentro cuando queda delante o detrás de la pieza. Con
-/// las máscaras de la pieza (`masks/NNNN_part.tif`) y las poses de RealityKit se cuenta, por vértice, en cuántas fotos
-/// se ve y en cuántas cae fuera; se quitan los que caen fuera en la mayoría. El resultado se guarda aparte
-/// (`exports/silhouette.json`) y lo aplica el recorte (`MeshCrop`) a la malla reconstruida.
+/// A point of the part projects inside its silhouette in every photo (it does not matter if it is occluded: the silhouette
+/// is that of the whole part). A piece of sheet stuck to the foot only falls inside when it is in front of or behind the
+/// part. With the part masks (`masks/NNNN_part.tif`) and the RealityKit poses, we count, per vertex, in how many photos it
+/// is seen and in how many it falls outside; those that fall outside in most are removed. The result is saved separately
+/// (`exports/silhouette.json`) and the crop (`MeshCrop`) applies it to the reconstructed mesh.
 public struct SilhouetteCarve: Codable, Sendable, Equatable {
-    /// Malla a la que se refiere (la reconstrucción cambia → no vale).
+    /// The mesh it refers to (if the reconstruction changes → no longer valid).
     public var rawVertexCount: Int
     public var rawTriangleCount: Int
-    /// Vértices de la malla reconstruida, junto a la base, que caen fuera de la silueta de la pieza en la mayoría de las fotos.
+    /// Vertices of the reconstructed mesh, next to the base, that fall outside the part silhouette in most photos.
     public var removedVertices: [UInt32]
-    /// Vértices de la pieza (dentro del volumen de recorte) y cuántos de ellos se quitan.
+    /// Vertices of the part (inside the crop volume) and how many of them are removed.
     public var partVertices: Int
     public var removedPartVertices: Int
-    /// Fotos con máscara de la pieza y pose que se usaron.
+    /// Photos with a part mask and pose that were used.
     public var cameras: Int
     public var builtAt: Date
-    /// Hasta dónde llega la pieza según las fotos (lo que cae dentro de su silueta en casi todas), a lo largo del eje
-    /// del recorte: el recorte se agranda hasta aquí si la estimación del iPhone se quedó corta o fue supuesta.
+    /// How far the part extends according to the photos (what falls inside its silhouette in almost all of them), along the
+    /// crop axis: the crop is enlarged up to here if the iPhone's estimate fell short or was assumed.
     public var extent: Extent?
-    /// Sin mesa ni hoja (el iPhone no la midió), o con una mesa de ARKit que las fotos desmienten (pieza por debajo),
-    /// la base se corta en el punto más bajo de la pieza según las fotos.
+    /// With no table or sheet (the iPhone did not measure it), or with an ARKit table that the photos contradict (part
+    /// below it), the base is cut at the lowest point of the part according to the photos.
     public var basePlane: CropVolume.Plane?
 
-    /// Alturas a lo largo de `CropVolume.axisD` desde `axisP` y radio desde ese eje (unidades del modelo).
+    /// Heights along `CropVolume.axisD` from `axisP` and radius from that axis (model units).
     public struct Extent: Codable, Sendable, Equatable {
         public var bottom: Double
         public var top: Double
         public var radius: Double
     }
 
-    /// Solo se quita lo que está hasta esta altura sobre el corte de la base: ahí quedan los trozos de hoja, y más
-    /// arriba una pieza fina (un cable) puede caer fuera de una máscara que no la recoge entera.
+    /// Only what reaches this height above the base cut is removed: that is where the bits of sheet are, and higher up a
+    /// thin part (a cable) can fall outside a mask that does not capture it whole.
     public static let baseBandMillimeters = 8.0
 
     public static func url(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "silhouette.json") }
@@ -52,44 +52,44 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         mesh.positions.count == rawVertexCount && mesh.indices.count / 3 == rawTriangleCount
     }
 
-    /// Marca por vértice (para `MeshCrop`).
+    /// Per-vertex flag (for `MeshCrop`).
     public func removalMask(count: Int) -> [Bool] {
         var m = [Bool](repeating: false, count: count)
         for v in removedVertices where Int(v) < count { m[Int(v)] = true }
         return m
     }
 
-    // MARK: - Reglas
+    // MARK: - Rules
 
     public struct Options: Sendable {
-        /// Lado largo al que se rebajan las máscaras para votar.
+        /// Long side the masks are downscaled to for voting.
         public var maskLongSide = 640
-        /// Margen de la silueta (fracción del lado largo): absorbe el error de pose y de máscara en el borde.
+        /// Silhouette margin (fraction of the long side): absorbs pose and mask error at the edge.
         public var maskDilation = 0.004
-        /// Se quita si cae fuera en al menos esta fracción de las fotos en las que se ve (un cable que la máscara no recoge
-        /// entero cae fuera en la mitad)…
+        /// Removed if it falls outside in at least this fraction of the photos where it is seen (a cable the mask does not
+        /// capture whole falls outside in half of them)…
         public var outsideFraction = 0.6
-        /// …y se ve en al menos este número de fotos (y una cuarta parte de las que hay).
+        /// …and it is seen in at least this number of photos (and a quarter of those available).
         public var minimumViews = 4
-        /// Si quitaría más que esto de la pieza, algo no cuadra (máscaras o poses malas): no se quita nada.
+        /// If it would remove more than this from the part, something is off (bad masks or poses): nothing is removed.
         public var maximumPartFraction = 0.2
-        /// Hacen falta al menos estas fotos con máscara de la pieza y pose.
+        /// At least this many photos with a part mask and pose are required.
         public var minimumCameras = 6
 
         public init() {}
     }
 
-    /// Votos por vértice: en cuántas fotos se ve dentro del encuadre y en cuántas cae fuera de la silueta.
+    /// Votes per vertex: in how many photos it is seen within the frame and in how many it falls outside the silhouette.
     public struct Votes: Sendable {
         public var seen: [UInt16]
         public var outside: [UInt16]
         public var cameras: Int
-        /// Vértices junto a la base: votos de solo las fotos en las que se ven.
+        /// Vertices next to the base: votes from only the photos where they are seen.
         public var visible: [Int: (seen: Int, outside: Int)] = [:]
     }
 
-    /// Cuenta los votos. `nil` si no hay poses o no hay bastantes fotos con máscara de la pieza.
-    /// `poses`: otras poses que las de la sesión (las de una reconstrucción a medias, antes de pedir la malla).
+    /// Counts the votes. `nil` if there are no poses or not enough photos with a part mask. `poses`: poses other than the
+    /// session's (those of a half-finished reconstruction, before requesting the mesh).
     public static func votes(folder: SessionFolder, manifest: SessionManifest, mesh: TriangleMesh, tableUp: SIMD3<Double>?,
                              poses: PoseFile? = nil, options: Options = Options(),
                              band: ((SIMD3<Float>) -> Bool)? = nil) -> Votes? {
@@ -108,7 +108,7 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         guard silhouettes.count >= options.minimumCameras, silhouettes.count * 2 >= cameras.count else { return nil }
 
         let points = mesh.positions.map { frame.apply($0) }
-        // Junto a la base (`band`), otro recuento con solo las fotos donde el vértice no queda tapado.
+        // Next to the base (`band`), another count with only the photos where the vertex is not occluded.
         var visible: [Int: (seen: Int, outside: Int)] = [:]
         if let band, !mesh.indices.isEmpty {
             let candidates = mesh.positions.indices.filter { band(mesh.positions[$0]) }
@@ -130,9 +130,9 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         return Votes(seen: seen, outside: outside, cameras: silhouettes.count, visible: visible)
     }
 
-    /// Votos de los vértices `candidates` contando solo las fotos en las que se ven de verdad (la malla no los tapa). Un
-    /// trozo de hoja bajo un voladizo o detrás de la pieza cae «dentro» de la silueta en casi todas las fotos porque la
-    /// pieza lo tapa; donde se ve, está fuera. Una base de verdad, donde se ve, está dentro.
+    /// Votes of the `candidates` vertices counting only the photos where they are actually seen (the mesh does not occlude
+    /// them). A piece of sheet under an overhang or behind the part falls "inside" the silhouette in almost every photo
+    /// because the part covers it; where it is visible, it is outside. A real base, where visible, is inside.
     static func visibleVotes(silhouettes: [(camera: PartCamera, mask: Raster)], points: [SIMD3<Double>], mesh: RayMesh,
                              candidates: [Int], slack: Double = 2) -> [(seen: Int, outside: Int)] {
         var out = [(seen: Int, outside: Int)](repeating: (0, 0), count: candidates.count)
@@ -158,7 +158,7 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         return out
     }
 
-    /// Qué se quita con esos votos.
+    /// What gets removed with those votes.
     public static func decide(_ votes: Votes, options: Options = Options()) -> [Bool] {
         let minSeen = max(options.minimumViews, votes.cameras / 4)
         var remove = zip(votes.seen, votes.outside).map { seen, out in
@@ -170,8 +170,8 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         return remove
     }
 
-    /// Calcula, guarda y devuelve la limpieza de la reconstrucción actual. Sin máscaras de la pieza, sin poses o si
-    /// quitaría demasiado de la pieza, borra la anterior y devuelve `nil` (la malla queda como la dejó el recorte).
+    /// Computes, saves and returns the cleanup of the current reconstruction. With no part masks, no poses, or if it would
+    /// remove too much of the part, deletes the previous one and returns `nil` (the mesh stays as the crop left it).
     @discardableResult
     public static func build(folder: SessionFolder, options: Options = Options()) throws -> SilhouetteCarve? {
         try? FileManager.default.removeItem(at: url(folder))
@@ -189,14 +189,15 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
                       return d > -1 / k && d < baseBandMillimeters / k
                   }
               }) else { return nil }
-        // mm por unidad del modelo: la hoja si se midió; si no, la escala de ARKit de la pasada principal.
+        // mm per model unit: the sheet if it was measured; otherwise, the ARKit scale of the main pass.
         let primary = manifest.guided?.passes.first { !$0.flipped } ?? manifest.guided?.passes.first
         let k = manifest.markerScale.map { 1000 * $0.factor }
             ?? primary.flatMap { alignment?.alignment(pass: $0.id) }.map { 1000 / $0.scale }
         let (extent, basePlane) = partBounds(votes: votes, mesh: mesh, crop: estimated, millimetersPerUnit: k,
                                              singlePass: manifest.guided?.passes.contains(where: \.flipped) != true, options: options)
         let crop = estimated.extended(extent: extent, basePlane: basePlane)
-        // Solo se quita junto a una base cortada por un plano con escala (ahí quedan los restos; ver `MeshCrop.removeSkirt`).
+        // Only removed next to a base cut by a plane with scale (that is where the remnants are; see
+        // `MeshCrop.removeSkirt`).
         let bases = crop.planes.compactMap { plane in plane.capsBase ? plane.millimetersPerUnit.map { (plane, $0) } : nil }
         let remove = decide(votes, options: options)
         var part = 0, removedPart = 0
@@ -210,7 +211,8 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
             if inPart { removedPart += 1 }
         }
         if part == 0 || Double(removedPart) > options.maximumPartFraction * Double(part) {
-            // Las siluetas no cuadran con la malla para quitar restos; los límites de la pieza siguen valiendo si salieron.
+            // The silhouettes do not match the mesh well enough to remove remnants; the part limits still hold if they came
+            // out.
             removed = []
             removedPart = 0
         }
@@ -222,10 +224,10 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         return carve
     }
 
-    /// Lo que cae dentro de la silueta de la pieza en casi todas las fotos en que se ve (≤ 25 % fuera) es pieza: su
-    /// extensión a lo largo del eje del recorte (con 3 mm de margen) y, con una sola pasada, si no hay plano de base (sin
-    /// mesa ni hoja) o la mesa de ARKit quedó por encima del pie, un corte 0,6 mm por encima de su punto más bajo, que luego
-    /// se tapa y baja a ese punto.
+    /// What falls inside the part silhouette in almost all the photos where it is seen (≤ 25% outside) is part: its extent
+    /// along the crop axis (with a 3 mm margin) and, with a single pass, if there is no base plane (no table or sheet) or
+    /// the ARKit table ended up above the foot, a cut 0.6 mm above its lowest point, which is then capped and lowered to
+    /// that point.
     static func partBounds(votes: Votes, mesh: TriangleMesh, crop: CropVolume, millimetersPerUnit k: Double?, singlePass: Bool,
                            options: Options) -> (Extent?, CropVolume.Plane?) {
         let minSeen = max(options.minimumViews, votes.cameras / 4)
@@ -245,9 +247,9 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         guard singlePass else { return (extent, nil) }
         let cut = 0.6 / k, lowest = pct(heights, 0.005)
         if !crop.planes.isEmpty {
-            // Mesa de ARKit (sin la hoja, que es precisa): si las fotos ven pieza por debajo de ella, ARKit la puso alta y
-            // el corte se comía el pie (un aerosol perdió 11 mm). Se baja al punto más bajo de la pieza, solo si es un error
-            // como los de ARKit (≤ 25 mm): más abajo podría ser el reflejo de la pieza en una mesa brillante.
+            // ARKit table (without the sheet, which is precise): if the photos see part below it, ARKit placed it too high
+            // and the cut was eating the foot (a spray can lost 11 mm). It is lowered to the lowest point of the part, only
+            // if it is an error like ARKit's (≤ 25 mm): any lower could be the reflection of the part on a glossy table.
             guard let table = crop.planes.first(where: { $0.capsBase && $0.millimetersPerUnit == nil }),
                   abs(simd_dot(simd_normalize(table.n), d)) > 0.95 else { return (extent, nil) }
             let tableHeight = (table.offset - simd_dot(table.n, a)) / simd_dot(table.n, d)
@@ -259,7 +261,7 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
         return (extent, plane)
     }
 
-    /// Máscara rebajada y engordada, en memoria: 255 = pieza.
+    /// Mask downscaled and dilated, in memory: 255 = part.
     struct Raster {
         var width: Int
         var height: Int
@@ -280,7 +282,7 @@ public struct SilhouetteCarve: Codable, Sendable, Equatable {
             if dilation > 0 {
                 image = image.clampedToExtent().applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: dilation * Double(longSide)])
             }
-            // Vía CGImage y un contexto de mapa de bits: filas de arriba abajo, como las coordenadas de las fotos.
+            // Via CGImage and a bitmap context: rows from top to bottom, like the photo coordinates.
             let cropped = image.cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
             guard let cg = context.createCGImage(cropped, from: cropped.extent, format: .L8,
                                                  colorSpace: CGColorSpace(name: CGColorSpace.linearGray)) else { return nil }

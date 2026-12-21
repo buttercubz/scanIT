@@ -6,9 +6,9 @@ import RealityKit
 @testable import ReconEngine
 @testable import ScanCore
 
-@Suite("Captura guiada en el Mac: escala ARKit y recorte")
+@Suite("Guided capture on the Mac: ARKit scale and crop")
 struct GuidedProcessingTests {
-    /// Generador determinista para el ruido.
+    /// Deterministic generator for the noise.
     struct RNG {
         var state: UInt64
         mutating func next() -> Double {
@@ -21,7 +21,7 @@ struct GuidedProcessingTests {
         }
     }
 
-    /// Cúpula de cámaras alrededor del origen (metros reales).
+    /// Dome of cameras around the origin (real meters).
     static func dome(count: Int, radius: Double, rng: inout RNG) -> [SIMD3<Double>] {
         (0..<count).map { i in
             let az = Double(i) / Double(count) * 2 * .pi * 3 + rng.next() * 0.2
@@ -36,21 +36,21 @@ struct GuidedProcessingTests {
 
     @Test func arkitScaleRecoversFactorRejectsOutliersAndHandlesTwoPasses() throws {
         var rng = RNG(state: 7)
-        let truthFactor = 1.37 // metros reales por unidad del modelo
+        let truthFactor = 1.37 // real meters per model unit
         let modelRotation = simd_double3x3(simd_quatd(angle: 0.7, axis: simd_normalize(SIMD3(0.3, 1, -0.2))))
         let modelOffset = SIMD3<Double>(0.4, -0.2, 1.1)
         func toModel(_ world: SIMD3<Double>) -> SIMD3<Double> { modelRotation * world / truthFactor + modelOffset }
 
-        var manifest = SessionManifest(name: "guiada", captureMode: .heif48)
+        var manifest = SessionManifest(name: "guided", captureMode: .heif48)
         var entries: [PoseFile.Entry] = []
         let outliers: Set<Int> = [5, 17, 33]
         var index = 0
-        // Pasada 1: pieza en su sitio. Pasada 2 (volteada): otro mundo de ARKit (rumbo y origen distintos).
+        // Pass 1: part in its place. Pass 2 (flipped): another ARKit world (different heading and origin).
         for (pass, frame) in [(1, (Self.yaw(0.9), SIMD3<Double>(1.2, -0.7, 0.3))), (2, (Self.yaw(-2.1), SIMD3<Double>(-0.4, 0.1, 2.0)))] {
             for world in Self.dome(count: pass == 1 ? 48 : 24, radius: 0.32, rng: &rng) {
                 index += 1
                 var arkit = frame.0 * world + frame.1
-                arkit += SIMD3(rng.gaussian(), rng.gaussian(), rng.gaussian()) * 0.002 // 2 mm de ruido de ARKit
+                arkit += SIMD3(rng.gaussian(), rng.gaussian(), rng.gaussian()) * 0.002 // 2 mm of ARKit noise
                 if outliers.contains(index) { arkit += SIMD3(0.08, 0, -0.05) }
                 let pose = ARKitShotPose(pass: pass, position: Vector3(x: arkit.x, y: arkit.y, z: arkit.z),
                                          forward: Vector3(x: 0, y: 0, z: -1), transform: [])
@@ -66,8 +66,8 @@ struct GuidedProcessingTests {
         #expect(result.alignments.count == 2)
         let p1 = try #require(result.alignments.first { $0.pass == 1 })
         #expect(Set(p1.outlierShots).isSuperset(of: outliers.filter { $0 <= 48 }))
-        #expect(p1.residualRMSMillimeters < 6, "residuo \(p1.residualRMSMillimeters) mm")
-        // La vertical de ARKit acaba en la vertical del mundo real expresada en el modelo.
+        #expect(p1.residualRMSMillimeters < 6, "residual \(p1.residualRMSMillimeters) mm")
+        // ARKit's vertical ends up as the vertical of the real world expressed in the model.
         let expectedUp = simd_normalize(modelRotation * SIMD3(0, 1, 0))
         #expect(simd_dot(p1.upInModel, expectedUp) > cos(1.0 * .pi / 180))
         let p2 = try #require(result.alignments.first { $0.pass == 2 })
@@ -80,14 +80,14 @@ struct GuidedProcessingTests {
         #expect(throws: ARKitScaleError.self) { try ARKitScale.estimate(manifest: manifest, poses: PoseFile(entries: [])) }
     }
 
-    // MARK: - Recorte
+    // MARK: - Crop
 
     static func box(min lo: SIMD3<Float>, max hi: SIMD3<Float>, offset: UInt32) -> ([SIMD3<Float>], [UInt32]) {
         let p: [SIMD3<Float>] = [
             [lo.x, lo.y, lo.z], [hi.x, lo.y, lo.z], [hi.x, hi.y, lo.z], [lo.x, hi.y, lo.z],
             [lo.x, lo.y, hi.z], [hi.x, lo.y, hi.z], [hi.x, hi.y, hi.z], [lo.x, hi.y, hi.z],
         ]
-        // Normales hacia fuera.
+        // Normals facing outward.
         let f: [UInt32] = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5]
         return (p, f.map { $0 + offset })
     }
@@ -98,19 +98,19 @@ struct GuidedProcessingTests {
                            posesFingerprint: "", estimatedAt: Date())
     }
 
-    /// El caso del usuario: el iPhone no midió la mesa (pieza lisa, poca luz) y situó la pieza «a 30 cm» con una
-    /// altura supuesta. Antes la hoja entera quedaba dentro del STL; con el plano de la hoja se corta y se tapa.
+    /// The user's case: the iPhone did not measure the table (smooth part, little light) and placed the part "at 30 cm"
+    /// with an assumed height. Before, the whole sheet ended up inside the STL; with the sheet plane it is cut and capped.
     @Test func cropUsesTheSheetPlaneWhenTheIPhoneHadNoTable() throws {
         var (positions, indices) = Self.box(min: [-0.02, -0.003, -0.02], max: [0.02, 0.04, 0.02], offset: 0)
         let t = UInt32(positions.count)
-        // Hoja: un cuadrado de 20 cm en y = 0 (dentro del cilindro supuesto, que es generoso).
+        // Sheet: a 20 cm square at y = 0 (inside the assumed cylinder, which is generous).
         positions += [[-0.1, 0, -0.1], [0.1, 0, -0.1], [0.1, 0, 0.1], [-0.1, 0, 0.1]]
         indices += [t, t + 2, t + 1, t, t + 3, t + 2]
         let mesh = TriangleMesh(positions: positions, indices: indices)
-        // Sin mesa y con el centro supuesto demasiado alto.
+        // No table and with the assumed center too high.
         let guided = GuidedCaptureInfo(passes: [.init(id: 1, flipped: false, center: Vector3(x: 0, y: 0.08, z: 0), radius: 0.05,
                                                       height: 0.1, tableHeight: nil, targetsTotal: 60)])
-        // Hoja: modelo en metros (factor 1 → 1000 mm por unidad), hoja_z = modelo_y (90° sobre X), t = 0.
+        // Sheet: model in meters (factor 1 → 1000 mm per unit), sheet_z = model_y (90° about X), t = 0.
         let q = simd_quatd(angle: .pi / 2, axis: [1, 0, 0])
         let json = """
         {"factor":1,"relativeMAD":0.001,"markersUsed":8,"sightingsUsed":100,"shotsUsed":30,"reprojectionRMSPixels":1,
@@ -121,34 +121,35 @@ struct GuidedProcessingTests {
         """
         let sheet = try ScanJSON.decoder().decode(MarkerScaleEstimate.self, from: Data(json.utf8))
 
-        // Antes, sin mesa: con el centro supuesto alto, el cilindro se comía la pieza…
+        // Before, without a table: with the assumed center high, the cylinder ate the part…
         let withoutSheet = try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment()))
-        #expect(withoutSheet.planes.isEmpty, "sin mesa ni hoja no hay por dónde cortar")
+        #expect(withoutSheet.planes.isEmpty, "without table or sheet there is nothing to cut by")
         let (eaten, _) = MeshCrop.apply(withoutSheet, to: mesh)
-        #expect(!eaten.positions.contains { $0.y < 0.02 }, "antes, la base de la pieza desaparecía")
-        // …y con el centro supuesto a la altura buena, la hoja se quedaba en el STL (el caso del usuario).
+        #expect(!eaten.positions.contains { $0.y < 0.02 }, "before, the base of the part disappeared")
+        // …and with the assumed center at the right height, the sheet stayed in the STL (the user's case).
         var lower = guided
         lower.passes[0].center = Vector3(x: 0, y: 0.02, z: 0)
         let (withSheetInside, _) = MeshCrop.apply(try #require(CropVolume.make(guided: lower, alignments: Self.identityAlignment())), to: mesh)
-        #expect(withSheetInside.positions.contains { abs($0.y) < 1e-6 && abs($0.x) > 0.05 }, "antes, la hoja se quedaba")
+        #expect(withSheetInside.positions.contains { abs($0.y) < 1e-6 && abs($0.x) > 0.05 }, "before, the sheet stayed")
         let (fixedLower, _) = MeshCrop.apply(try #require(CropVolume.make(guided: lower, alignments: Self.identityAlignment(), sheet: sheet)), to: mesh)
-        // Sin medida del papel: corte a 1 mm y la base baja al plano de los códigos (y = 0); la hoja, fuera.
-        #expect(fixedLower.positions.allSatisfy { $0.y >= -1e-6 && abs($0.x) < 0.05 }, "con el plano de la hoja, fuera")
+        // Without a measurement of the paper: cut at 1 mm and the base goes down to the plane of the codes (y = 0); the
+        // sheet, out.
+        #expect(fixedLower.positions.allSatisfy { $0.y >= -1e-6 && abs($0.x) < 0.05 }, "with the sheet plane, out")
 
         let volume = try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment(), sheet: sheet))
         #expect(volume.planes.count == 1)
         let (cropped, report) = MeshCrop.apply(volume, to: mesh)
         #expect(report.capTriangles > 0)
-        #expect(cropped.positions.allSatisfy { $0.y >= -1e-6 && abs($0.x) < 0.05 && abs($0.z) < 0.05 }, "sin hoja")
-        #expect(abs((cropped.positions.map(\.y).min() ?? 1)) < 1e-6, "base en el plano de los códigos")
-        #expect(cropped.positions.contains { $0.y > 0.039 }, "la pieza sigue entera por arriba")
+        #expect(cropped.positions.allSatisfy { $0.y >= -1e-6 && abs($0.x) < 0.05 && abs($0.z) < 0.05 }, "no sheet")
+        #expect(abs((cropped.positions.map(\.y).min() ?? 1)) < 1e-6, "base on the plane of the codes")
+        #expect(cropped.positions.contains { $0.y > 0.039 }, "the part is still whole at the top")
     }
 
-    /// RealityKit deja la hoja reconstruida ~1 mm por encima del papel real (captura del usuario: +1,06 mm): el corte a
-    /// 0,6 mm la dejaba entera en el STL. Con la altura medida, se corta por encima de esa capa y la base baja a ella.
+    /// RealityKit leaves the reconstructed sheet ~1 mm above the real paper (the user's capture: +1.06 mm): the cut at 0.6
+    /// mm left it whole in the STL. With the measured height, the cut goes above that layer and the base goes down to it.
     @Test func cropRemovesTheReconstructedPaperLayerAndKeepsTheHeight() throws {
         var (positions, indices) = Self.box(min: [-0.02, -0.003, -0.02], max: [0.02, 0.04, 0.02], offset: 0)
-        // Hoja reconstruida a +1,2 mm (y = 0,0012), rejilla de 20 × 20 celdas en 20 cm.
+        // Reconstructed sheet at +1.2 mm (y = 0.0012), grid of 20 × 20 cells in 20 cm.
         let n = 20, side = 0.2
         let base = UInt32(positions.count)
         for i in 0...n { for j in 0...n {
@@ -172,41 +173,42 @@ struct GuidedProcessingTests {
         let sheet = try ScanJSON.decoder().decode(MarkerScaleEstimate.self, from: Data(json.utf8))
 
         let paper = try #require(SurfaceBias.fromSheet(mesh: mesh, estimate: sheet))
-        #expect(abs(paper.millimeters - 1.2) < 0.01, "la hoja reconstruida está 1,2 mm por encima del papel")
-        #expect(paper.areaSquareMillimeters > 30_000, "sin la huella de la pieza")
+        #expect(abs(paper.millimeters - 1.2) < 0.01, "the reconstructed sheet is 1.2 mm above the paper")
+        #expect(paper.areaSquareMillimeters > 30_000, "without the footprint of the part")
 
-        // Sin medir la hoja: corte fijo a 1 mm; la capa a 1,2 mm cae como solapa y la base va al plano de los códigos.
+        // Without measuring the sheet: fixed cut at 1 mm; the layer at 1.2 mm is left as a flap and the base goes to the
+        // plane of the codes.
         let (unmeasured, _) = MeshCrop.apply(try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment(), sheet: sheet)), to: mesh)
-        #expect(unmeasured.positions.allSatisfy { abs($0.x) < 0.021 && abs($0.z) < 0.021 }, "sin hoja también sin medirla")
-        #expect(abs(unmeasured.positions.map(\.y).min() ?? 1) < 1e-5, "base en el plano de los códigos")
-        // Ahora: sin hoja, la base al nivel del papel reconstruido y la pieza entera por arriba.
+        #expect(unmeasured.positions.allSatisfy { abs($0.x) < 0.021 && abs($0.z) < 0.021 }, "no sheet even without measuring it")
+        #expect(abs(unmeasured.positions.map(\.y).min() ?? 1) < 1e-5, "base on the plane of the codes")
+        // Now: no sheet, the base at the level of the reconstructed paper and the part whole at the top.
         let volume = try #require(CropVolume.make(guided: guided, alignments: Self.identityAlignment(), sheet: sheet, paper: paper))
         let (after, report) = MeshCrop.apply(volume, to: mesh)
         #expect(report.capTriangles > 0)
-        #expect(after.positions.allSatisfy { abs($0.x) < 0.021 && abs($0.z) < 0.021 }, "sin hoja")
+        #expect(after.positions.allSatisfy { abs($0.x) < 0.021 && abs($0.z) < 0.021 }, "no sheet")
         let minY = after.positions.map(\.y).min() ?? 0
-        #expect(abs(minY - 0.0012) < 1e-5, "base al nivel de la hoja reconstruida: \(minY)")
+        #expect(abs(minY - 0.0012) < 1e-5, "base at the level of the reconstructed sheet: \(minY)")
         #expect(after.positions.contains { $0.y > 0.039 })
-        #expect(MeshAnalyzer.analyze(after).boundaryEdges == 0, "cerrada tras bajar la base")
+        #expect(MeshAnalyzer.analyze(after).boundaryEdges == 0, "closed after lowering the base")
     }
 
-    /// Un agujero pasante que llega a la base sigue pasante: antes la tapa lo cerraba por abajo (escuadra sintética) y
-    /// dejaba capas dobles en la base (aristas compartidas por más de dos caras en el hub del usuario).
+    /// A through hole that reaches the base stays through: before, the cap closed it from below (synthetic bracket) and
+    /// left double layers on the base (edges shared by more than two faces on the user's hub).
     @Test func baseCapKeepsThroughHolesOpenAndTheMeshClosed() throws {
-        // Tubo cuadrado de 40 mm con agujero de 10 mm, de y = −3 a y = 40 (unidades = mm), cortado en y = 0.
+        // Square tube of 40 mm with a 10 mm hole, from y = −3 to y = 40 (units = mm), cut at y = 0.
         let outer: [SIMD2<Float>] = [[-20, -20], [20, -20], [20, 20], [-20, 20]]
         let inner: [SIMD2<Float>] = [[-5, -5], [5, -5], [5, 5], [-5, 5]]
         var positions: [SIMD3<Float>] = []
-        for y in [Float(-3), 40] { for c in outer { positions.append([c.x, y, c.y]) } }   // 0–3 abajo, 4–7 arriba
-        for y in [Float(-3), 40] { for c in inner { positions.append([c.x, y, c.y]) } }   // 8–11 abajo, 12–15 arriba
+        for y in [Float(-3), 40] { for c in outer { positions.append([c.x, y, c.y]) } }   // 0–3 bottom, 4–7 top
+        for y in [Float(-3), 40] { for c in inner { positions.append([c.x, y, c.y]) } }   // 8–11 bottom, 12–15 top
         var indices: [UInt32] = []
         func quad(_ a: Int, _ b: Int, _ c: Int, _ d: Int) { indices += [a, b, c, a, c, d].map(UInt32.init) }
         for k in 0..<4 {
             let k1 = (k + 1) % 4
-            quad(k, k1, 4 + k1, 4 + k)                 // pared exterior
-            quad(8 + k1, 8 + k, 12 + k, 12 + k1)       // pared del agujero
-            quad(4 + k, 4 + k1, 12 + k1, 12 + k)       // cara de arriba
-            quad(k1, k, 8 + k, 8 + k1)                 // cara de abajo
+            quad(k, k1, 4 + k1, 4 + k)                 // outer wall
+            quad(8 + k1, 8 + k, 12 + k, 12 + k1)       // hole wall
+            quad(4 + k, 4 + k1, 12 + k1, 12 + k)       // top face
+            quad(k1, k, 8 + k, 8 + k1)                 // bottom face
         }
         let mesh = TriangleMesh(positions: positions, indices: indices)
         #expect(MeshAnalyzer.analyze(mesh).boundaryEdges == 0)
@@ -223,15 +225,15 @@ struct GuidedProcessingTests {
                 return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0))
             }.count
         }
-        #expect(covered(0, 0) == 0, "el agujero sigue pasante")
-        #expect(covered(12, 0) >= 1 && covered(-15, 15) >= 1, "la base está tapada alrededor")
+        #expect(covered(0, 0) == 0, "the hole stays through")
+        #expect(covered(12, 0) >= 1 && covered(-15, 15) >= 1, "the base is capped around it")
         let analysis = MeshAnalyzer.analyze(cut)
-        #expect(analysis.boundaryEdges == 0 && analysis.nonManifoldEdges == 0, "cerrada y sin capas dobles")
+        #expect(analysis.boundaryEdges == 0 && analysis.nonManifoldEdges == 0, "closed and without double layers")
     }
 
-    /// Una solapa de hoja pegada al pie (escuadra sintética: +7 mm de largo en el STL) se quita; la pieza, no.
+    /// A flap of sheet stuck to the foot (synthetic bracket: +7 mm of length in the STL) is removed; the part is not.
     @Test func skirtOfPaperAtTheFootIsRemoved() {
-        // Unidades = mm (k = 1). Caja de 40 mm apoyada en el corte (y = 0) y una solapa de 1 mm de alto a su lado.
+        // Units = mm (k = 1). Box of 40 mm resting on the cut (y = 0) and a 1 mm tall flap beside it.
         let (boxPositions, boxIndices) = Self.box(min: [-20, 0, -20], max: [20, 40, 20], offset: 0)
         var positions = boxPositions.map { SIMD3<Double>($0) }
         var triangles: [SIMD3<UInt32>] = stride(from: 0, to: boxIndices.count, by: 3).map {
@@ -246,14 +248,14 @@ struct GuidedProcessingTests {
         } }
         let plane = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0, capsBase: true, baseDrop: 0.5, millimetersPerUnit: 1)
         let kept = MeshCrop.removeSkirt(triangles, positions: &positions, plane: plane, millimetersPerUnit: 1)
-        #expect(kept.count == boxCount, "solo queda la caja")
-        // Sin nada por encima (pieza plana y fina), no se toca nada.
+        #expect(kept.count == boxCount, "only the box is left")
+        // With nothing above (flat, thin part), nothing is touched.
         let flat = Array(triangles[boxCount...])
         #expect(MeshCrop.removeSkirt(flat, positions: &positions, plane: plane, millimetersPerUnit: 1).count == flat.count)
     }
 
-    /// Pieza con voladizo (el soplador del escaneo TrueDepth real: mango y cabeza encima): la solapa de hoja bajo la
-    /// cabeza se quita. Antes la «huella» era la sombra de toda la pieza y la cabeza la protegía.
+    /// Part with an overhang (the blower from the real TrueDepth scan: handle and head on top): the flap of sheet under the
+    /// head is removed. Before, the "footprint" was the shadow of the whole part and the head protected it.
     @Test func paperUnderAnOverhangIsRemoved() {
         let (handleP, handleI) = Self.box(min: [-10, 0, -10], max: [10, 40, 10], offset: 0)
         let (headP, headI) = Self.box(min: [-10, 40, -10], max: [45, 60, 10], offset: UInt32(handleP.count))
@@ -271,12 +273,12 @@ struct GuidedProcessingTests {
         } }
         let plane = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0, capsBase: true, baseDrop: 0.5, millimetersPerUnit: 1)
         let kept = MeshCrop.removeSkirt(triangles, positions: &positions, plane: plane, millimetersPerUnit: 1)
-        #expect(kept.count == partCount, "se va la solapa bajo la cabeza; mango y cabeza enteros")
+        #expect(kept.count == partCount, "the flap under the head goes; handle and head whole")
     }
 
-    /// Un trozo de hoja levantado junto al pie (más alto que una solapa) solo se va si las fotos dicen que cae fuera de
-    /// la silueta de la pieza; algo marcado fuera pero alto (un cable que la máscara no recogió) no se toca, y la base
-    /// sigue cerrándose.
+    /// A piece of sheet lifted next to the foot (taller than a flap) only goes if the photos say it falls outside the
+    /// part's silhouette; something marked outside but tall (a cable the mask did not pick up) is not touched, and the base
+    /// is still closed.
     @Test func remnantOutsideTheSilhouetteIsRemovedOnlyNearTheBase() {
         let (boxPositions, boxIndices) = Self.box(min: [-20, 0, -20], max: [20, 40, 20], offset: 0)
         var positions = boxPositions.map { SIMD3<Double>($0) }
@@ -294,27 +296,27 @@ struct GuidedProcessingTests {
             } }
             return out
         }
-        let lump = patch(x: 23, y: 3.5) // 3,5–4,5 mm: no es solapa (> 1,5 mm) y entra en la huella sin las fotos
+        let lump = patch(x: 23, y: 3.5) // 3.5–4.5 mm: not a flap (> 1.5 mm) and falls within the footprint without the photos
         let lumpVertices = (boxPositions.count..<positions.count)
-        let cable = patch(x: 23, y: 25) // alto: fuera de la franja de la base
+        let cable = patch(x: 23, y: 25) // tall: outside the base band
         let cableVertices = (lumpVertices.upperBound..<positions.count)
         triangles += lump + cable
         let plane = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0, capsBase: true, baseDrop: 0.5, millimetersPerUnit: 1)
 
         var p1 = positions
         #expect(MeshCrop.removeSkirt(triangles, positions: &p1, plane: plane, millimetersPerUnit: 1).count == triangles.count,
-                "sin las siluetas, el trozo levantado se queda")
+                "without the silhouettes, the lifted piece stays")
         var carved = [Bool](repeating: false, count: positions.count)
         for v in lumpVertices { carved[v] = true }
         for v in cableVertices { carved[v] = true }
         var p2 = positions
         let kept = MeshCrop.removeSkirt(triangles, positions: &p2, plane: plane, millimetersPerUnit: 1, carved: carved)
-        #expect(kept.count == boxCount + cable.count, "se va el trozo de hoja; el «cable» alto no")
-        #expect(Array(kept[..<boxCount]) == Array(triangles[..<boxCount]), "la caja entera")
+        #expect(kept.count == boxCount + cable.count, "the piece of sheet goes; the tall “cable” does not")
+        #expect(Array(kept[..<boxCount]) == Array(triangles[..<boxCount]), "the whole box")
     }
 
-    /// Lo que dicen las fotos agranda el recorte (nunca lo encoge) y sustituye una mesa de ARKit desmentida; el plano de
-    /// la hoja, que es preciso, se queda.
+    /// What the photos say enlarges the crop (never shrinks it) and replaces an ARKit table they contradict; the sheet
+    /// plane, which is accurate, stays.
     @Test func silhouettesExtendTheCropAndReplaceAWrongARKitTable() {
         let table = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0.1, capsBase: true)
         let sheet = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0.0, capsBase: true, baseDrop: 0.001, millimetersPerUnit: 1000)
@@ -322,19 +324,19 @@ struct GuidedProcessingTests {
                               planes: [table], builtAt: Date())
         let base = CropVolume.Plane(pass: 1, normal: [0, 1, 0], offset: 0.09, capsBase: true, baseDrop: 0.0006, millimetersPerUnit: 1000)
         let grown = crop.extended(extent: .init(bottom: -0.01, top: 0.2, radius: 0.03), basePlane: base)
-        #expect(grown.bottom == -0.01 && grown.top == 0.2 && grown.radius == 0.05, "crece donde hace falta y no encoge")
-        #expect(grown.planes == [base], "la mesa de ARKit desmentida se sustituye")
+        #expect(grown.bottom == -0.01 && grown.top == 0.2 && grown.radius == 0.05, "it grows where needed and does not shrink")
+        #expect(grown.planes == [base], "the contradicted ARKit table is replaced")
         var withSheet = crop
         withSheet.planes = [sheet]
-        #expect(withSheet.extended(extent: nil, basePlane: base).planes == [sheet], "la hoja manda")
+        #expect(withSheet.extended(extent: nil, basePlane: base).planes == [sheet], "the sheet rules")
         var bare = crop
         bare.planes = []
-        #expect(bare.extended(extent: nil, basePlane: base).planes == [base], "sin mesa ni hoja, la base de las fotos")
+        #expect(bare.extended(extent: nil, basePlane: base).planes == [base], "without table or sheet, the base from the photos")
     }
 
-    /// El cilindro del iPhone acota la reconstrucción solo si es de fiar y hace falta.
+    /// The iPhone cylinder bounds the reconstruction only if it is trustworthy and needed.
     @Test func reconstructionIsBoundedOnlyByATrustedEstimateWithoutPartMasks() {
-        var manifest = SessionManifest(name: "guiada", captureMode: .heif48)
+        var manifest = SessionManifest(name: "guided", captureMode: .heif48)
         let located = GuidedCaptureInfo.Pass(id: 1, flipped: false, center: Vector3(x: 0, y: 0, z: 0), radius: 0.04, height: 0.2,
                                              tableHeight: -0.1, targetsTotal: 60)
         manifest.guided = GuidedCaptureInfo(passes: [located])
@@ -343,10 +345,10 @@ struct GuidedProcessingTests {
         var guessed = located
         guessed.tableHeight = nil
         manifest.guided = GuidedCaptureInfo(passes: [guessed])
-        #expect(!AutoPipeline.shouldBoundReconstruction(manifest), "pieza supuesta a 30 cm: el cilindro no vale")
+        #expect(!AutoPipeline.shouldBoundReconstruction(manifest), "part assumed at 30 cm: the cylinder is not valid")
         manifest.guided = GuidedCaptureInfo(passes: [located])
         for i in manifest.shots.indices { manifest.shots[i].maskFile = SessionFolder.partMaskFileName(index: i + 1) }
-        #expect(!AutoPipeline.shouldBoundReconstruction(manifest), "con máscaras de la pieza no hace falta")
+        #expect(!AutoPipeline.shouldBoundReconstruction(manifest), "with part masks it is not needed")
     }
 
     @Test func silhouetteVotesNeedEnoughViewsAndAClearMajority() {
@@ -355,7 +357,7 @@ struct GuidedProcessingTests {
     }
 
     @Test func silhouetteRasterKeepsTheImageUpright() throws {
-        // Máscara de 20 × 40 con la mitad de arriba blanca: arriba es pieza, abajo no.
+        // Mask of 20 × 40 with the top half white: the top is part, the bottom is not.
         var values = [UInt8](repeating: 0, count: 20 * 40)
         for i in 0..<(20 * 20) { values[i] = 255 }
         let url = FileManager.default.temporaryDirectory.appending(path: "raster-\(UUID().uuidString).tif")
@@ -367,10 +369,10 @@ struct GuidedProcessingTests {
         #expect(!raster.inside(u: 0.5, v: 0.75))
     }
 
-    /// Captura guiada: sin el recorte de RealityKit (infla la superficie), salvo si la pieza se movió entre pasadas
-    /// (volteada o girada para completar el lado al que no se llegaba): entonces hace falta para unirlas.
+    /// Guided capture: without RealityKit's crop (it swells the surface), unless the part moved between passes (flipped or
+    /// turned to complete the side that could not be reached): then it is needed to join them.
     @Test func objectMaskingOnlyWhenThePartMovedBetweenPasses() {
-        var manifest = SessionManifest(name: "guiada", captureMode: .heif48)
+        var manifest = SessionManifest(name: "guided", captureMode: .heif48)
         let pass1 = GuidedCaptureInfo.Pass(id: 1, flipped: false, center: Vector3(x: 0, y: 0, z: 0), radius: 0.05, height: 0.1,
                                            tableHeight: 0, targetsTotal: 60)
         manifest.guided = GuidedCaptureInfo(passes: [pass1])
@@ -386,11 +388,11 @@ struct GuidedProcessingTests {
         manifest.guided = GuidedCaptureInfo(passes: [pass1, flipped])
         #expect(AutoPipeline.settings(for: manifest).objectMasking == true)
         manifest.guided = nil
-        #expect(AutoPipeline.settings(for: manifest).objectMasking == true, "manual: no hay otra forma de quitar el entorno")
+        #expect(AutoPipeline.settings(for: manifest).objectMasking == true, "manual: there is no other way to remove the surroundings")
     }
 
-    /// Las máscaras antiguas (la hoja entera) o su ausencia se recalculan antes de reconstruir, solo en capturas guiadas
-    /// o sobre la hoja; las de la pieza (`_part.tif`) se respetan.
+    /// Old masks (the whole sheet) or their absence are recalculated before reconstructing, only in guided captures or on
+    /// the sheet; the part ones (`_part.tif`) are kept.
     @Test func partMasksAreRecomputedOnlyWhereTheyAreMissingOrOld() {
         func shot(_ i: Int, mask: String?) -> ShotRecord {
             var s = ShotRecord(index: i, frameFile: "frames/\(SessionFolder.padded(i)).heic", sha256: "x\(i)", byteCount: 1,
@@ -398,22 +400,22 @@ struct GuidedProcessingTests {
             s.maskFile = mask
             return s
         }
-        var manifest = SessionManifest(name: "guiada", captureMode: .heif48)
+        var manifest = SessionManifest(name: "guided", captureMode: .heif48)
         manifest.shots = [shot(1, mask: SessionFolder.maskFileName(index: 1)), shot(2, mask: SessionFolder.partMaskFileName(index: 2))]
-        #expect(!PartMasks.shouldRegenerate(manifest), "manual sin hoja: la foto entera ya aísla la pieza")
+        #expect(!PartMasks.shouldRegenerate(manifest), "manual without a sheet: the whole photo already isolates the part")
         manifest.guided = GuidedCaptureInfo(passes: [])
         #expect(PartMasks.shouldRegenerate(manifest))
         #expect(manifest.shots[1].hasPartMask && !manifest.shots[0].hasPartMask)
         manifest.shots[0].maskFile = SessionFolder.partMaskFileName(index: 1)
         #expect(!PartMasks.shouldRegenerate(manifest))
         manifest.shots.append(shot(3, mask: nil))
-        #expect(PartMasks.shouldRegenerate(manifest), "sin máscara también")
+        #expect(PartMasks.shouldRegenerate(manifest), "without a mask too")
         manifest.shots[2].excluded = true
-        #expect(!PartMasks.shouldRegenerate(manifest), "las excluidas no cuentan")
+        #expect(!PartMasks.shouldRegenerate(manifest), "excluded ones do not count")
     }
 
-    /// La malla acotada a la pieza: la caja va en el sistema del modelo y contiene el volumen orientado entero (sin
-    /// `transform`, que en RealityKit mueve el modelo de salida).
+    /// The mesh bounded to the part: the box is in the model system and contains the whole oriented volume (without
+    /// `transform`, which in RealityKit moves the output model).
     @Test func partVolumeBoundsContainTheOrientedBoxInModelCoordinates() {
         let up = simd_normalize(SIMD3<Float>(0.2, 1, 0.1))
         let extents: SIMD3<Float> = [0.2, 0.3, 0.2], center: SIMD3<Float> = [0.5, -0.2, 1.0]
@@ -429,28 +431,28 @@ struct GuidedProcessingTests {
         #expect(abs(simd_length(box.center - center)) < 1e-5)
     }
 
-    /// El visor dibuja la cama (cada 10 mm) bajo la pieza y su caja, en el mismo sistema que el STL.
+    /// The viewer draws the bed (every 10 mm) under the part and its box, in the same system as the STL.
     @Test func bedGuidesSitUnderThePartInMillimetres() {
         let (positions, indices) = Self.box(min: [0, 0, 0], max: [0.04, 0.02, 0.03], offset: 0)
         let mesh = TriangleMesh(positions: positions, indices: indices)
-        // Modelo en metros, Y arriba → Z arriba, 1000 mm por unidad.
+        // Model in meters, Y up → Z up, 1000 mm per unit.
         var frame = PartFrame(rotation: PartFrame.yUpToZUp, scale: 1000, translation: .zero, factor: 1, source: .markers, alignedToSheet: false)
         frame.translation = [0, 0, 0]
         let guides = ViewerLayers.bedGuides(frame: frame, mesh: mesh)
         #expect(abs(guides.sizeMillimeters.x - 40) < 1e-6 && abs(guides.sizeMillimeters.z - 20) < 1e-6)
-        // Rejilla en el plano de la base (y = 0 en el modelo) y la caja con la altura de la pieza.
+        // Grid on the base plane (y = 0 in the model) and the box with the height of the part.
         #expect(guides.grid.positions.allSatisfy { abs($0.y) < 1e-6 })
         #expect(guides.box.positions.contains { abs($0.y - 0.02) < 1e-3 })
     }
 
     @Test func cropRemovesTableAndLooseBitsAndCapsTheBase() throws {
-        // Pieza: caja de 4 cm cuya base cerrada por RealityKit baja 3 mm por debajo de la mesa.
+        // Part: 4 cm box whose base, closed by RealityKit, goes 3 mm below the table.
         var (positions, indices) = Self.box(min: [-0.02, -0.003, -0.02], max: [0.02, 0.04, 0.02], offset: 0)
-        // Mesa: un cuadrado de 30 cm en y = 0.
+        // Table: a 30 cm square at y = 0.
         let t = UInt32(positions.count)
         positions += [[-0.15, 0, -0.15], [0.15, 0, -0.15], [0.15, 0, 0.15], [-0.15, 0, 0.15]]
         indices += [t, t + 2, t + 1, t, t + 3, t + 2]
-        // Resto suelto pequeño dentro del volumen y objeto vecino fuera de él.
+        // Small loose remnant inside the volume and neighboring object outside it.
         let (small, smallI) = Self.box(min: [0.028, 0.03, 0], max: [0.031, 0.033, 0.003], offset: UInt32(positions.count))
         positions += small; indices += smallI
         let (other, otherI) = Self.box(min: [0.09, 0, 0.09], max: [0.12, 0.05, 0.12], offset: UInt32(positions.count))
@@ -465,14 +467,14 @@ struct GuidedProcessingTests {
         #expect(report.componentsRemoved >= 1)
         #expect(report.capTriangles > 0)
         #expect(cropped.positions.allSatisfy { $0.y >= 0.0005 && abs($0.x) < 0.05 && abs($0.z) < 0.05 })
-        // Cerrada: cada arista la comparten exactamente dos triángulos, con sentidos opuestos.
+        // Closed: every edge is shared by exactly two triangles, with opposite orientations.
         var edges: [SIMD2<UInt32>: Int] = [:]
         for k in stride(from: 0, to: cropped.indices.count, by: 3) {
             let a = cropped.indices[k], b = cropped.indices[k + 1], c = cropped.indices[k + 2]
             for (u, v) in [(a, b), (b, c), (c, a)] { edges[SIMD2(u, v), default: 0] += 1 }
         }
         #expect(edges.allSatisfy { $0.value == 1 && edges[SIMD2($0.key.y, $0.key.x)] == 1 })
-        // La tapa mira hacia abajo (fuera de la pieza): volumen con signo positivo.
+        // The cap faces down (out of the part): volume with positive sign.
         var volume6 = 0.0
         for k in stride(from: 0, to: cropped.indices.count, by: 3) {
             let a = SIMD3<Double>(cropped.positions[Int(cropped.indices[k])]), b = SIMD3<Double>(cropped.positions[Int(cropped.indices[k + 1])])
@@ -489,7 +491,7 @@ struct GuidedProcessingTests {
             .init(id: 2, flipped: true, center: Vector3(x: 0, y: 0.02, z: 0), radius: 0.02, height: 0.04, tableHeight: 0, targetsTotal: 28),
         ])
         var alignments = Self.identityAlignment()
-        // Pasada volteada: su mundo está girado 180° respecto al modelo (la mesa de entonces toca la cara de arriba).
+        // Flipped pass: its world is turned 180° relative to the model (the table of that time touches the top face).
         alignments.passes.append(ARKitPassAlignment(pass: 2, scale: 1, rotation: simd_double3x3(simd_quatd(angle: .pi, axis: [1, 0, 0])),
                                                     translation: [0, 0.04, 0], shotsUsed: 10, residualRMSMillimeters: 1, outlierShots: []))
         let volume = try #require(CropVolume.make(guided: guided, alignments: alignments))
@@ -500,8 +502,8 @@ struct GuidedProcessingTests {
     }
 }
 
-/// Pieza de referencia: el diseño se mide a sí mismo sin error y un escaneo un 1 % grande se nota en todas las cotas.
-@Suite("Pieza de referencia")
+/// Reference part: the design measures itself with no error, and a scan 1% too large shows in all the dimensions.
+@Suite("Reference part")
 struct ReferencePartTests {
     @Test func designMeasuresItselfAndDetectsScaleErrors() throws {
         let mesh = ReferencePart.mesh()
@@ -509,15 +511,15 @@ struct ReferencePartTests {
         #expect(abs(b.min.z) < 1e-4 && abs(Double(b.max.z) - 26) < 1e-3 && abs(Double(b.max.x - b.min.x) - 70) < 1e-3)
         let exact = ReferencePart.compare(mesh: mesh)
         #expect(exact.recognized)
-        #expect(exact.measures.allSatisfy { $0.measured != nil }, "todas las cotas se encuentran: \(exact.measures)")
-        #expect((exact.meanAbsoluteError ?? 1) < 0.03, "el diseño contra sí mismo: \(exact.meanAbsoluteError ?? -1)")
+        #expect(exact.measures.allSatisfy { $0.measured != nil }, "all the dimensions are found: \(exact.measures)")
+        #expect((exact.meanAbsoluteError ?? 1) < 0.03, "the design against itself: \(exact.meanAbsoluteError ?? -1)")
 
         var big = mesh
         big.positions = mesh.positions.map { SIMD3($0.x * 1.01, $0.y * 1.01, $0.z * 1.01) }
         let scaled = ReferencePart.compare(mesh: big)
-        let length = try #require(scaled.measures.first { $0.name == "Largo de la placa" }?.deviation)
-        #expect(abs(length - 0.7) < 0.05, "1 % de 70 mm: \(length)")
-        let hole = try #require(scaled.measures.first { $0.name == "Ø agujero" }?.deviation)
+        let length = try #require(scaled.measures.first { $0.name == "Plate length" }?.deviation)
+        #expect(abs(length - 0.7) < 0.05, "1% of 70 mm: \(length)")
+        let hole = try #require(scaled.measures.first { $0.name == "Ø hole" }?.deviation)
         #expect(abs(hole - 0.1) < 0.03)
 
         let url = FileManager.default.temporaryDirectory.appending(path: "ref-\(UUID().uuidString).stl")

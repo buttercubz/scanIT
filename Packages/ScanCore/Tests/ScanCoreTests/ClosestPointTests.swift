@@ -3,10 +3,10 @@ import simd
 import Testing
 @testable import ScanCore
 
-@Suite("Punto más cercano de una malla")
+@Suite("Closest point on a mesh")
 struct ClosestPointTests {
     @Test func matchesBruteForceOnASphere() throws {
-        // Esfera de radio 10 (rejilla de latitud/longitud).
+        // Sphere of radius 10 (latitude/longitude grid).
         var p: [SIMD3<Double>] = [], idx: [UInt32] = []
         let rings = 24, seg = 48
         for i in 0...rings { for j in 0..<seg {
@@ -30,11 +30,12 @@ struct ClosestPointTests {
             let hit = grid.closest(to: q, maxDistance: 30)
             #expect(abs((hit?.distance ?? .infinity) - best) < 1e-9)
         }
-        // Más lejos del límite: nada.
+        // Beyond the limit: nothing.
         #expect(grid.closest(to: [0, 0, 30], maxDistance: 5) == nil)
     }
 
-    /// La rejilla da lo mismo que mirar todos los triángulos, también desde lejos, desde dentro y con triángulos enormes o diminutos.
+    /// The grid gives the same result as checking all triangles, also from far away, from inside and with huge or tiny
+    /// triangles.
     @Test func sameAsLookingAtEveryTriangle() {
         var g = SystemRandomNumberGenerator()
         func r(_ s: Double) -> SIMD3<Double> { SIMD3(.random(in: -s...s, using: &g), .random(in: -s...s, using: &g), .random(in: -s...s, using: &g)) }
@@ -47,9 +48,9 @@ struct ClosestPointTests {
                     let p = r(45)
                     let all = (0..<count).map { t in simd_distance(p, ClosestPointGrid.closestOnTriangle(p, positions[3 * t], positions[3 * t + 1], positions[3 * t + 2])) }
                     let truth = all.min()!, hit = grid.closest(to: p, maxDistance: limit)
-                    // Más allá de 64 celdas no busca (como antes).
+                    // Beyond 64 cells it does not search (as before).
                     if truth > limit || truth > 62 * grid.cell { continue }
-                    #expect(abs((hit?.distance ?? .infinity) - truth) < 1e-9, "\(count) triángulos, límite \(limit)")
+                    #expect(abs((hit?.distance ?? .infinity) - truth) < 1e-9, "\(count) triangles, limit \(limit)")
                     if let hit { #expect(abs(all[hit.triangle] - truth) < 1e-9 && abs(simd_distance(p, hit.point) - truth) < 1e-9) }
                 }
             }

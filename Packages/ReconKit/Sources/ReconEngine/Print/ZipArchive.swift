@@ -1,10 +1,9 @@
 import Foundation
 
-/// ZIP mínimo para empaquetar un 3MF (contenedor OPC) sin procesos externos ni dependencias.
+/// Minimal ZIP to package a 3MF (OPC container) without external processes or dependencies.
 ///
-/// Solo lo que hace falta: entradas guardadas o comprimidas con DEFLATE, cabeceras locales, directorio central y
-/// registro final. Sin ZIP64: cada entrada y el archivo completo deben caber en 4 GiB (un 3MF de millones de
-/// triángulos sigue muy lejos de ese límite).
+/// Only what is needed: entries stored or compressed with DEFLATE, local headers, central directory and end record. No
+/// ZIP64: each entry and the whole file must fit in 4 GiB (a 3MF of millions of triangles is still far from that limit).
 struct ZipArchive {
     enum Method: UInt16 {
         case stored = 0
@@ -29,10 +28,10 @@ struct ZipArchive {
         (dosTime, dosDate) = Self.dosTimestamp(date)
     }
 
-    /// Añade un archivo. Con `compress`, se usa DEFLATE solo si de verdad ocupa menos (los XML de malla se reducen
-    /// a ~¼); si la compresión falla, se guarda tal cual: el ZIP sigue siendo válido.
+    /// Adds a file. With `compress`, DEFLATE is used only if it actually takes less space (mesh XMLs shrink to ~¼); if
+    /// compression fails, it is stored as is: the ZIP is still valid.
     mutating func add(path: String, contents: Data, compress: Bool = true) throws {
-        // OPC: nombres relativos, ASCII y sin barra inicial (los del 3MF lo son; se comprueba por si acaso).
+        // OPC: names relative, ASCII and without a leading slash (those of the 3MF are; checked just in case).
         guard !path.isEmpty, !path.hasPrefix("/"), path.utf8.count <= Int(UInt16.max),
               path.unicodeScalars.allSatisfy({ $0.isASCII }) else {
             throw PrintExportError.invalidArchivePath(path)
@@ -41,7 +40,7 @@ struct ZipArchive {
         var payload = contents
         if compress, contents.count > 64,
            let deflated = try? (contents as NSData).compressed(using: .zlib) as Data, deflated.count < contents.count {
-            // `.zlib` de Foundation produce DEFLATE crudo (RFC 1951), que es justo lo que espera el método 8 de ZIP.
+            // Foundation's `.zlib` produces raw DEFLATE (RFC 1951), which is exactly what ZIP method 8 expects.
             method = .deflated
             payload = deflated
         }
@@ -52,7 +51,7 @@ struct ZipArchive {
         var header = Data()
         header.appendLE(UInt32(0x0403_4B50))
         header.appendLE(Self.versionNeeded)
-        header.appendLE(UInt16(0)) // flags: sin descriptor de datos, nombres ASCII
+        header.appendLE(UInt16(0)) // flags: no data descriptor, ASCII names
         header.appendLE(method.rawValue)
         header.appendLE(dosTime)
         header.appendLE(dosDate)
@@ -60,20 +59,20 @@ struct ZipArchive {
         header.appendLE(UInt32(entry.compressedSize))
         header.appendLE(UInt32(entry.uncompressedSize))
         header.appendLE(UInt16(path.utf8.count))
-        header.appendLE(UInt16(0)) // campo extra
+        header.appendLE(UInt16(0)) // extra field
         header.append(contentsOf: path.utf8)
         body.append(header)
         body.append(payload)
         entries.append(entry)
     }
 
-    /// Bytes del ZIP completo: datos + directorio central + registro final.
+    /// Bytes of the whole ZIP: data + central directory + end record.
     func finalized() throws -> Data {
         guard entries.count < Int(UInt16.max) else { throw PrintExportError.archiveTooLarge }
         var central = Data()
         for e in entries {
             central.appendLE(UInt32(0x0201_4B50))
-            central.appendLE(Self.versionNeeded) // creado por: MS-DOS / 2.0 (sin permisos Unix que interpretar)
+            central.appendLE(Self.versionNeeded) // created by: MS-DOS / 2.0 (no Unix permissions to interpret)
             central.appendLE(Self.versionNeeded)
             central.appendLE(UInt16(0))
             central.appendLE(e.method.rawValue)
@@ -84,10 +83,10 @@ struct ZipArchive {
             central.appendLE(UInt32(e.uncompressedSize))
             central.appendLE(UInt16(e.path.utf8.count))
             central.appendLE(UInt16(0)) // extra
-            central.appendLE(UInt16(0)) // comentario
-            central.appendLE(UInt16(0)) // disco
-            central.appendLE(UInt16(0)) // atributos internos
-            central.appendLE(UInt32(0)) // atributos externos
+            central.appendLE(UInt16(0)) // comment
+            central.appendLE(UInt16(0)) // disk
+            central.appendLE(UInt16(0)) // internal attributes
+            central.appendLE(UInt32(0)) // external attributes
             central.appendLE(UInt32(e.localHeaderOffset))
             central.append(contentsOf: e.path.utf8)
         }
@@ -96,25 +95,25 @@ struct ZipArchive {
         var out = body
         out.append(central)
         out.appendLE(UInt32(0x0605_4B50))
-        out.appendLE(UInt16(0)) // este disco
-        out.appendLE(UInt16(0)) // disco del directorio central
+        out.appendLE(UInt16(0)) // this disk
+        out.appendLE(UInt16(0)) // central directory disk
         out.appendLE(UInt16(entries.count))
         out.appendLE(UInt16(entries.count))
         out.appendLE(UInt32(central.count))
         out.appendLE(UInt32(body.count))
-        out.appendLE(UInt16(0)) // comentario
+        out.appendLE(UInt16(0)) // comment
         return out
     }
 
-    /// 2.0: la versión mínima que admite DEFLATE.
+    /// 2.0: the minimum version that supports DEFLATE.
     private static let versionNeeded: UInt16 = 20
 
     private static func checkFits(_ values: Int...) throws {
-        // 0xFFFFFFFF está reservado para señalar ZIP64; por debajo, cabe en los campos de 32 bits.
+        // 0xFFFFFFFF is reserved to signal ZIP64; below it, the value fits in the 32-bit fields.
         if values.contains(where: { $0 >= Int(UInt32.max) }) { throw PrintExportError.archiveTooLarge }
     }
 
-    /// Fecha y hora MS-DOS (hora local, resolución de 2 s; el formato no admite años antes de 1980).
+    /// MS-DOS date and time (local time, 2 s resolution; the format does not allow years before 1980).
     static func dosTimestamp(_ date: Date) -> (time: UInt16, date: UInt16) {
         let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         let year = min(max((c.year ?? 1980) - 1980, 0), 127)
@@ -124,10 +123,10 @@ struct ZipArchive {
     }
 }
 
-/// CRC-32 de ZIP (polinomio reflejado 0xEDB88320), con tablas de 8 bytes por paso: un modelo de 20 MB tarda
-/// milisegundos incluso sin optimizar.
+/// ZIP CRC-32 (reflected polynomial 0xEDB88320), with tables for 8 bytes per step: a 20 MB model takes milliseconds even
+/// without optimization.
 enum CRC32 {
-    /// Ocho tablas de 256 entradas seguidas: `table[k * 256 + b]`.
+    /// Eight tables of 256 entries back to back: `table[k * 256 + b]`.
     private static let table: [UInt32] = {
         var t = [UInt32](repeating: 0, count: 8 * 256)
         for i in 0..<256 {

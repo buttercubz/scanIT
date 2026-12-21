@@ -1,19 +1,19 @@
 import Foundation
 import simd
 
-// MARK: - Paredes finas
+// MARK: - Thin walls
 
 extension MeshRepair {
-    /// Zona de pared más fina que el mínimo imprimible. Medidas en las unidades de la malla.
+    /// Wall area thinner than the printable minimum. Measurements in mesh units.
     public struct ThinRegion: Codable, Sendable, Equatable {
-        /// `T1`, `T2`… de mayor a menor área.
+        /// `T1`, `T2`… from largest to smallest area.
         public var id: String
         public var centroid: Vector3
-        /// Muestra más fina de la zona: donde apuntar la cámara.
+        /// Thinnest sample of the area: where to point the camera.
         public var thinnestPoint: Vector3
-        /// Normal media hacia fuera, para orientar el visor hacia la zona.
+        /// Mean outward normal, to orient the viewer toward the area.
         public var normal: Vector3
-        /// Superficie aproximada (muestras × área por muestra). Una pared fina suma sus dos caras.
+        /// Approximate surface (samples × area per sample). A thin wall adds up both of its faces.
         public var area: Double
         public var minThickness: Double
         public var medianThickness: Double
@@ -22,28 +22,28 @@ extension MeshRepair {
         public var boundsMax: Vector3
     }
 
-    /// Grosor local por rayos: muestras repartidas por área (semilla fija → mismo resultado siempre), y desde cada una
-    /// un rayo hacia dentro por la normal; el grosor es la distancia a la primera cara por la que sale del material,
-    /// si esa cara es casi paralela a la de entrada (las esquinas no cuentan como pared fina).
-    /// Las muestras por debajo de `minThickness` se agrupan por cercanía en zonas.
+    /// Local thickness by rays: samples spread by area (fixed seed → always the same result), and from each one a ray
+    /// inward along the normal; the thickness is the distance to the first face through which it leaves the material, if
+    /// that face is nearly parallel to the entry one (corners do not count as thin walls). Samples below `minThickness` are
+    /// grouped into areas by proximity.
     ///
-    /// Necesita la orientación coherente (pasar antes por `repair`): con normales mezcladas, el rayo de una cara
-    /// invertida sale hacia fuera. Los rayos que no chocan (malla abierta) se ignoran.
+    /// It needs coherent orientation (run `repair` first): with mixed normals, the ray from a flipped face goes outward.
+    /// Rays that hit nothing (open mesh) are ignored.
     public static func thinWalls(_ mesh: TriangleMesh, minThickness: Double, samples: Int = 4000,
                                  seed: UInt64 = 0x7417) -> [ThinRegion] {
         guard (try? mesh.validate()) != nil, mesh.triangleCount > 0 else { return [] }
         return thinWalls(in: RayMesh(mesh: mesh), minThickness: minThickness, samples: samples, seed: seed)
     }
 
-    /// Igual, reutilizando un `RayMesh` ya construido (el BVH es lo caro con mallas grandes).
+    /// Same, reusing an already built `RayMesh` (the BVH is the expensive part with large meshes).
     public static func thinWalls(in rayMesh: RayMesh, minThickness: Double, samples: Int = 4000,
                                  seed: UInt64 = 0x7417) -> [ThinRegion] {
         let mesh = rayMesh.mesh
         let n = mesh.triangleCount
         guard n > 0, samples > 0, minThickness > 0, minThickness.isFinite else { return [] }
 
-        // Área acumulada para muestrear por área, y normales. Si el volumen sale negativo la malla está del revés
-        // entera: se invierten todas en vez de medir hacia fuera.
+        // Cumulative area to sample by area, and normals. If the volume comes out negative the whole mesh is inside out:
+        // all are flipped instead of measuring outward.
         let bounds = mesh.bounds
         let center = SIMD3<Double>((bounds.min + bounds.max) / 2)
         var cumulative = [Double](repeating: 0, count: n)
@@ -62,14 +62,15 @@ extension MeshRepair {
         guard total > 0 else { return [] }
         let outward: Float = volume < 0 ? -1 : 1
         let diagonal = Double(simd_length(bounds.max - bounds.min))
-        // El origen entra un poco en el material para no chocar con su propio triángulo; se suma luego al grosor.
+        // The origin goes slightly into the material so as not to hit its own triangle; it is added to the thickness
+        // afterward.
         let offset = Float(min(diagonal * 1e-4, minThickness * 0.01))
 
         struct Sample { var point: SIMD3<Double>; var normal: SIMD3<Double>; var thickness: Double }
         var thin: [Sample] = []
         var rng = SplitMix(seed: seed)
         for i in 0..<samples {
-            // Estratificado sobre el área acumulada: reparte las muestras de forma pareja con pocas.
+            // Stratified over the cumulative area: spreads the samples evenly with few of them.
             let target = (Double(i) + rng.unit()) / Double(samples) * total
             var lo = 0, hi = n - 1
             while lo < hi {
@@ -83,9 +84,9 @@ extension MeshRepair {
             let point = a * Float(1 - r1) + b * Float(r1 * (1 - r2)) + c * Float(r1 * r2)
             let direction = -normals[t] * outward
             guard let hit = rayMesh.intersect(origin: point + direction * offset, direction: direction) else { continue }
-            // La cara de salida tiene que mirar casi al contrario que la de entrada (más de 120° entre normales). Si mira
-            // de frente, el rayo empezó fuera (capas cruzadas); si es perpendicular, la muestra estaba pegada a una
-            // arista viva y el rayo salió por la cara contigua: eso es una esquina, no una pared fina.
+            // The exit face has to face nearly opposite to the entry one (more than 120° between normals). If it faces the
+            // same way, the ray started outside (crossed layers); if it is perpendicular, the sample was right next to a
+            // sharp edge and the ray left through the adjacent face: that is a corner, not a thin wall.
             guard simd_dot(normals[hit.triangle], normals[t]) < -0.5 else { continue }
             let thickness = Double(hit.distance + offset)
             if thickness < minThickness {
@@ -94,10 +95,10 @@ extension MeshRepair {
         }
         guard !thin.isEmpty else { return [] }
 
-        // Agrupar por cercanía (rejilla + unión-búsqueda). El radio cubre el hueco típico entre muestras y el grosor,
-        // para que las dos caras de una misma pared caigan en la misma zona.
+        // Group by proximity (grid + union-find). The radius covers the typical gap between samples and the thickness, so
+        // that both faces of the same wall fall in the same area.
         let spacing = (total / Double(samples)).squareRoot()
-        // Cota inferior para que coordenada / radio quepa en Int64 en la rejilla.
+        // Lower bound so that coordinate / radius fits in Int64 in the grid.
         let maxAbs = Double(max(simd_reduce_max(simd_abs(bounds.min)), simd_reduce_max(simd_abs(bounds.max))))
         let radius = max(2 * spacing, 1.5 * minThickness, maxAbs * 1e-9)
         var parent = Array(thin.indices)
@@ -158,10 +159,10 @@ extension MeshRepair {
     }
 }
 
-// MARK: - Comprobación para imprimir
+// MARK: - Print check
 
 extension MeshRepair {
-    /// Resumen para decidir si la pieza se puede mandar al laminador, con los avisos ya redactados.
+    /// Summary to decide whether the part can be sent to the slicer, with the warnings already worded.
     public struct PrintCheck: Codable, Sendable, Equatable {
         public enum Severity: String, Codable, Sendable, Comparable {
             case info, warning, blocker
@@ -177,22 +178,22 @@ extension MeshRepair {
 
             public var kind: Kind
             public var severity: Severity
-            /// Una línea para el usuario.
+            /// One line for the user.
             public var message: String
         }
 
         public var report: Report
         public var thinRegions: [ThinRegion]
         public var minWallThickness: Double
-        /// De más a menos grave.
+        /// From most to least severe.
         public var issues: [Issue]
 
-        /// Sin bloqueos: la malla reparada es cerrada y tiene algo que imprimir.
+        /// No blockers: the repaired mesh is closed and has something to print.
         public var isPrintReady: Bool { !issues.contains { $0.severity == .blocker } }
     }
 
-    /// Repara la malla y busca paredes finas en el resultado. `minWallThickness` va en unidades de la malla:
-    /// 0,8 mm son dos perímetros con boquilla de 0,4, lo mínimo que suele salir sólido.
+    /// Repairs the mesh and looks for thin walls in the result. `minWallThickness` is in mesh units: 0.8 mm is two
+    /// perimeters with a 0.4 nozzle, the minimum that usually comes out solid.
     public static func printCheck(_ mesh: TriangleMesh, minWallThickness: Double = 0.8, options: Options = Options(),
                                   samples: Int = 4000) -> (repaired: Result, check: PrintCheck) {
         let repaired = repair(mesh, options: options)
@@ -206,38 +207,38 @@ extension MeshRepair {
         let mm = { (v: Double) in ScalePrecision.mm(v) }
 
         if repaired.mesh.triangleCount == 0 {
-            add(.empty, .blocker, "No queda malla que imprimir.")
+            add(.empty, .blocker, "There is no mesh left to print.")
         }
         if let largest = report.holesLeft.first {
             let count = report.holesLeft.count
             add(.openHoles, .blocker, count == 1
-                ? "Queda 1 hueco sin tapar (\(mm(largest.perimeter)) de perímetro): en un escaneo, faltan fotos de esa zona."
-                : "Quedan \(count) huecos sin tapar (el mayor, \(mm(largest.perimeter)) de perímetro): falta cobertura.")
+                ? "1 hole remains uncapped (\(mm(largest.perimeter)) perimeter): in a scan, photos of that area are missing."
+                : "\(count) holes remain uncapped (the largest, \(mm(largest.perimeter)) perimeter): coverage is missing.")
         }
         if report.after.nonManifoldEdges > 0 {
             add(.nonManifoldEdges, .warning,
-                "\(report.after.nonManifoldEdges) aristas compartidas por más de dos caras: el laminador puede interpretarlas mal.")
+                "\(report.after.nonManifoldEdges) edges shared by more than two faces: the slicer may misinterpret them.")
         }
         if report.orientationConflicts > 0 {
             add(.orientationConflicts, .warning,
-                "\(report.orientationConflicts) aristas sin orientación coherente: hay capas cruzadas o superficie retorcida.")
+                "\(report.orientationConflicts) edges without coherent orientation: there are crossed layers or twisted surface.")
         }
         if let thinnest = thin.min(by: { $0.minThickness < $1.minThickness }) {
             add(.thinWalls, .warning, thin.count == 1
-                ? "1 zona con pared más fina de \(mm(minWallThickness)) (mínimo \(mm(thinnest.minThickness)))."
-                : "\(thin.count) zonas con pared más fina de \(mm(minWallThickness)) (mínimo \(mm(thinnest.minThickness))).")
+                ? "1 area with a wall thinner than \(mm(minWallThickness)) (minimum \(mm(thinnest.minThickness)))."
+                : "\(thin.count) areas with a wall thinner than \(mm(minWallThickness)) (minimum \(mm(thinnest.minThickness))).")
         }
         if !report.filledHoles.isEmpty {
             add(.patchedHoles, .info, report.filledHoles.count == 1
-                ? "Se tapó 1 hueco (\(area(report.filledArea))): es geometría inventada, revísala."
-                : "Se taparon \(report.filledHoles.count) huecos (\(area(report.filledArea))): es geometría inventada, revísala.")
+                ? "1 hole was capped (\(area(report.filledArea))): it is invented geometry, check it."
+                : "\(report.filledHoles.count) holes were capped (\(area(report.filledArea))): it is invented geometry, check it.")
         }
         if !report.removedFloaters.isEmpty {
             add(.removedFloaters, .info, report.removedFloaters.count == 1
-                ? "Se quitó 1 pieza suelta (\(report.floaterTrianglesRemoved) triángulos)."
-                : "Se quitaron \(report.removedFloaters.count) piezas sueltas (\(report.floaterTrianglesRemoved) triángulos).")
+                ? "1 loose piece was removed (\(report.floaterTrianglesRemoved) triangles)."
+                : "\(report.removedFloaters.count) loose pieces were removed (\(report.floaterTrianglesRemoved) triangles).")
         }
-        // Orden estable: por gravedad y, dentro, por el orden en que se añadieron.
+        // Stable order: by severity and, within that, by the order in which they were added.
         let ranked = issues.enumerated().sorted { l, r in
             l.element.severity != r.element.severity ? l.element.severity > r.element.severity : l.offset < r.offset
         }.map(\.element)
@@ -246,6 +247,6 @@ extension MeshRepair {
     }
 
     private static func area(_ v: Double) -> String {
-        String(format: v < 10 ? "%.1f" : "%.0f", v).replacingOccurrences(of: ".", with: ",") + " mm²"
+        String(format: v < 10 ? "%.1f" : "%.0f", v) + " mm²"
     }
 }

@@ -4,7 +4,7 @@ import simd
 import Testing
 @testable import ReconEngine
 
-@Suite("Votos solo donde se ve")
+@Suite("Votes only where visible")
 struct VisibleVotesTests {
     static func box(_ lo: SIMD3<Float>, _ hi: SIMD3<Float>, offset: UInt32) -> ([SIMD3<Float>], [UInt32]) {
         let p: [SIMD3<Float>] = (0..<8).map { [$0 & 1 == 0 ? lo.x : hi.x, $0 & 2 == 0 ? lo.y : hi.y, $0 & 4 == 0 ? lo.z : hi.z] }
@@ -12,8 +12,8 @@ struct VisibleVotesTests {
         return (p, q.flatMap { [$0[0], $0[1], $0[2], $0[0], $0[2], $0[3]] }.map { $0 + offset })
     }
 
-    /// Mango con cabeza en voladizo y una base ancha y fina de verdad; un trozo de hoja bajo la cabeza. Cámaras altas
-    /// alrededor: la cabeza tapa la hoja en muchas, y ahí cae «dentro» de la silueta.
+    /// Handle with an overhanging head and a genuinely wide, thin base; a piece of sheet under the head. High cameras
+    /// around: the head covers the sheet in many, and there it falls "inside" the silhouette.
     @Test func paperHiddenByAnOverhangIsOutsideWhereItIsSeen() throws {
         var positions: [SIMD3<Float>] = [], indices: [UInt32] = []
         for (lo, hi) in [([-10, -10, 0], [10, 10, 60]), ([-15, -25, 60], [70, 25, 90]), ([-30, -12, 0], [-10, 12, 2])]
@@ -39,7 +39,7 @@ struct VisibleVotesTests {
         }
         let votes = SilhouetteCarve.visibleVotes(silhouettes: silhouettes, points: [paper, plate], mesh: part, candidates: [0, 1])
         let all = silhouettes.filter { s in s.camera.pixel(paper).map { !s.mask.inside(u: $0.x / 200, v: $0.y / 200) } ?? false }.count
-        #expect(Double(all) < 0.6 * Double(silhouettes.count), "contando todas las fotos la hoja se salvaba: \(all)")
+        #expect(Double(all) < 0.6 * Double(silhouettes.count), "counting all the photos the sheet survived: \(all)")
         #expect(votes[0].seen >= 4 && Double(votes[0].outside) >= 0.9 * Double(votes[0].seen), "\(votes[0])")
         #expect(votes[1].seen >= 4 && Double(votes[1].outside) <= 0.25 * Double(votes[1].seen), "\(votes[1])")
     }

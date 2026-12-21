@@ -3,10 +3,11 @@ import ReconEngine
 import ScanCore
 import SwiftUI
 
-// Fotos que faltan: se piden al iPhone (la IA, o el usuario desde el diagnóstico), y al llegar se suman al escaneo.
+// Missing photos: they are requested from the iPhone (by the AI, or by the user from the diagnosis), and when they arrive
+// they are added to the scan.
 
 extension StudioModel {
-    /// Pide al iPhone lo que el diagnóstico echa en falta.
+    /// Asks the iPhone for what the diagnosis finds missing.
     func requestPhotos(_ item: SessionItem, zones: [PhotoRequests.Spot]) {
         guard !zones.isEmpty, !preparingPhotoRequest else { return }
         preparingPhotoRequest = true
@@ -17,11 +18,11 @@ extension StudioModel {
                     let context = try Diagnostics.run(folder: folder, renderImages: false)
                     let views = PhotoRequests.views(for: zones)
                     let marks = Dictionary(uniqueKeysWithValues: zip(views, zones).map { ($0.id, $1.center) })
-                    return try PhotoRequests.create(context: context, views: views, marks: marks, author: "", reason: "En las fotos que hay no se ve bien")
+                    return try PhotoRequests.create(context: context, views: views, marks: marks, author: "", reason: "Not clearly visible in the existing photos")
                 }.value
                 photoRequestChanged(request, for: item)
             } catch {
-                say("No se pudieron pedir las fotos: \(error.localizedDescription)")
+                say("Could not request the photos: \(error.localizedDescription)")
             }
             preparingPhotoRequest = false
         }
@@ -33,19 +34,20 @@ extension StudioModel {
         photoRequests[item.id] = PhotoRequest.load(item.folder)
     }
 
-    /// Hay una petición nueva (o cambió) en la carpeta de un escaneo.
+    /// There is a new (or changed) request in a scan's folder.
     func photoRequestChanged(_ request: PhotoRequest, for item: SessionItem) {
         let isNew = photoRequests[item.id]?.id != request.id
         photoRequests[item.id] = request
         guard isNew, request.status == .waiting else { return }
-        let who = request.author.isEmpty ? "Faltan" : "\(request.author) pide", n = request.views.count
+        let who = request.author.isEmpty ? "Missing" : "\(request.author) requests", n = request.views.count
         let phone = live?.isConnected == true
-        say("\(who) \(n) \(n == 1 ? "vista" : "vistas") de «\(item.manifest.name)»" + (phone ? ": ya están en el iPhone" : ": abre scanIT en el iPhone"),
-            actionTitle: item.id == selectedID ? nil : "Abrir", action: item.id == selectedID ? nil : .openSession(item.id))
+        say("\(who) \(n) \(n == 1 ? "view" : "views") of “\(item.manifest.name)”" + (phone ? ": they are already on the iPhone" : ": open scanIT on the iPhone"),
+            actionTitle: item.id == selectedID ? nil : "Open", action: item.id == selectedID ? nil : .openSession(item.id))
         deliverPhotoRequests()
     }
 
-    /// Manda al iPhone conectado lo que siga pendiente. Se repite en cada conexión: el iPhone reconoce las que ya tiene.
+    /// Sends whatever is still pending to the connected iPhone. Repeated on every connection: the iPhone recognizes the
+    /// ones it already has.
     func deliverPhotoRequests() {
         guard let server, live?.isConnected == true else { return }
         for item in sessions {
@@ -62,21 +64,21 @@ extension StudioModel {
         }
     }
 
-    /// Lo que cuenta el iPhone de las fotos pedidas.
+    /// What the iPhone reports about the requested photos.
     func photoRequestProgress(_ state: LiveCaptureState) {
         for (id, r) in photoRequests where r.status == .waiting {
             guard let item = sessions.first(where: { $0.id == id }) else { continue }
             if state.photoRequestDeclined == r.id {
                 photoRequests[id] = PhotoRequest.update(item.folder, id: r.id) { $0.status = .declined } ?? PhotoRequest.load(item.folder)
-                say("En el iPhone se ha dicho que ahora no a las fotos de «\(item.manifest.name)»")
+                say("The iPhone answered not now to the photos of “\(item.manifest.name)”")
             } else if state.photoRequest == r.id, let n = state.photoRequestShots, n != r.shotsDone {
                 photoRequests[id] = PhotoRequest.update(item.folder, id: r.id) { $0.shotsDone = n } ?? PhotoRequest.load(item.folder)
             }
         }
     }
 
-    /// Suma las fotos que han llegado a su escaneo y lo vuelve a procesar. Con ese escaneo procesándose se espera: cambiarle las
-    /// fotos a mitad mezclaría unas y otras.
+    /// Adds the photos that have arrived to their scan and processes it again. While that scan is processing, it waits:
+    /// changing its photos midway would mix old and new.
     func mergeRequestedPhotos() {
         for source in arrivedPhotos {
             guard let target = (try? source.readManifest())?.complements, let item = sessions.first(where: { $0.manifest.sessionID == target }) else {
@@ -92,18 +94,18 @@ extension StudioModel {
                     photoRequests[item.id] = PhotoRequest.load(item.folder)
                     refresh(item.id)
                     ai.invalidate(folder: item.folder)
-                    say("\(got.added) fotos más para «\(item.manifest.name)»: se vuelve a procesar", actionTitle: item.id == selectedID ? nil : "Abrir",
+                    say("\(got.added) more photos for “\(item.manifest.name)”: processing again", actionTitle: item.id == selectedID ? nil : "Open",
                         action: item.id == selectedID ? nil : .openSession(item.id))
                     process(item.id)
                 } catch {
-                    say("No se pudieron sumar las fotos nuevas a «\(item.manifest.name)»: \(error.localizedDescription)")
+                    say("Could not add the new photos to “\(item.manifest.name)”: \(error.localizedDescription)")
                 }
             }
         }
     }
 }
 
-/// En el panel de la IA: qué se ha pedido y cómo va.
+/// In the AI panel: what has been requested and how it is going.
 struct PhotoRequestSection: View {
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
@@ -118,12 +120,12 @@ struct PhotoRequestSection: View {
                     Text(title).font(.callout.weight(.medium))
                     if !request.reason.isEmpty { Text(request.reason).font(.caption).foregroundStyle(.secondary) }
                     if request.status == .waiting, let n = request.shotsDone, n > 0 {
-                        ProgressView(value: Double(min(n, request.shotsWanted)), total: Double(request.shotsWanted)).accessibilityLabel("Fotos hechas")
+                        ProgressView(value: Double(min(n, request.shotsWanted)), total: Double(request.shotsWanted)).accessibilityLabel("Photos taken")
                     }
                 }
                 Spacer(minLength: 4)
                 if request.status == .waiting {
-                    Button("Cancelar") { model.cancelPhotoRequest(item) }.controlSize(.small)
+                    Button("Cancel") { model.cancelPhotoRequest(item) }.controlSize(.small)
                 }
             }
             if request.status == .waiting {
@@ -139,8 +141,8 @@ struct PhotoRequestSection: View {
                     }
                 }
             }
-        } header: { Text("Fotos que faltan") } footer: {
-            if request.status == .waiting { Text("En el iPhone, con scanIT abierto y enlazado, sale un aviso con cada vista. Al hacerlas se suman a este escaneo y se vuelve a procesar.") }
+        } header: { Text("Missing photos") } footer: {
+            if request.status == .waiting { Text("On the iPhone, with scanIT open and paired, a prompt appears for each view. As you take them, they are added to this scan and it is processed again.") }
         }
     }
 
@@ -155,12 +157,12 @@ struct PhotoRequestSection: View {
     private var title: String {
         switch request.status {
         case .waiting:
-            if let n = request.shotsDone, n > 0 { "Haciendo las fotos: \(n) de \(request.shotsWanted)" }
-            else if request.sentAt != nil, model.live?.isConnected == true { "En el iPhone, esperando a que las hagas" }
-            else { "Abre scanIT en el iPhone" }
-        case .received: "Añadidas \(request.added ?? 0) fotos"
-        case .declined: "En el iPhone se dijo que ahora no"
-        case .cancelled: "Canceladas"
+            if let n = request.shotsDone, n > 0 { "Taking the photos: \(n) of \(request.shotsWanted)" }
+            else if request.sentAt != nil, model.live?.isConnected == true { "On the iPhone, waiting for you to take them" }
+            else { "Open scanIT on the iPhone" }
+        case .received: "Added \(request.added ?? 0) photos"
+        case .declined: "The iPhone answered not now"
+        case .cancelled: "Cancelled"
         }
     }
 }

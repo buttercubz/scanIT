@@ -3,27 +3,29 @@ import Foundation
 import ScanCore
 import simd
 
-/// Envolvente visual: la pieza real nunca se sale de su silueta en ninguna foto, y en las zonas lisas y brillantes
-/// (donde la fotogrametría no encuentra textura y deja abolladuras falsas) las siluetas sí son fiables. Con la máscara de
-/// la pieza en cada foto y la pose de cada cámara:
-/// - lo que se sale de la silueta real en varias fotos (restos, la aleta de la base, superficie inflada) se mete;
-/// - las abolladuras lisas rodeadas de superficie que sí toca la silueta se rellenan hasta ella.
-/// Las siluetas no ven lo que se hunde hacia dentro de verdad (un rebaje, un agujero ciego): solo se rellenan depresiones
-/// suaves, poco profundas y sin aristas vivas; lo demás se deja.
+/// Visual hull: the real part never sticks out of its silhouette in any photo, and in smooth, shiny areas (where
+/// photogrammetry finds no texture and leaves false dents) the silhouettes are reliable. With the part mask in each photo
+/// and the pose of each camera:
+/// - whatever sticks out of the real silhouette in several photos (remnants, the flap at the base, swollen surface) is
+///   pushed in;
+/// - smooth dents surrounded by surface that does touch the silhouette are filled up to it.
+/// Silhouettes cannot see what truly sinks inward (a recess, a blind hole): only gentle, shallow depressions without sharp
+/// edges are filled; the rest is left alone.
 public enum SilhouetteFit {
     public struct Options: Sendable {
-        /// Lado largo de las máscaras al compararlas (px).
+        /// Long side of the masks when comparing them (px).
         public var maskLongSide = 1280
-        /// Abolladura mínima y máxima que se rellena (mm). Más de `maxDent`: probablemente un hueco real.
+        /// Minimum and maximum dent that gets filled (mm). More than `maxDent`: probably a real hole.
         public var minDent = 0.5
         public var maxDent = 4.0
-        /// Profundidad máxima respecto al ancho de la depresión: las abolladuras falsas son cuencos suaves.
+        /// Maximum depth relative to the width of the depression: false dents are gentle basins.
         public var maxDepthToWidth = 0.25
-        /// Sobrante mínimo y máximo que se mete (mm), y en cuántas fotos tiene que salirse a la vez (máscaras que fallan).
+        /// Minimum and maximum excess that is pushed in (mm), and in how many photos it has to stick out at once (masks
+        /// that fail).
         public var minExcess = 0.6
         public var maxExcess = 2.0
         public var excessViews = 3
-        /// Una arista más viva que esto dentro de la zona: es forma de la pieza (un agujero, un rebaje), no se toca.
+        /// An edge sharper than this inside the area: it is part shape (a hole, a recess), left alone.
         public var sharpDegrees = 40.0
         public init() {}
     }
@@ -35,56 +37,56 @@ public enum SilhouetteFit {
         public var maxOut: Double
         public var maxIn: Double
         public var dentsFilled: Int
-        /// Depresiones que no se tocaron por profundas, con aristas vivas o sin superficie fiable alrededor.
+        /// Depressions left alone for being deep, having sharp edges or lacking reliable surface around them.
         public var dentsKept: Int
-        /// Cada depresión que la silueta deja ver (mm, sistema de la pieza antes de apoyarla) y qué se hizo.
+        /// Each depression the silhouette reveals (mm, part frame before resting it) and what was done.
         public struct Dent: Codable, Sendable, Equatable {
             public var center: [Double]
             public var depth: Double
             public var width: Double
             public var vertices: Int
-            /// `nil` = rellenada; si no, por qué no.
+            /// `nil` = filled; otherwise, why not.
             public var kept: String?
         }
         public var dents: [Dent] = []
-        /// Zonas metidas porque se salían de la silueta.
+        /// Areas pushed in because they stuck out of the silhouette.
         public var excess: [Dent] = []
-        /// Vértices cuya normal apuntaba hacia dentro según las siluetas (triángulos girados).
+        /// Vertices whose normal pointed inward according to the silhouettes (flipped triangles).
         public var flippedNormals: Int = 0
         public var text: String {
             var parts: [String] = []
-            if dentsFilled > 0 { parts.append(String(format: "%d abolladura(s) rellenada(s) hasta la silueta (%d vértices, hasta %.2f mm)", dentsFilled, pushedOut, maxOut)) }
-            if pulledIn > 0 { parts.append(String(format: "%d vértices que se salían de la silueta metidos (hasta %.2f mm)", pulledIn, maxIn)) }
-            if dentsKept > 0 { parts.append("\(dentsKept) hueco(s) sin tocar (pueden ser de la pieza)") }
-            return parts.isEmpty ? "La malla ya coincide con las siluetas de \(cameras) fotos" : parts.joined(separator: " · ") + " (\(cameras) fotos)"
+            if dentsFilled > 0 { parts.append(String(format: "%d dent(s) filled up to the silhouette (%d vertices, up to %.2f mm)", dentsFilled, pushedOut, maxOut)) }
+            if pulledIn > 0 { parts.append(String(format: "%d vertices that stuck out of the silhouette pushed in (up to %.2f mm)", pulledIn, maxIn)) }
+            if dentsKept > 0 { parts.append("\(dentsKept) hole(s) left alone (they may belong to the part)") }
+            return parts.isEmpty ? "The mesh already matches the silhouettes of \(cameras) photos" : parts.joined(separator: " · ") + " (\(cameras) photos)"
         }
     }
 
-    /// Silueta de una foto: distancia con signo al borde de la pieza (px de la rejilla; + dentro), solo en el recuadro
-    /// de la pieza con margen (fuera, «muy fuera»).
+    /// Silhouette of one photo: signed distance to the part edge (grid px; + inside), only within the part's bounding box
+    /// with a margin (outside it, "far outside").
     struct Silhouette: @unchecked Sendable {
         var camera: PartCamera
         var width: Int, height: Int
         var x0: Int, y0: Int, w: Int, h: Int
         var sdf: [Float]
 
-        /// Distancia con signo en un punto de la imagen (coordenadas de la cámara, píxeles de la foto entera).
+        /// Signed distance at a point of the image (camera coordinates, pixels of the full photo).
         func signed(_ q: SIMD2<Double>) -> Float {
             let x = Int(q.x / camera.width * Double(width)) - x0, y = Int(q.y / camera.height * Double(height)) - y0
             guard x >= 0, y >= 0, x < w, y < h else { return -1000 }
             return sdf[y * w + x]
         }
-        /// Píxeles de esta rejilla por píxel de la foto.
+        /// Pixels of this grid per pixel of the photo.
         var scale: Double { Double(width) / camera.width }
     }
 
-    /// Una foto acota un punto si lo ve casi de canto (normal a más de ~72° del rayo). Con 60° bastaba para los
-    /// laterales, pero el techo de una pieza visto desde arriba en diagonal no queda acotado (el borde de detrás lo
-    /// tapa) y se «rellenaba» hacia arriba.
+    /// A photo constrains a point if it sees it almost edge-on (normal more than ~72° from the ray). 60° was enough for the
+    /// sides, but the top of a part seen diagonally from above is not constrained (the back edge covers it) and it was
+    /// "filled" upward.
     static let edgeOn = 0.3
 
-    /// Las del último escaneo (100–300 MB): solo mientras se usan. Hacen falta varias veces seguidas al preparar una pieza y nada
-    /// después; rehacerlas cuesta menos de un segundo.
+    /// Those of the last scan (100–300 MB): only while in use. They are needed several times in a row when preparing a part
+    /// and never afterward; rebuilding them takes less than a second.
     nonisolated(unsafe) private static var cache: (key: String, list: [Silhouette], used: Date)?
     private static let cacheLock = NSLock()
     static let cacheSeconds = 45.0
@@ -100,7 +102,7 @@ public enum SilhouetteFit {
         }
     }
 
-    /// Las siluetas de las fotos con máscara de la pieza (en caché mientras no cambien las máscaras ni las poses).
+    /// The silhouettes of the photos with a part mask (cached while neither the masks nor the poses change).
     static func silhouettes(folder: SessionFolder, frame: PartFrame, options: Options) -> [Silhouette]? {
         guard let manifest = try? folder.readManifest(),
               let data = try? Data(contentsOf: folder.posesURL), let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) else { return nil }
@@ -119,7 +121,7 @@ public enum SilhouetteFit {
         let usable = cameras.filter { shots[$0.shotIndex]?.hasPartMask == true }
         let results = UnsafeMutableBufferPointer<Silhouette?>.allocate(capacity: usable.count)
         _ = results.initialize(from: repeatElement(nil, count: usable.count))
-        // Sin `deinitialize`, cada silueta (varios MB) se quedaba en memoria para siempre, cien por escaneo.
+        // Without `deinitialize`, each silhouette (several MB) stayed in memory forever, a hundred per scan.
         defer { results.deinitialize(); results.deallocate() }
         nonisolated(unsafe) let out = results
         DispatchQueue.concurrentPerform(iterations: usable.count) { i in
@@ -158,17 +160,17 @@ public enum SilhouetteFit {
         return Silhouette(camera: camera, width: W, height: H, x0: x0, y0: y0, w: w, h: h, sdf: sdf)
     }
 
-    /// Cuánto puede moverse cada punto de la malla a lo largo de su normal antes de salirse de las siluetas (mm; − =
-    /// ya está fuera). Para cada foto: distancia al borde de la silueta dividida entre cuántos píxeles avanza el punto
-    /// por mm a lo largo de la normal. `rank`: se toma la k-ésima foto más estricta (0 = la más estricta).
+    /// How far each mesh point can move along its normal before leaving the silhouettes (mm; − = already outside). For each
+    /// photo: distance to the silhouette edge divided by how many pixels the point advances per mm along the normal.
+    /// `rank`: the k-th strictest photo is taken (0 = the strictest).
     static func clearance(_ p: SIMD3<Double>, normal n: SIMD3<Double>, silhouettes: [Silhouette], rank: Int) -> Double? {
         guard let values = clearances(p, normal: n, silhouettes: silhouettes), values.count > rank else { return nil }
         return values[rank]
     }
 
-    /// Si `n` apunta hacia fuera de la pieza según las siluetas: al avanzar por ella, el punto se acerca al borde (o se
-    /// aleja por fuera) en la mayoría de las fotos que lo ven de canto. `nil` si ninguna lo dice. La orientación de los
-    /// triángulos no basta: con zonas giradas, «hacia fuera» era hacia dentro y rellenar una abolladura la hundía.
+    /// Whether `n` points out of the part according to the silhouettes: advancing along it, the point gets closer to the
+    /// edge (or moves away outside) in most of the photos that see it edge-on. `nil` if none says. Triangle orientation is
+    /// not enough: with flipped areas, "outward" was inward and filling a dent sank it.
     static func pointsOutward(_ p: SIMD3<Double>, normal n: SIMD3<Double>, silhouettes: [Silhouette]) -> Bool? {
         var out = 0, inward = 0
         for s in silhouettes {
@@ -182,15 +184,16 @@ public enum SilhouetteFit {
         return out >= inward
     }
 
-    /// Las holguras de todas las fotos que ven el punto de canto, de la más estricta a la menos.
+    /// The clearances from all the photos that see the point edge-on, from strictest to least strict.
     static func clearances(_ p: SIMD3<Double>, normal n: SIMD3<Double>, silhouettes: [Silhouette]) -> [Double]? {
         var values: [Double] = []
         values.reserveCapacity(silhouettes.count)
         for s in silhouettes {
             guard let a = s.camera.pixel(p), let b = s.camera.pixel(p + n * 0.5),
                   a.x >= 0, a.y >= 0, a.x < s.camera.width, a.y < s.camera.height else { continue }
-            // Solo las fotos que ven esa superficie de canto (la normal a más de 60° del rayo): ahí la silueta pasa por
-            // ella. Mirándola de frente, mover el punto apenas lo mueve en la imagen y la división inflaba las distancias.
+            // Only the photos that see that surface edge-on (normal more than 60° from the ray): there the silhouette
+            // passes through it. Looking at it head-on, moving the point barely moves it in the image and the division
+            // inflated the distances.
             let ray = simd_normalize(p - s.camera.center)
             guard abs(simd_dot(ray, n)) <= Self.edgeOn else { continue }
             let pxPerMM = simd_length(b - a) * 2 * s.scale
@@ -202,7 +205,7 @@ public enum SilhouetteFit {
         return values
     }
 
-    /// Ajusta `mesh` (mm, el sistema de `frame`) a las siluetas. `nil` si no hay poses o máscaras de la pieza suficientes.
+    /// Fits `mesh` (mm, the system of `frame`) to the silhouettes. `nil` if there are not enough poses or part masks.
     public static func apply(_ mesh: TriangleMesh, folder: SessionFolder, frame: PartFrame,
                              options: Options = Options()) -> (mesh: TriangleMesh, report: Report)? {
         guard let silhouettes = silhouettes(folder: folder, frame: frame, options: options) else { return nil }
@@ -214,14 +217,14 @@ public enum SilhouetteFit {
         let n = topo.positions.count
         var report = Report(cameras: silhouettes.count, pushedOut: 0, pulledIn: 0, maxOut: 0, maxIn: 0, dentsFilled: 0, dentsKept: 0)
         guard n > 0 else { return (input, report) }
-        // Holgura de cada vértice: la foto más estricta (para rellenar) y la `excessViews`-ésima (para meter).
+        // Clearance of each vertex: the strictest photo (for filling) and the `excessViews`-th one (for pushing in).
         let strict = UnsafeMutableBufferPointer<Double>.allocate(capacity: n), robust = UnsafeMutableBufferPointer<Double>.allocate(capacity: n)
         _ = strict.initialize(from: repeatElement(.nan, count: n))
         _ = robust.initialize(from: repeatElement(.nan, count: n))
         defer { strict.deallocate(); robust.deallocate() }
         nonisolated(unsafe) let s0 = strict, s1 = robust
         let positions = topo.positions
-        // Normales hacia fuera según las siluetas (no según el sentido de los triángulos).
+        // Outward normals according to the silhouettes (not according to triangle winding).
         let oriented = UnsafeMutableBufferPointer<SIMD3<Double>>.allocate(capacity: n)
         _ = oriented.initialize(from: topo.normals)
         defer { oriented.deallocate() }
@@ -238,24 +241,24 @@ public enum SilhouetteFit {
             for i in stride(from: c, to: n, by: chunks) where simd_length(normals[i]) > 0 {
                 guard let values = clearances(positions[i], normal: normals[i], silhouettes: silhouettes) else { continue }
                 s0[i] = values[0]
-                // Para meter: la mediana de las fotos que lo ven de canto, y que sean unas cuantas (una máscara que recorta
-                // de más no puede comerse la pieza).
+                // For pushing in: the median of the photos that see it edge-on, and there must be a few of them (a mask
+                // that crops too much must not eat into the part).
                 if values.count >= options.excessViews { s1[i] = values[values.count / 2] }
             }
         }
         var displacement = [Double](repeating: 0, count: n)
 
-        // 1. Sobrantes: lo que se sale de la silueta en varias fotos.
+        // 1. Excess: what sticks out of the silhouette in several photos.
         for i in 0..<n where s1[i].isFinite && s1[i] < -options.minExcess {
             displacement[i] = max(s1[i], -options.maxExcess)
         }
 
-        // 2. Abolladuras: zonas conexas donde hasta la foto más estricta deja sitio hacia fuera. No en la base (la máscara
-        // se confunde allí con la sombra y la mesa) ni en caras que miran hacia la mesa.
+        // 2. Dents: connected areas where even the strictest photo leaves room outward. Not at the base (the mask gets
+        //    confused there with the shadow and the table) or on faces looking toward the table.
         let bottom = positions.map(\.z).min() ?? 0
         func eligible(_ v: Int) -> Bool { positions[v].z > bottom + 3 && normals[v].z > -0.5 }
-        // Normales suavizadas (dos anillos): el ruido de una malla abollada no cuenta como arista viva; el borde de un
-        // agujero o de un rebaje de verdad, sí.
+        // Smoothed normals (two rings): the noise of a dented mesh does not count as a sharp edge; the rim of a real hole
+        // or recess does.
         var smooth = normals
         for _ in 0..<2 {
             smooth = (0..<n).map { v in
@@ -278,20 +281,20 @@ public enum SilhouetteFit {
             let depth = region.map { s0[$0] }.max() ?? 0
             let center = region.map { positions[$0] }.reduce(SIMD3<Double>(), +) / Double(region.count)
             let width = 2 * (region.map { simd_distance(positions[$0], center) }.max() ?? 0)
-            // Alrededor, superficie que sí toca la silueta (si no, la silueta no dice nada de esa zona).
+            // Around it, surface that does touch the silhouette (otherwise, the silhouette says nothing about that area).
             var ring: Set<Int> = []
             for v in region { for w in topo.neighbors[v] where !inRegion.contains(w) { ring.insert(w) } }
             let tight = ring.filter { s0[$0].isFinite && abs(s0[$0]) < 0.6 }.count
-            // Sin aristas vivas dentro (un agujero o un rebaje real las tiene: un borde entero, no puntos sueltos).
+            // No sharp edges inside (a real hole or recess has them: a whole rim, not isolated points).
             let cosSharp = cos(options.sharpDegrees * .pi / 180)
             let sharpVertices = region.filter { v in topo.neighbors[v].contains { inRegion.contains($0) && simd_dot(smooth[v], smooth[$0]) < cosSharp } }
             let sharp = Double(sharpVertices.count) > 0.08 * Double(region.count)
             var kept: String?
-            if region.count < 3 { kept = "pequeña" }
-            else if depth > options.maxDent { kept = String(format: "profunda (%.1f mm)", depth) }
-            else if width <= 0 || depth / width > options.maxDepthToWidth { kept = String(format: "estrecha (%.1f de hondo en %.1f)", depth, width) }
-            else if ring.isEmpty || Double(tight) < 0.6 * Double(ring.count) { kept = String(format: "sin silueta alrededor (%d de %d)", tight, ring.count) }
-            else if sharp { kept = "aristas vivas" }
+            if region.count < 3 { kept = "small" }
+            else if depth > options.maxDent { kept = String(format: "deep (%.1f mm)", depth) }
+            else if width <= 0 || depth / width > options.maxDepthToWidth { kept = String(format: "narrow (%.1f deep over %.1f)", depth, width) }
+            else if ring.isEmpty || Double(tight) < 0.6 * Double(ring.count) { kept = String(format: "no silhouette around (%d of %d)", tight, ring.count) }
+            else if sharp { kept = "sharp edges" }
             if region.count >= 3 {
                 report.dents.append(.init(center: [center.x, center.y, center.z], depth: depth, width: width, vertices: region.count, kept: kept))
             }
@@ -300,8 +303,8 @@ public enum SilhouetteFit {
             for v in region { displacement[v] = max(0, s0[v] - 0.1) }
         }
 
-        // Desplazamiento suave (la holgura de cada vértice tiene el ruido de un píxel) y sin escalones en los bordes: un
-        // cambio brusco de 2 mm entre vecinos dejaba un borde que contaba como defecto nuevo.
+        // Smooth displacement (each vertex's clearance has one pixel of noise) with no steps at the borders: an abrupt 2 mm
+        // change between neighbors left an edge that counted as a new defect.
         for _ in 0..<6 {
             var next = displacement
             for v in 0..<n where !topo.neighbors[v].isEmpty {
@@ -310,7 +313,7 @@ public enum SilhouetteFit {
             }
             displacement = next
         }
-        // Zonas metidas (para el informe).
+        // Areas pushed in (for the report).
         var seen = [Bool](repeating: false, count: n)
         for seed in 0..<n where !seen[seed] && displacement[seed] < -0.05 {
             var region: [Int] = [], stack = [seed]
@@ -340,7 +343,7 @@ public enum SilhouetteFit {
         return (out, report)
     }
 
-    /// Malla soldada por posición: vecinos y normales por vértice, y de cada vértice original su vértice soldado.
+    /// Mesh welded by position: neighbors and normals per vertex, and for each original vertex its welded vertex.
     struct Adjacency {
         var positions: [SIMD3<Double>]
         var normals: [SIMD3<Double>]

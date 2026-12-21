@@ -1,19 +1,19 @@
 import Foundation
 import simd
 
-/// Material de un OBJ (solo lo que necesita el visor: textura difusa).
+/// Material of an OBJ (only what the viewer needs: diffuse texture).
 public struct OBJMaterial: Sendable, Equatable {
     public var name: String
     public var diffuseTexture: URL?
 }
 
-/// OBJ leído: geometría soldada por vértice (para STL y rayos) y, opcionalmente, UVs y materiales (para el visor).
+/// Read OBJ: geometry welded by vertex (for STL and rays) and, optionally, UVs and materials (for the viewer).
 public struct OBJModel: Sendable {
     public var mesh: TriangleMesh
     public var uvs: [SIMD2<Float>]
-    /// Índice a `uvs` por esquina, paralelo a `mesh.indices`; `UInt32.max` si la esquina no tiene UV.
+    /// Index into `uvs` per corner, parallel to `mesh.indices`; `UInt32.max` if the corner has no UV.
     public var cornerUVIndices: [UInt32]
-    /// Índice de material por triángulo.
+    /// Material index per triangle.
     public var triangleMaterials: [UInt16]
     public var materials: [OBJMaterial]
 
@@ -22,12 +22,12 @@ public struct OBJModel: Sendable {
     }
 }
 
-/// Lector de OBJ por bytes (sin `String.split`): las mallas `.raw` de RealityKit pueden tener millones de caras.
-/// Soporta `v`, `vt`, `f` con índices negativos y `v/vt/vn`, polígonos (triangulación en abanico), `usemtl` y `mtllib`.
+/// Byte-level OBJ reader (without `String.split`): RealityKit `.raw` meshes can have millions of faces. Supports `v`, `vt`,
+/// `f` with negative indices and `v/vt/vn`, polygons (fan triangulation), `usemtl` and `mtllib`.
 public enum OBJReader {
     public static func read(url: URL, includeTexturing: Bool = false) throws -> OBJModel {
         var data = try Data(contentsOf: url, options: .mappedIfSafe)
-        data.append(0) // centinela para strtof/strtol
+        data.append(0) // sentinel for strtof/strtol
         var model = try data.withUnsafeBytes { raw -> OBJModel in
             let base = raw.bindMemory(to: UInt8.self).baseAddress!
             return try parse(base, count: raw.count - 1, includeTexturing: includeTexturing)
@@ -101,7 +101,7 @@ public enum OBJReader {
                     if j >= n || p[j] == newline || p[j] == cr || p[j] == hash { break }
                     let vi = strtol(cbase + j, &end, 10)
                     let after = offset(end)
-                    guard after > j else { throw ScanCoreError.malformedMesh("cara mal formada cerca del byte \(j)") }
+                    guard after > j else { throw ScanCoreError.malformedMesh("malformed face near byte \(j)") }
                     j = after
                     var ti = 0
                     if j < n, p[j] == slash {
@@ -111,11 +111,11 @@ public enum OBJReader {
                             j = max(j, offset(end))
                         }
                     }
-                    // Saltar /vn y cualquier resto del token.
+                    // Skip /vn and any rest of the token.
                     while j < n, !isBlank(p[j]), p[j] != newline, p[j] != cr { j += 1 }
                     let resolvedV = vi > 0 ? vi - 1 : positions.count + vi
                     guard resolvedV >= 0, resolvedV < Int(UInt32.max) else {
-                        throw ScanCoreError.malformedMesh("índice de vértice \(vi) no válido")
+                        throw ScanCoreError.malformedMesh("invalid vertex index \(vi)")
                     }
                     faceV.append(resolvedV)
                     if includeTexturing {
@@ -146,13 +146,13 @@ public enum OBJReader {
                     currentMaterial = UInt16(materials.count - 1)
                 }
             }
-            // Siguiente línea.
+            // Next line.
             while i < n, p[i] != newline { i += 1 }
             i += 1
         }
 
         if includeTexturing, let bad = cornerUV.first(where: { $0 != .max && Int($0) >= uvs.count }) {
-            throw ScanCoreError.malformedMesh("índice UV \(bad) fuera de rango")
+            throw ScanCoreError.malformedMesh("UV index \(bad) out of range")
         }
         return OBJModel(
             mesh: TriangleMesh(positions: positions, indices: indices),
@@ -163,10 +163,10 @@ public enum OBJReader {
         )
     }
 
-    // MARK: - Materiales (.mtl)
+    // MARK: - Materials (.mtl)
 
     private static func pendingMtlLibs(from objURL: URL) -> [String] {
-        // Las líneas mtllib están al principio del archivo: basta leer los primeros 64 KB.
+        // The mtllib lines are at the beginning of the file: reading the first 64 KB is enough.
         guard let handle = try? FileHandle(forReadingFrom: objURL),
               let head = try? handle.read(upToCount: 65_536) else { return [] }
         try? handle.close()
@@ -190,7 +190,7 @@ public enum OBJReader {
                 if line.hasPrefix("newmtl") {
                     current = String(line.dropFirst("newmtl".count)).trimmingCharacters(in: .whitespaces)
                 } else if line.hasPrefix("map_Kd"), let current {
-                    // El nombre de archivo es el último token (puede haber opciones como -s antes).
+                    // The file name is the last token (there may be options such as -s before it).
                     if let file = line.split(separator: " ").last {
                         textures[current] = dir.appending(path: String(file))
                     }

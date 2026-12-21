@@ -1,25 +1,25 @@
 import Foundation
 import simd
 
-/// Una pieza descrita con formas exactas (prismas, cilindros, conos, cuerpos de revolución, grabados, texto…) y medidas
-/// con nombre. Es lo contrario de una malla escaneada: caras planas de verdad, aristas vivas, y para retocar la pieza
-/// basta con cambiar un número. Lo escribe la IA (o una persona) mirando las fotos; el motor ajusta los parámetros a ellas.
+/// A part described with exact shapes (prisms, cylinders, cones, bodies of revolution, engravings, text…) and named
+/// dimensions. It is the opposite of a scanned mesh: truly flat faces, sharp edges, and to touch up the part you just
+/// change a number. The AI (or a person) writes it looking at the photos; the engine fits the parameters to them.
 ///
-/// Milímetros, en el sistema del STL. Las partes se aplican en orden: `add` une, `cut` resta, `intersect` recorta.
+/// Millimeters, in the STL frame. The parts are applied in order: `add` unions, `cut` subtracts, `intersect` trims.
 public struct ShapeModel: Codable, Sendable, Equatable {
     public var name: String?
-    /// Sistema propio de la pieza dentro del STL: con él los planos xy/xz/yz quedan alineados con las caras de la pieza.
+    /// The part's own frame inside the STL: with it the xy/xz/yz planes end up aligned with the faces of the part.
     public var frame: Frame?
     public var params: [String: Parameter]
     public var parts: [Node]
-    /// Lo pone scanIT si la pieza cambió de escala o se volvió a reconstruir después de escribir el modelo: lleva sus
-    /// números a los mm de ahora sin reescribirlos.
+    /// scanIT sets it if the part changed scale or was reconstructed again after the model was written: it brings its
+    /// numbers to today's mm without rewriting them.
     public var base: Base?
 
     public struct Base: Codable, Sendable, Equatable {
-        /// mm de ahora por cada mm escrito en el modelo.
+        /// Today's mm per each mm written in the model.
         public var scale: Double
-        /// Cuaternión (x, y, z, w) y desplazamiento.
+        /// Quaternion (x, y, z, w) and offset.
         public var rotation: [Double]
         public var translation: [Double]
         public init(scale: Double, rotation: simd_quatd, translation: SIMD3<Double>) {
@@ -29,7 +29,7 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         }
         var quaternion: simd_quatd { simd_quatd(ix: rotation[0], iy: rotation[1], iz: rotation[2], r: rotation[3]) }
         var shift: SIMD3<Double> { SIMD3(translation[0], translation[1], translation[2]) }
-        /// Primero esta y luego `next`.
+        /// This one first and then `next`.
         public func then(_ next: Base) -> Base {
             Base(scale: scale * next.scale, rotation: simd_normalize(next.quaternion * quaternion),
                  translation: next.scale * next.quaternion.act(shift) + next.shift)
@@ -54,18 +54,18 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         params = try c.decodeIfPresent([String: Parameter].self, forKey: .params) ?? [:]
         parts = try c.decode([Node].self, forKey: .parts)
         base = try c.decodeIfPresent(Base.self, forKey: .base)
-        if let base, base.rotation.count != 4 || base.translation.count != 3 || !(base.scale > 0) { throw ShapeError("base no válida: quítala") }
+        if let base, base.rotation.count != 4 || base.translation.count != 3 || !(base.scale > 0) { throw ShapeError("invalid base: remove it") }
     }
 
     public struct Parameter: Codable, Sendable, Equatable {
         public var value: Double
-        /// Cuánto puede estar equivocado el valor de partida (mm o grados): el ajuste no se aleja mucho más.
+        /// How wrong the starting value may be (mm or degrees): the fit does not move much further away.
         public var sigma: Double?
         public var min: Double?
         public var max: Double?
-        /// `false`: no lo toca el ajuste (una medida que ya se sabe).
+        /// `false`: the fit does not touch it (a measurement already known).
         public var fit: Bool?
-        /// Qué es, para quien lo retoque a mano.
+        /// What it is, for whoever touches it up by hand.
         public var note: String?
 
         public init(_ value: Double, sigma: Double? = nil, min: Double? = nil, max: Double? = nil, fit: Bool? = nil, note: String? = nil) {
@@ -74,7 +74,7 @@ public struct ShapeModel: Codable, Sendable, Equatable {
 
         private enum CodingKeys: String, CodingKey { case value, sigma, min, max, fit, note }
         public init(from decoder: any Decoder) throws {
-            // También vale un número suelto: "ancho": 41.4
+            // A bare number also works: "width": 41.4
             if let v = try? decoder.singleValueContainer().decode(Double.self) { self.init(v); return }
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.init(try c.decode(Double.self, forKey: .value), sigma: try c.decodeIfPresent(Double.self, forKey: .sigma),
@@ -83,11 +83,11 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         }
 
         public func clamped(_ v: Double) -> Double { Swift.min(self.max ?? .infinity, Swift.max(self.min ?? -.infinity, v)) }
-        /// Holgura del valor de partida para el ajuste.
+        /// Slack of the starting value for the fit.
         public var spread: Double { Swift.max(1e-3, sigma ?? Swift.max(1, abs(value) * 0.1)) }
     }
 
-    /// Origen y giros en grados: primero `roll` (eje x), luego `pitch` (eje y) y `yaw` (eje z).
+    /// Origin and rotations in degrees: first `roll` (x axis), then `pitch` (y axis) and `yaw` (z axis).
     public struct Frame: Codable, Sendable, Equatable {
         public var origin: [ShapeNumber]?
         public var yaw: ShapeNumber?
@@ -100,7 +100,7 @@ public struct ShapeModel: Codable, Sendable, Equatable {
 
     public enum Plane: String, Codable, Sendable, CaseIterable {
         case xy, xz, yz
-        /// (u, v, n): coordenadas en el plano y la que sale de él.
+        /// (u, v, n): coordinates in the plane and the one coming out of it.
         public func split(_ p: SIMD3<Double>) -> (SIMD2<Double>, Double) {
             switch self {
             case .xy: (SIMD2(p.x, p.y), p.z)
@@ -118,8 +118,8 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         }
     }
 
-    /// Contorno en 2D. Uno solo de: polygon, rect [cu, cv, ancho, alto], circle [cu, cv, r], slot [u0, v0, u1, v1, ancho],
-    /// path (línea de `width` de ancho; `paths` para varias) o text.
+    /// 2D outline. Only one of: polygon, rect [cu, cv, width, height], circle [cu, cv, r], slot [u0, v0, u1, v1, width],
+    /// path (line `width` wide; `paths` for several) or text.
     public struct Profile: Codable, Sendable, Equatable {
         public var polygon: [[ShapeNumber]]?
         public var rect: [ShapeNumber]?
@@ -129,16 +129,16 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         public var paths: [[[ShapeNumber]]]?
         public var width: ShapeNumber?
         public var closed: Bool?
-        /// Radio de las esquinas (polygon y rect).
+        /// Corner radius (polygon and rect).
         public var round: ShapeNumber?
-        /// Giro de rect y text (grados).
+        /// Rotation of rect and text (degrees).
         public var angle: ShapeNumber?
         public var text: String?
-        /// Esquina inferior izquierda del texto y alto de las mayúsculas.
+        /// Lower left corner of the text and height of the capitals.
         public var at: [ShapeNumber]?
         public var height: ShapeNumber?
         public var font: String?
-        /// El texto se lee mirando desde el lado negativo de la normal (si no, sale en espejo).
+        /// The text reads when looking from the negative side of the normal (otherwise, it comes out mirrored).
         public var flip: Bool?
         public init(polygon: [[ShapeNumber]]? = nil, rect: [ShapeNumber]? = nil, circle: [ShapeNumber]? = nil, slot: [ShapeNumber]? = nil,
                     path: [[ShapeNumber]]? = nil, paths: [[[ShapeNumber]]]? = nil, width: ShapeNumber? = nil, closed: Bool? = nil,
@@ -150,7 +150,7 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         }
     }
 
-    /// Una sección para `hull`: contorno convexo en un plano a la altura `at`.
+    /// A section for `hull`: convex outline on a plane at height `at`.
     public struct Loop: Codable, Sendable, Equatable {
         public var plane: Plane
         public var at: ShapeNumber
@@ -159,7 +159,7 @@ public struct ShapeModel: Codable, Sendable, Equatable {
     }
 
     public struct Taper: Codable, Sendable, Equatable {
-        /// Escala [su, sv] del contorno en el extremo final respecto al inicial, alrededor de `center`, y desplazamiento.
+        /// Scale [su, sv] of the outline at the final end relative to the initial one, around `center`, and offset.
         public var scale: [ShapeNumber]?
         public var center: [ShapeNumber]?
         public var shift: [ShapeNumber]?
@@ -180,13 +180,14 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         }
     }
 
-    /// Copias en rejilla (`step` con uno o dos vectores y `count` con cuántas, centradas en la forma) o en círculo (`polar`).
+    /// Copies in a grid (`step` with one or two vectors and `count` with how many, centered on the shape) or in a circle
+    /// (`polar`).
     public struct Repeat: Codable, Sendable, Equatable {
         public var count: [Int]
         public var step: [[ShapeNumber]]?
-        /// Solo las copias cuyo desplazamiento no pase de este radio (rejillas redondas).
+        /// Only the copies whose offset does not exceed this radius (round grids).
         public var maxRadius: ShapeNumber?
-        /// Eje del giro: x, y o z, por `center`.
+        /// Rotation axis: x, y or z, through `center`.
         public var polar: String?
         public var center: [ShapeNumber]?
         private enum CodingKeys: String, CodingKey { case count, step, maxRadius = "max_radius", polar, center }
@@ -204,10 +205,10 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         public var id: String?
         public var op: Operation?
         public var shape: Kind
-        /// Radio del empalme con lo que ya hay (redondeado, o chaflán con `chamfer`).
+        /// Radius of the joint with what is already there (rounded, or chamfer with `chamfer`).
         public var blend: ShapeNumber?
         public var chamfer: Bool?
-        /// Redondeo de las aristas de la forma.
+        /// Rounding of the shape's edges.
         public var round: ShapeNumber?
         public var center: [ShapeNumber]?
         public var size: [ShapeNumber]?
@@ -216,35 +217,35 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         public var r: ShapeNumber?
         public var r2: ShapeNumber?
         public var plane: Plane?
-        /// Entre qué valores de la normal al plano está la forma (en `engrave`/`emboss`, a qué lado de la pieza).
+        /// Between which values of the plane normal the shape lies (in `engrave`/`emboss`, on which side of the part).
         public var range: [ShapeNumber]?
         public var profile: Profile?
         public var taper: Taper?
-        /// `revolve`: contorno [[radio, altura]…] alrededor de `axis` por `center`.
+        /// `revolve`: outline [[radius, height]…] around `axis` through `center`.
         public var outline: [[ShapeNumber]]?
         public var axis: String?
         public var loops: [Loop]?
-        /// `engrave`: profundidad bajo la superficie; `emboss`: altura sobre ella.
+        /// `engrave`: depth below the surface; `emboss`: height above it.
         public var depth: ShapeNumber?
         public var parts: [Node]?
         public var frame: Frame?
         public var mirror: Mirror?
         public var `repeat`: Repeat?
-        /// No se ve en las fotos: está puesto por suposición (se avisa a quien revise la pieza).
+        /// Not visible in the photos: it is placed by assumption (whoever reviews the part is warned).
         public var assumed: Bool?
         public var note: String?
 
         public init(_ shape: Kind, id: String? = nil, op: Operation? = nil) { self.shape = shape; self.id = id; self.op = op }
     }
 
-    // MARK: - Consultas
+    // MARK: - Queries
 
     public var values: [String: Double] { params.mapValues(\.value) }
 
-    /// Parámetros que el ajuste puede mover, en orden estable.
+    /// Parameters the fit can move, in stable order.
     public var fittable: [String] { params.filter { $0.value.fit != false }.map(\.key).sorted() }
 
-    /// Partes marcadas como supuestas (no vistas en las fotos).
+    /// Parts marked as assumed (not seen in the photos).
     public var assumedParts: [String] {
         func walk(_ nodes: [Node]) -> [String] {
             nodes.enumerated().flatMap { i, n in
@@ -254,7 +255,7 @@ public struct ShapeModel: Codable, Sendable, Equatable {
         return walk(parts)
     }
 
-    /// Lee el JSON que escribe la IA; el error dice en qué parte está el fallo.
+    /// Reads the JSON the AI writes; the error says which part has the fault.
     public static func parse(_ data: Data) throws -> ShapeModel {
         do {
             return try JSONDecoder().decode(ShapeModel.self, from: data)
@@ -263,10 +264,10 @@ public struct ShapeModel: Codable, Sendable, Equatable {
                 c.codingPath.map { $0.intValue.map { "[\($0)]" } ?? "." + $0.stringValue }.joined().trimmingCharacters(in: ["."])
             }
             switch e {
-            case .keyNotFound(let k, let c): throw ShapeError("falta «\(k.stringValue)» en \(path(c).isEmpty ? "el modelo" : path(c))")
+            case .keyNotFound(let k, let c): throw ShapeError("missing “\(k.stringValue)” in \(path(c).isEmpty ? "the model" : path(c))")
             case .typeMismatch(_, let c), .valueNotFound(_, let c), .dataCorrupted(let c):
-                throw ShapeError("valor no válido en \(path(c).isEmpty ? "el modelo" : path(c)): \(c.debugDescription)")
-            @unknown default: throw ShapeError("modelo no válido: \(e)")
+                throw ShapeError("invalid value in \(path(c).isEmpty ? "the model" : path(c)): \(c.debugDescription)")
+            @unknown default: throw ShapeError("invalid model: \(e)")
             }
         }
     }

@@ -2,17 +2,17 @@ import Foundation
 import ScanCore
 import simd
 
-/// Cámara de la reconstrucción expresada en el sistema de la pieza (mm).
+/// Reconstruction camera expressed in the part coordinate system (mm).
 public struct PartCamera: Sendable {
     public var shotIndex: Int
     public var center: SIMD3<Double>
-    /// Cámara → pieza.
+    /// Camera → part.
     public var rotation: simd_double3x3
     public var fx: Double, fy: Double, cx: Double, cy: Double
     public var width: Double, height: Double
     public var convention: CameraAxisConvention
 
-    /// Píxel de un punto de la pieza aunque caiga fuera del encuadre; `nil` solo si queda detrás de la cámara.
+    /// Pixel of a part point even if it falls outside the frame; `nil` only if it is behind the camera.
     func pixel(_ x: SIMD3<Double>) -> SIMD2<Double>? {
         let c = rotation.transpose * (x - center)
         switch convention {
@@ -25,7 +25,7 @@ public struct PartCamera: Sendable {
         }
     }
 
-    /// Proyecta un punto de la pieza; `nil` si queda detrás o fuera del encuadre.
+    /// Projects a part point; `nil` if it is behind or outside the frame.
     func project(_ x: SIMD3<Double>) -> SIMD2<Double>? {
         let c = rotation.transpose * (x - center)
         let z: Double, px: Double, py: Double
@@ -53,28 +53,28 @@ public struct CoverageReport: Codable, Sendable, Equatable {
         public var areaSquareCentimeters: Double
         public var centroid: Vector3
         public var normal: Vector3
-        /// Máximo de cámaras que ven algún punto de la zona.
+        /// Maximum number of cameras that see any point of the zone.
         public var maxViews: Int
-        /// "base (−Z)", "arriba (+Z)", "lado +X"…
+        /// "base (−Z)", "top (+Z)", "side +X"…
         public var direction: String
     }
 
     public var cameras: Int
     public var sampledTriangles: Int
-    /// Fracción del área vista por ≥ 3 cámaras con buen ángulo (≤ 60°).
+    /// Fraction of the area seen by ≥ 3 cameras at a good angle (≤ 60°).
     public var fractionWellSeen: Double
-    /// Fracción del área vista por 0–1 cámaras.
+    /// Fraction of the area seen by 0–1 cameras.
     public var fractionWeak: Double
     public var fractionUnseen: Double
     public var regions: [Region]
-    /// De dónde salió la focal usada: "conocida", "hoja", "exif" o "supuesta".
+    /// Where the focal length used came from: "known", "sheet", "exif" or "assumed".
     public var focalSource: String
 }
 
 public enum CoverageAnalyzer {
     public struct Options: Sendable {
         public var maxSamples = 6000
-        /// Ángulo máximo entre la normal y la dirección de la cámara para contar como vista (y para "buena" vista).
+        /// Maximum angle between the normal and the camera direction to count as a view (and as a "good" view).
         public var maxViewAngleDegrees = 80.0
         public var goodViewAngleDegrees = 60.0
         public var minRegionRelativeArea = 0.01
@@ -85,7 +85,7 @@ public enum CoverageAnalyzer {
 
     public struct Result: Sendable {
         public var report: CoverageReport
-        /// Cámaras que ven cada triángulo (saturado a 255), para el mapa de cobertura.
+        /// Cameras that see each triangle (saturated at 255), for the coverage map.
         public var triangleViews: [UInt8]
     }
 
@@ -112,8 +112,8 @@ public enum CoverageAnalyzer {
         let rays = RayMesh(mesh: partMesh)
         let cosMax = cos(options.maxViewAngleDegrees * .pi / 180), cosGood = cos(options.goodViewAngleDegrees * .pi / 180)
 
-        /// Cámaras que ven el triángulo `t` de frente, dentro del encuadre y sin nada delante (total, con buen ángulo).
-        let frozenCentroids = centroids, frozenNormals = normals // copias inmutables para el bucle concurrente
+        /// Cameras that see triangle `t` head-on, within the frame and with nothing in front (total, at a good angle).
+        let frozenCentroids = centroids, frozenNormals = normals // immutable copies for the concurrent loop
         @Sendable func evaluate(_ t: Int) -> (UInt8, UInt8) {
             let c = frozenCentroids[t], nrm = frozenNormals[t]
             var views = 0, good = 0
@@ -124,7 +124,7 @@ public enum CoverageAnalyzer {
                 let dir = v / dist
                 let cosAngle = -simd_dot(nrm, dir)
                 guard cosAngle >= cosMax, cam.project(c) != nil else { continue }
-                // Oclusión: el primer impacto del rayo debe ser este triángulo (o estar a la misma distancia).
+                // Occlusion: the ray's first hit must be this triangle (or be at the same distance).
                 if let hit = rays.intersect(origin: SIMD3<Float>(cam.center), direction: SIMD3<Float>(dir), maxDistance: Float(dist + 1)),
                    hit.triangle != t, Double(hit.distance) < dist - max(0.5, dist * 0.002) { continue }
                 views += 1
@@ -133,8 +133,8 @@ public enum CoverageAnalyzer {
             return (UInt8(min(views, 255)), UInt8(min(good, 255)))
         }
 
-        // Muestra determinista repartida por ÁREA (no por número de triángulos): una cara con triángulos grandes
-        // recibe tantas muestras como otra igual de extensa con triángulos pequeños.
+        // Deterministic sample spread by AREA (not by triangle count): a face with large triangles gets as many samples as
+        // another equally extensive one with small triangles.
         var samples: [Int] = []
         let areaStep = totalArea / Double(max(1, options.maxSamples))
         var accumulated = 0.0, nextMark = areaStep / 2
@@ -153,9 +153,9 @@ public enum CoverageAnalyzer {
         let frozenSamples = samples
         DispatchQueue.concurrentPerform(iterations: samples.count) { k in out[k] = evaluate(frozenSamples[k]) }
 
-        // Cada triángulo hereda el valor de la muestra más cercana SOBRE LA SUPERFICIE (búsqueda en anchura por
-        // triángulos vecinos). Por distancia en el espacio, la cara de arriba de una pared fina heredaba el valor
-        // de la de abajo: zonas nunca fotografiadas salían como vistas y al revés.
+        // Each triangle inherits the value of the closest sample ALONG THE SURFACE (breadth-first search over neighboring
+        // triangles). By distance in space, the top face of a thin wall inherited the value of the bottom one: zones never
+        // photographed came out as seen and vice versa.
         let welded = MeshAnalyzer.welded(partMesh, tolerance: max(sqrt(totalArea) * 1e-5, 1e-9))
         let adjacency = FeatureExtractor.triangleAdjacency(welded)
         var triangleViews = [UInt8](repeating: 0, count: n)
@@ -182,7 +182,7 @@ public enum CoverageAnalyzer {
             }
         }
         flood()
-        // Trozos sueltos sin ninguna muestra (flotantes): se mide uno de sus triángulos, nunca se asume "sin ver".
+        // Loose chunks without any sample (floaters): one of their triangles is measured, "unseen" is never assumed.
         for t in 0..<n where !assigned[t] && areas[t] > 0 {
             assigned[t] = true
             (triangleViews[t], triangleGood[t]) = evaluate(t)
@@ -197,7 +197,7 @@ public enum CoverageAnalyzer {
             if triangleViews[t] == 0 { unseen += areas[t] }
         }
 
-        // Zonas débiles: componentes conexas de triángulos con 0–1 vistas.
+        // Weak zones: connected components of triangles with 0–1 views.
         var visited = [Bool](repeating: false, count: n)
         var regions: [CoverageReport.Region] = []
         let minArea = max(options.minRegionAreaMM2, options.minRegionRelativeArea * totalArea)
@@ -231,11 +231,11 @@ public enum CoverageAnalyzer {
         return Result(report: report, triangleViews: triangleViews)
     }
 
-    /// Orientación legible de una normal en el sistema de impresión (Z arriba).
+    /// Readable orientation of a normal in the print coordinate system (Z up).
     public static func describe(_ n: SIMD3<Double>) -> String {
         if n.z <= -0.7 { return "base (−Z)" }
-        if n.z >= 0.7 { return "arriba (+Z)" }
-        if abs(n.x) >= abs(n.y) { return n.x >= 0 ? "lado +X" : "lado −X" }
-        return n.y >= 0 ? "lado +Y" : "lado −Y"
+        if n.z >= 0.7 { return "top (+Z)" }
+        if abs(n.x) >= abs(n.y) { return n.x >= 0 ? "side +X" : "side −X" }
+        return n.y >= 0 ? "side +Y" : "side −Y"
     }
 }

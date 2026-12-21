@@ -1,27 +1,29 @@
 import SwiftUI
 
-/// Pestañas que, una vez vistas, se quedan montadas: cambiar de una a otra es enseñar y ocultar.
+/// Tabs that, once seen, stay mounted: switching from one to another is just showing and hiding.
 ///
-/// Con un `switch`, cada cambio destruía la vista entera y construía la otra en el mismo instante en que el selector de cristal
-/// tenía que empezar a moverse: 220–290 ms de hilo principal ocupado (unos 30 fotogramas perdidos) entre Modelo, Fotos y
-/// Diagnóstico, y 30–85 ms en los paneles del inspector.
+/// With a `switch`, every change destroyed the whole view and built the other at the very moment the glass picker had to
+/// start moving: 220–290 ms of busy main thread (about 30 dropped frames) between Model, Photos and Diagnosis, and 30–85 ms
+/// in the inspector panels.
 struct KeptTabs<Tab: Hashable, Data: Equatable & Sendable, Content: View>: View {
     let tabs: [Tab]
     let selected: Tab
-    /// De qué depende el contenido. Mientras no cambie, enseñar u ocultar una pestaña no recalcula ninguna: SwiftUI no sabe comparar
-    /// un escaneo entero y rehacía el visor y las 100 fotos dos veces en cada cambio.
+    /// What the content depends on. While it doesn't change, showing or hiding a tab recomputes none of them: SwiftUI can't
+    /// compare a whole scan and was rebuilding the viewer and the 100 photos twice on every change.
     let data: Data
-    /// Las que se preparan solas, ocultas, cuando la ventana lleva un momento tranquila: así tampoco la primera visita da un tirón.
+    /// The ones that prepare themselves, hidden, once the window has been quiet for a moment: so not even the first visit
+    /// stutters.
     var prepared: [Tab] = []
     @ViewBuilder let content: (Tab) -> Content
 
     @ViewState private var mounted: Set<Tab> = []
-    /// La que se ve. Va un paso por detrás del selector, que ya se está moviendo cuando cambia el contenido.
+    /// The one on screen. It runs one step behind the picker, which is already moving when the content changes.
     @ViewState private var shown: Tab?
 
     var body: some View {
         let visible = shown ?? selected
-        // Sobre un fondo vacío: su tamaño no cuenta para el de la ventana. Dentro de una pila, cada cambio volvía a medirlas todas.
+        // On an empty background: its size doesn't count toward the window's. Inside a stack, every change measured all of
+        // them again.
         Color.clear.overlay { ZStack {
             ForEach(tabs.filter { $0 == visible || mounted.contains($0) }, id: \.self) { tab in
                 Kept(data: data) { content(tab) }
@@ -34,7 +36,7 @@ struct KeptTabs<Tab: Hashable, Data: Equatable & Sendable, Content: View>: View 
         } }
         .task(id: selected) {
             guard shown != selected else { return }
-            // Hay que construirla: mejor cuando el cristal ya ha llegado que a mitad del movimiento.
+            // It has to be built: better once the glass has arrived than halfway through the movement.
             if shown != nil, !mounted.contains(selected) {
                 try? await Task.sleep(for: .milliseconds(180))
                 if Task.isCancelled { return }
@@ -59,10 +61,10 @@ private struct Kept<Data: Equatable & Sendable, Content: View>: View, Equatable 
     var body: some View { content() }
 }
 
-/// Dos diseños según el ancho que hay. `ViewThatFits` hace lo mismo sin decirle el ancho, pero mide los dos enteros cada vez que
-/// cambia algo en la ventana: era la mitad de lo que tardaba cambiar de pestaña.
+/// Two layouts depending on the available width. `ViewThatFits` does the same without being told the width, but it measures
+/// both in full every time something changes in the window: it was half of what switching tabs took.
 struct ByWidth<Wide: View, Narrow: View>: View {
-    /// A partir de este ancho, el primero.
+    /// From this width up, the first one.
     let from: CGFloat
     @ViewBuilder let wide: () -> Wide
     @ViewBuilder let narrow: () -> Narrow

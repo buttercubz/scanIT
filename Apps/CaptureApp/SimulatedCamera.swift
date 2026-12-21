@@ -6,17 +6,17 @@ import ImageIO
 import ScanCore
 import UniformTypeIdentifiers
 
-/// Cámara del simulador de iOS, donde no hay cámara real: fotografía la escena sintética de `ScanCore`
-/// (una piedra de tamaño conocido sobre la hoja de calibración) mientras orbita sola alrededor de ella.
+/// Camera for the iOS simulator, where there is no real camera: it photographs the synthetic scene from `ScanCore` (a stone
+/// of known size on the calibration sheet) while it orbits around it on its own.
 ///
-/// Sirve para probar de punta a punta, sin iPhone, todo lo que no es óptica: la guía de anillos, el disparo
-/// automático, el modo LiDAR, la escritura de la sesión y el enlace en vivo con ReconStudio.
+/// It serves to test end to end, without an iPhone, everything that isn't optics: the ring guide, the automatic shutter,
+/// LiDAR mode, writing the session and the live link with ReconStudio.
 final class SimulatedCamera: CameraSource, @unchecked Sendable {
     static let photoSize = PixelSize(width: 1200, height: 1600)
     static let previewSize = PixelSize(width: 360, height: 480)
     static let depthSize = PixelSize(width: 192, height: 256)
     static let sectors = 24
-    /// La órbita avanza un sector, se queda quieta y repite: así el disparo automático tiene momentos de calma.
+    /// The orbit advances one sector, holds still and repeats: that gives the automatic shutter calm moments.
     static let holdSeconds = 1.5
     static let moveSeconds = 0.5
 
@@ -34,7 +34,7 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
 
     var hasStereo: Bool { false }
 
-    /// Hace de cámara frontal: misma escena, con la profundidad en disparidad y el desfase que da la real.
+    /// Acts as the front camera: same scene, with depth as disparity and the offset that the real one gives.
     var hasTrueDepth: Bool { true }
     private var front = false
 
@@ -48,7 +48,7 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
             self.front = useTrueDepth
         }
         return CameraConfiguration(
-            depthSupport: useLiDAR || useTrueDepth ? .perPhoto : .none, deviceType: "Simulada", highResDimensions: Self.photoSize,
+            depthSupport: useLiDAR || useTrueDepth ? .perPhoto : .none, deviceType: "Simulated", highResDimensions: Self.photoSize,
             depthShotDimensions: nil, bayerRAWAvailable: false, manualFocus: true, manualExposure: true, isSimulated: true)
     }
 
@@ -74,7 +74,7 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
     func focus(at devicePoint: CGPoint) {}
 
     func lockOptics() async throws -> LockedCameraParameters {
-        LockedCameraParameters(deviceModel: "Simulator", deviceType: "Simulada", lensPosition: 0.6,
+        LockedCameraParameters(deviceModel: "Simulator", deviceType: "Simulated", lensPosition: 0.6,
                                exposureDurationSeconds: 1.0 / 120, iso: 80,
                                whiteBalanceGains: .init(red: 2, green: 1, blue: 1.8), photoDimensions: Self.photoSize)
     }
@@ -89,9 +89,9 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
         lock.withLock { self.ring = ring }
     }
 
-    // MARK: - Órbita
+    // MARK: - Orbit
 
-    /// Elevación de la cámara sobre la mesa para cada anillo (la hoja impide bajar de la horizontal).
+    /// Camera elevation above the table for each ring (the sheet prevents going below horizontal).
     private static func elevation(for ring: CaptureRing) -> Float {
         switch ring {
         case .low: 16
@@ -110,7 +110,7 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
 
     private func orbit(at date: Date = Date()) -> OrbitState {
         let (ring, started, front) = lock.withLock { (self.ring, self.started, self.front) }
-        // Pasada frontal: el usuario simulado va más ligero.
+        // Front pass: the simulated user moves more lightly.
         let hold = front ? 0.6 : Self.holdSeconds, move = front ? 0.3 : Self.moveSeconds
         let cycle = hold + move
         let t = max(0, date.timeIntervalSince(started))
@@ -118,13 +118,13 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
         let moving = phase > hold
         let fraction = moving ? (phase - hold) / move : 0
         let sector = 2 * Double.pi / Double(Self.sectors)
-        // Medio sector de desfase: las paradas caen en el centro de cada sector.
+        // Half a sector of offset: the stops fall at the center of each sector.
         return OrbitState(azimuth: Float((step + fraction + 0.5) * sector), elevation: Self.elevation(for: ring), moving: moving)
     }
 
     func simulatedMotion() -> MotionSnapshot? {
         let o = orbit()
-        let e = Double(-o.elevation) * .pi / 180 // la cámara mira hacia abajo
+        let e = Double(-o.elevation) * .pi / 180 // the camera looks down
         var heading = Double(o.azimuth) * 180 / .pi
         heading = heading.truncatingRemainder(dividingBy: 360)
         return MotionSnapshot(gravity: Vector3(x: 0, y: -cos(e), z: sin(e)), headingDegrees: heading,
@@ -141,7 +141,7 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
         handler(image)
     }
 
-    // MARK: - Captura
+    // MARK: - Capture
 
     func capture(mode: CaptureMode, depthShot: Bool) async throws -> CapturedPhoto {
         let (scene, useLiDAR, front) = lock.withLock { (self.scene, self.useLiDAR, self.front) }
@@ -175,14 +175,14 @@ final class SimulatedCamera: CameraSource, @unchecked Sendable {
     private static func jpeg(_ image: CGImage, focal35: Int) throws -> Data {
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
-            throw CameraError.captureFailed("no se pudo codificar la foto simulada")
+            throw CameraError.captureFailed("couldn't encode the simulated photo")
         }
         CGImageDestinationAddImage(dest, image, [
             kCGImageDestinationLossyCompressionQuality: 0.92,
             kCGImagePropertyExifDictionary: [kCGImagePropertyExifFocalLenIn35mmFilm: focal35],
-            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "scanIT", kCGImagePropertyTIFFModel: "Simulador"],
+            kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFMake: "scanIT", kCGImagePropertyTIFFModel: "Simulator"],
         ] as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { throw CameraError.captureFailed("no se pudo codificar la foto simulada") }
+        guard CGImageDestinationFinalize(dest) else { throw CameraError.captureFailed("couldn't encode the simulated photo") }
         return data as Data
     }
 }

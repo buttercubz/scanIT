@@ -2,19 +2,19 @@ import CryptoKit
 import Foundation
 import Security
 
-/// Con qué demuestra cada equipo que es quien dice: el código de 6 cifras la primera vez, y después una clave larga propia de ese
-/// iPhone y ese Mac.
+/// How each device proves it is who it says it is: the 6-digit code the first time, and afterwards a long key specific to
+/// that iPhone and that Mac.
 ///
-/// El código es corto para poder teclearlo, y por eso adivinable: alguien en la misma Wi‑Fi que se hiciera pasar por el Mac podía
-/// probar el millón de códigos sobre el intento de conexión del iPhone. Ahora solo se usa una vez; en esa primera conexión, ya
-/// cifrada, el Mac le da al iPhone 32 bytes al azar, y a partir de ahí no hay nada que adivinar.
+/// The code is short so that it can be typed, and therefore guessable: someone on the same Wi‑Fi posing as the Mac could
+/// try the million codes against the iPhone's connection attempt. Now it is only used once; in that first connection,
+/// already encrypted, the Mac gives the iPhone 32 random bytes, and from then on there is nothing to guess.
 public struct LinkKey: Codable, Sendable, Equatable {
     public var identity: String
     public var secret: Data
 
     static let codeIdentity = "scanIT"
 
-    /// La sal y la etiqueta fijan la clave a este protocolo: el mismo código usado en otro sitio no produce la misma clave.
+    /// The salt and the label tie the key to this protocol: the same code used elsewhere does not produce the same key.
     public static func code(_ pairingCode: String) -> LinkKey {
         LinkKey(identity: codeIdentity, secret: PairingTLS.key(for: pairingCode).withUnsafeBytes { Data($0) })
     }
@@ -26,15 +26,15 @@ public struct LinkKey: Codable, Sendable, Equatable {
     public var isCode: Bool { identity == Self.codeIdentity }
 }
 
-/// Las claves que ha dado este Mac. El receptor tiene que conocerlas todas antes de escuchar, así que siempre hay unas cuantas de
-/// reserva ya hechas: emparejar un iPhone nuevo es entregarle una de esas, sin reiniciar nada.
+/// The keys this Mac has handed out. The receiver has to know them all before listening, so there are always a few spare
+/// ones already made: pairing a new iPhone means handing it one of those, without restarting anything.
 public final class LinkKeyring: @unchecked Sendable {
     private struct Entry: Codable {
         var key: LinkKey
         var issuedAt: Date?
     }
 
-    /// iPhones que se recuerdan; el más antiguo deja sitio.
+    /// iPhones that are remembered; the oldest one makes room.
     static let maximumDevices = 12
     static let spares = 3
 
@@ -43,8 +43,8 @@ public final class LinkKeyring: @unchecked Sendable {
     private let store: @Sendable (Data) -> Void
 
     /// - Parameters:
-    ///   - saved: lo que se guardó la última vez (`nil`, nada).
-    ///   - store: dónde guardarlo. Son secretos: el Llavero, no un archivo.
+    ///   - saved: what was saved last time (`nil`, nothing).
+    ///   - store: where to save it. They are secrets: the Keychain, not a file.
     public init(saved: Data?, store: @escaping @Sendable (Data) -> Void) {
         entries = saved.flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
         self.store = store
@@ -52,7 +52,7 @@ public final class LinkKeyring: @unchecked Sendable {
 
     private func save() { if let data = try? JSONEncoder().encode(entries) { store(data) } }
 
-    /// Las que tiene que aceptar el receptor (entregadas y de reserva).
+    /// The ones the receiver has to accept (handed out and spare).
     func accepted() -> [LinkKey] {
         lock.withLock {
             let missing = Self.spares - entries.filter { $0.issuedAt == nil }.count
@@ -64,7 +64,7 @@ public final class LinkKeyring: @unchecked Sendable {
         }
     }
 
-    /// Entrega una de reserva. `nil` si no queda ninguna: ese iPhone sigue con el código hasta que el receptor se reinicie.
+    /// Hands out a spare one. `nil` if none is left: that iPhone keeps using the code until the receiver restarts.
     func issue(now: Date = Date()) -> LinkKey? {
         lock.withLock {
             guard let i = entries.firstIndex(where: { $0.issuedAt == nil }) else { return nil }
@@ -80,11 +80,11 @@ public final class LinkKeyring: @unchecked Sendable {
 
     public var deviceCount: Int { lock.withLock { entries.filter { $0.issuedAt != nil }.count } }
 
-    /// Olvida todos los iPhones: tendrán que teclear el código nuevo.
+    /// Forgets all iPhones: they will have to type the new code.
     public func revokeAll() { lock.withLock { entries = []; save() } }
 }
 
-/// Llavero, para las claves del enlace (contraseñas genéricas de este programa).
+/// Keychain, for the link keys (generic passwords of this program).
 public enum LinkKeychain {
     private static func query(_ service: String, _ account: String) -> [CFString: Any] {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account]
@@ -103,13 +103,14 @@ public enum LinkKeychain {
         let change: [CFString: Any] = [kSecValueData: data]
         let status = SecItemUpdate(q as CFDictionary, change as CFDictionary)
         guard status == errSecItemNotFound else { return status == errSecSuccess }
-        // Con el iPhone bloqueado también hace falta: se sigue subiendo.
+        // Also needed with the iPhone locked: uploading continues.
         let add = q.merging(change) { $1 }.merging([kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly]) { $1 }
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 
     #if os(macOS)
-    /// La app lleva la firma de un equipo de desarrollo: la misma en todas sus versiones, y el Llavero la reconoce sin preguntar.
+    /// The app carries the signature of a development team: the same across all its versions, and the Keychain recognizes
+    /// it without asking.
     public static let isTeamSigned: Bool = {
         var me: SecCode?, code: SecStaticCode?, info: CFDictionary?
         guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &code) == errSecSuccess, let code,

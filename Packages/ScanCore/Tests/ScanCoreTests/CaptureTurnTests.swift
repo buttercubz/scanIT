@@ -3,17 +3,18 @@ import simd
 import Testing
 @testable import ScanCore
 
-/// Captura sin rodear la pieza: girarla en el sitio entre pasadas, y distancia según su tamaño.
-@Suite("Captura girando la pieza")
+/// Capture without walking around the part: turning it in place between passes, and distance according to its size.
+@Suite("Capture by turning the part")
 struct CaptureTurnTests {
-    /// Gira puntos del mundo alrededor de la vertical que pasa por `center`, en el sentido del rumbo de la cúpula.
+    /// Rotates world points around the vertical through `center`, in the direction of the dome heading.
     static func turn(_ p: SIMD3<Double>, by degrees: Double, around center: SIMD3<Double>) -> SIMD3<Double> {
         let t = degrees * .pi / 180, d = p - center
         return center + SIMD3(d.x * cos(t) + d.z * sin(t), d.y, -d.x * sin(t) + d.z * cos(t))
     }
 
     @Test func turningTheReachIsTheSameAsTurningTheCameraAroundThePart() {
-        // Girar la pieza +θ y mirar desde el mismo sitio equivale a rodearla −θ: el rumbo del convenio crece al girar.
+        // Turning the part +θ and looking from the same place is equivalent to going around it −θ: the heading in this
+        // convention grows when turning.
         let center = SIMD3<Double>(0, 0, 0), camera = SIMD3<Double>(0, 0.1, 0.4)
         let before = CaptureDome.direction(camera: camera, center: center).azimuthDegrees
         let after = CaptureDome.direction(camera: Self.turn(camera, by: 40, around: center), center: center).azimuthDegrees
@@ -27,15 +28,15 @@ struct CaptureTurnTests {
         var perTurn: [Int] = []
         for k in 0..<3 {
             let pass = dome.reachable(userAzimuth: 30, partRotation: Double(k) * reach.stepDegrees, arcDegrees: reach.arcDegrees, excluding: done)
-            // Todo lo de la pasada cae en el arco alcanzable, con los ids de la cúpula entera.
+            // Everything in the pass falls within the reachable arc, with the ids of the full dome.
             #expect(pass.targets.allSatisfy { abs(CaptureDome.signedAzimuthDelta(from: 30, to: $0.azimuthDegrees)) <= reach.arcDegrees / 2 })
             #expect(pass.targets.allSatisfy { t in dome.target(t.id).map { $0.elevationDegrees == t.elevationDegrees } == true })
             perTurn.append(pass.targets.count)
             done.formUnion(pass.targets.map(\.id))
         }
-        #expect(done.count == dome.targets.count, "tres giros de 120° lo cubren todo")
+        #expect(done.count == dome.targets.count, "three 120° turns cover everything")
         #expect(perTurn.allSatisfy { $0 > 0 } && perTurn[0] > perTurn[2])
-        // Con media vuelta bastan dos giros.
+        // With half a turn, two turns are enough.
         var half: Set<Int> = []
         for k in 0..<2 {
             half.formUnion(dome.reachable(userAzimuth: 200, partRotation: Double(k) * 180, arcDegrees: CaptureDome.Reach.half.arcDegrees,
@@ -54,12 +55,12 @@ struct CaptureTurnTests {
     }
 
     @Test func distanceFitsThePartAndTheClosestFocus() {
-        let fov = 2 * atan(0.5 * 3024 / 2800.0) // lado corto de una foto de 12 MP con focal de ~2800 px
-        // Pieza mediana (Ø 6 × 10 cm): llena el 60 % del lado corto.
+        let fov = 2 * atan(0.5 * 3024 / 2800.0) // short side of a 12 MP photo with a focal length of ~2800 px
+        // Medium part (Ø 6 × 10 cm): fills 60% of the short side.
         let d = CaptureFraming.preferredDistance(radius: 0.03, height: 0.1, fieldOfView: fov)
         #expect(abs(CaptureFraming.fill(radius: 0.03, height: 0.1, distance: d, fieldOfView: fov) - 0.6) < 0.01)
         #expect(CaptureFraming.size(radius: 0.03, height: 0.1) == .medium)
-        // Pieza pequeña: lo que manda es lo más cerca que enfoca (15 cm), no llenar la foto.
+        // Small part: what rules is the closest it can focus (15 cm), not filling the photo.
         let small = CaptureFraming.preferredDistance(radius: 0.01, height: 0.02, fieldOfView: fov, minimumFocus: 0.15)
         #expect(abs(small - 0.165) < 1e-9)
         #expect(CaptureFraming.size(radius: 0.01, height: 0.02) == .small)
@@ -84,8 +85,8 @@ struct CaptureTurnTests {
     }
 
     @Test func laterPassesKeepTheFirstDistance() {
-        // La distancia de la primera foto de la sesión (30 cm) manda desde el primer fotograma de una pasada nueva:
-        // misma distancia, mismo enfoque, misma focal.
+        // The distance of the session's first photo (30 cm) rules from the first frame of a new pass: same distance, same
+        // focus, same focal length.
         var shutter = GuidedShutter(dome: .standard(), center: .zero, referenceDistance: 0.3)
         func hint(at distance: Double, time: Double) -> GuidedShutter.Hint {
             let el = 18.0 * .pi / 180
@@ -100,7 +101,7 @@ struct CaptureTurnTests {
     }
 
     @Test func sheetTurnIsMeasuredInTheDomeConvention() throws {
-        // Marcadores de la hoja colocada en el mundo; la hoja (con la pieza encima) gira 120° en el sentido del rumbo.
+        // Markers of the sheet placed in the world; the sheet (with the part on it) turns 120° in the heading direction.
         var world: [Int: SIMD3<Double>] = [:]
         for m in CalibrationSheet.markers { world[m.id] = SIMD3(m.center.x / 1000, 0, -m.center.y / 1000) + SIMD3(0.2, -0.3, 0.1) }
         let center = SIMD3<Double>(0.2 + 0.1, -0.3, 0.1 + 0.15)

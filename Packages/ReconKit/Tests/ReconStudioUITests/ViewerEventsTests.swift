@@ -2,9 +2,10 @@ import AppKit
 import Testing
 @testable import ReconStudioUI
 
-/// El visor devuelve a su contenedor los eventos que no usa: un clic derecho (y antes, cualquier tecla) agotaba la pila y cerraba la app.
+/// The viewer returns to its container the events it does not use: a right click (and before, any key) exhausted the stack
+/// and closed the app.
 @MainActor
-@Suite("Eventos del visor")
+@Suite("Viewer events")
 struct ViewerEventsTests {
     @Test func noEventLoopsForever() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 300), styleMask: [.titled], backing: .buffered, defer: true)

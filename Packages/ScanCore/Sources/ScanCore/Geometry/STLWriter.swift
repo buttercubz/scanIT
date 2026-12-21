@@ -1,15 +1,15 @@
 import Foundation
 import simd
 
-/// STL binario. El formato no guarda unidades: los slicers asumen milímetros, por eso las coordenadas
-/// en metros de RealityKit se multiplican por 1000 × factor de calibración.
+/// Binary STL. The format does not store units: slicers assume millimeters, so RealityKit's coordinates in meters are
+/// multiplied by 1000 × calibration factor.
 public enum STLWriter {
     public struct Options: Sendable {
-        /// Multiplicador final (metros del modelo → mm: `1000 * factor`).
+        /// Final multiplier (model meters → mm: `1000 * factor`).
         public var scale: Float
-        /// RealityKit usa Y arriba; los slicers usan Z arriba. Gira +90° sobre X: (x, y, z) → (x, −z, y).
+        /// RealityKit uses Y up; slicers use Z up. Rotates +90° about X: (x, y, z) → (x, −z, y).
         public var convertYUpToZUp: Bool
-        /// Centra en XY y apoya la pieza en Z = 0.
+        /// Centers in XY and rests the part on Z = 0.
         public var placeOnBed: Bool
         public var header: String
 
@@ -35,7 +35,7 @@ public enum STLWriter {
     @discardableResult
     public static func writeBinary(mesh: TriangleMesh, to url: URL, options: Options = Options()) throws -> Summary {
         try mesh.validate()
-        // 1. Transformar vértices y calcular límites.
+        // 1. Transform vertices and compute bounds.
         var transformed = mesh.positions.map { p -> SIMD3<Float> in
             let q = options.convertYUpToZUp ? SIMD3(p.x, -p.z, p.y) : p
             return q * options.scale
@@ -54,9 +54,9 @@ public enum STLWriter {
             hi += shift
         }
 
-        // 2. Escribir en bloques para no duplicar en memoria mallas de millones de caras.
-        // Se escribe en un temporal y se sustituye al final: un fallo a medias no destruye la exportación anterior
-        // ni deja un STL truncado con cabecera válida.
+        // 2. Write in blocks so as not to duplicate meshes with millions of faces in memory. It is written to a temporary
+        //    file and swapped in at the end: a failure halfway does not destroy the previous export or leave a truncated
+        //    STL with a valid header.
         let fm = FileManager.default
         let temporary = url.deletingLastPathComponent().appending(path: ".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         fm.createFile(atPath: temporary.path, contents: nil)
@@ -110,14 +110,14 @@ public enum STLWriter {
     }
 }
 
-/// Lector de STL binario (verificación y tests).
+/// Binary STL reader (verification and tests).
 public enum STLReader {
     public static func readBinary(url: URL) throws -> (triangles: [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)], header: String) {
         let data = try Data(contentsOf: url)
-        guard data.count >= 84 else { throw ScanCoreError.malformedMesh("STL demasiado corto") }
+        guard data.count >= 84 else { throw ScanCoreError.malformedMesh("STL too short") }
         let count = data.withUnsafeBytes { Int(UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: 80, as: UInt32.self))) }
         guard data.count == 84 + count * 50 else {
-            throw ScanCoreError.malformedMesh("tamaño STL \(data.count) ≠ 84 + 50 × \(count)")
+            throw ScanCoreError.malformedMesh("STL size \(data.count) ≠ 84 + 50 × \(count)")
         }
         let header = String(decoding: data.prefix(80), as: UTF8.self).trimmingCharacters(in: .controlCharacters)
         var tris: [(SIMD3<Float>, SIMD3<Float>, SIMD3<Float>)] = []

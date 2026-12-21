@@ -2,18 +2,18 @@ import Foundation
 import ScanCore
 import simd
 
-/// Los puntos que midió la profundidad de cada foto (TrueDepth, LiDAR o estéreo), llevados al modelo con la pose de la
-/// foto en la reconstrucción: se ve qué captó el sensor y si cae sobre la malla.
+/// The points measured by each photo's depth (TrueDepth, LiDAR or stereo), brought into the model with the photo's pose in
+/// the reconstruction: it shows what the sensor captured and whether it falls on the mesh.
 public struct DepthPointCloud: Sendable {
-    /// Grupo de color por distancia a la malla.
+    /// Color group by distance to the mesh.
     public enum Band: Int, Sendable, CaseIterable {
-        /// ≤ 1 mm: sobre la superficie.
+        /// ≤ 1 mm: on the surface.
         case onSurface
         /// 1–3 mm.
         case near
         /// 3–8 mm.
         case off
-        /// > 8 mm: lo que no es la pieza (mesa, hoja) o ruido.
+        /// > 8 mm: what is not the part (table, sheet) or noise.
         case background
     }
 
@@ -21,10 +21,10 @@ public struct DepthPointCloud: Sendable {
     public var bands: [Band] = []
     public var shots = 0
     public var sources: [DepthSource] = []
-    /// Factor (metros por unidad del modelo) con que se colocaron los puntos y su diferencia con la escala vigente.
+    /// Factor (meters per model unit) with which the points were placed and its difference from the current scale.
     public var metersPerUnit = 0.0
     public var differenceFromCurrentScale: Double?
-    /// Mediana de la distancia a la malla (mm) de los puntos sobre la pieza (los tres primeros grupos).
+    /// Median distance to the mesh (mm) of the points on the part (the first three groups).
     public var medianDistanceMillimeters: Double?
 
     public func count(_ band: Band) -> Int { bands.filter { $0 == band }.count }
@@ -34,8 +34,8 @@ public enum DepthPoints {
     public static let bandLimitsMillimeters: [Double] = [1, 3, 8]
 
     /// - Parameters:
-    ///   - stride: uno de cada `stride` píxeles del mapa en cada eje (480 × 640 → 80 × 107 con 6).
-    ///   - maxPoints: tope para el visor; si se pasa, se reparte por igual.
+    ///   - stride: one of every `stride` pixels of the map on each axis (480 × 640 → 80 × 107 with 6).
+    ///   - maxPoints: cap for the viewer; if exceeded, points are thinned evenly.
     public static func load(folder: SessionFolder, stride: Int = 6, maxPoints: Int = 120_000) -> DepthPointCloud? {
         guard let manifest = try? folder.readManifest(),
               let raw = try? Data(contentsOf: folder.posesURL),
@@ -45,7 +45,7 @@ public enum DepthPoints {
         let shots = manifest.shots.filter { !$0.excluded && $0.depthFile != nil && $0.intrinsics != nil && poses[$0.index] != nil }
         guard !shots.isEmpty else { return nil }
 
-        // Escala: la que la propia profundidad ajustó (así se ve la forma que midió); si no hay, la vigente.
+        // Scale: the one the depth itself fitted (so the shape it measured is visible); if there is none, the current one.
         let current = manifest.effectiveScale
         let metersPerUnit = manifest.depthScale?.factor ?? current.factor
         guard metersPerUnit > 0 else { return nil }
@@ -54,7 +54,7 @@ public enum DepthPoints {
         let trueDepth = shots.contains { $0.depthSource == .truedepth }
             ? DepthEncodingCheck.trueDepthEncoding(folder: folder, manifest: manifest).encoding : .meters
 
-        // Solo lo que cae cerca de la pieza: su caja con un margen de un 25 % del radio (algo de mesa alrededor).
+        // Only what falls near the part: its box with a margin of 25% of the radius (some table around it).
         let b = mesh.bounds
         let margin = simd_length(b.max - b.min) / 2 * 0.25
         let lo = b.min - SIMD3(repeating: margin), hi = b.max + SIMD3(repeating: margin)
@@ -96,7 +96,7 @@ public enum DepthPoints {
         }
         cloud.sources = DepthSource.allCases.filter(sources.contains)
 
-        // Distancia de cada punto a la malla, en mm de la escala vigente.
+        // Distance from each point to the mesh, in mm of the current scale.
         let grid = ClosestPointGrid(positions: mesh.positions.map(SIMD3<Double>.init), indices: mesh.indices)
         let limit = bandLimitsMillimeters.last! / millimetersPerUnit
         var onPart: [Double] = []

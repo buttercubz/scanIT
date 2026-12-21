@@ -8,18 +8,17 @@ import MetalPerformanceShaders
 import RealityKit
 import ScanCore
 
-/// Convierte cada `ShotRecord` en un `PhotogrammetrySample`:
-/// foto girada a vertical (HEIC/DNG) → BGRA, reducción opcional con MPS Lanczos,
-/// y gravedad, máscara de Vision y profundidad LiDAR si están disponibles y activadas.
+/// Converts each `ShotRecord` into a `PhotogrammetrySample`: photo rotated upright (HEIC/DNG) → BGRA, optional downscaling
+/// with MPS Lanczos, and gravity, Vision mask and LiDAR depth if available and enabled.
 public final class SampleFactory: @unchecked Sendable {
     public struct Options: Sendable, Equatable {
         public var maxLongSide: Int?
         public var useMasks: Bool
         public var useGravity: Bool
         public var useDepth: Bool
-        /// Tomas cuya profundidad se pasa a RealityKit (las métricas); `nil` = todas las que la traigan.
+        /// Shots whose depth is passed to RealityKit (the metric ones); `nil` = all that have it.
         public var depthShots: Set<Int>?
-        /// Cómo vienen los valores de las tomas TrueDepth (`DepthEncodingCheck`): RealityKit los recibe siempre en metros.
+        /// How the values of TrueDepth shots come (`DepthEncodingCheck`): RealityKit always receives them in meters.
         public var trueDepthEncoding: DepthEncoding = .meters
 
         public init(maxLongSide: Int? = nil, useMasks: Bool = false, useGravity: Bool = true, useDepth: Bool = true) {
@@ -43,7 +42,7 @@ public final class SampleFactory: @unchecked Sendable {
     private let lanczos: MPSImageLanczosScale
     private var textureCache: CVMetalTextureCache?
     private let lock = NSLock()
-    /// Aviso cuando la máscara o la profundidad de una foto no se pueden leer (la foto se usa igualmente).
+    /// Warning when a photo's mask or depth cannot be read (the photo is used anyway).
     public var onAuxiliaryFailure: (@Sendable (_ index: Int, _ reason: String) -> Void)?
 
     public init(folder: SessionFolder, options: Options) throws {
@@ -56,15 +55,14 @@ public final class SampleFactory: @unchecked Sendable {
         self.queue = queue
         self.ciContext = CIContext(mtlDevice: device, options: [.cacheIntermediates: false])
         self.lanczos = MPSImageLanczosScale(device: device)
-        // Edad 0 y vaciado tras cada foto: si no, la caché retiene los búferes de 195 MB (foto entera) y 110 MB
-        // (reducida) de las últimas fotos, alrededor de 1 GB fijo durante toda la reconstrucción en un Mac de 24 GB.
+        // Age 0 and a flush after each photo: otherwise, the cache retains the 195 MB (full photo) and 110 MB (downscaled)
+        // buffers of the last photos, about 1 GB held throughout the whole reconstruction on a 24 GB Mac.
         CVMetalTextureCacheCreate(kCFAllocatorDefault, [kCVMetalTextureCacheMaximumTextureAgeKey: 0] as CFDictionary,
                                   device, nil, &textureCache)
     }
 
-    /// Margen que se añade a cada máscara (fracción del lado largo, ~20 px en una foto de 12 MP): que se cuele un poco
-    /// de hoja alrededor no importa; que la máscara se coma un cable o un canto, sí (RealityKit no reconstruye lo que
-    /// queda fuera).
+    /// Margin added to each mask (fraction of the long side, ~20 px in a 12 MP photo): a bit of sheet slipping in around it
+    /// does not matter; the mask eating a cable or an edge does (RealityKit does not reconstruct what is left outside).
     public static let maskDilation = 0.005
 
     public func makeSample(for shot: ShotRecord) throws -> PhotogrammetrySample {
@@ -81,17 +79,18 @@ public final class SampleFactory: @unchecked Sendable {
 
         var sample = PhotogrammetrySample(id: shot.index, image: buffer)
         sample.metadata = metadata(for: url, size: target)
-        // La de las fotos que faltaban no vale: la pieza pudo estar tumbada, y su «abajo» no es el del resto.
+        // That of the photos that were missing does not count: the part may have been lying down, and its "down" is not
+        // that of the rest.
         if options.useGravity, shot.requested != true, let g = shot.cameraGravity {
             sample.gravity = CMAcceleration(x: g.x, y: g.y, z: g.z)
         }
-        // Una máscara o un mapa de profundidad ilegibles no descartan la foto: se usa sin ellos.
+        // An unreadable mask or depth map does not discard the photo: it is used without them.
         if options.useMasks, let mask = shot.maskFile {
             do {
                 sample.objectMask = try AuxiliaryImageIO.readMaskPixelBuffer(from: try folder.resolve(mask), size: target, context: ciContext,
                                                                              dilate: Self.maskDilation)
             } catch {
-                onAuxiliaryFailure?(shot.index, "máscara ilegible (\(error.localizedDescription))")
+                onAuxiliaryFailure?(shot.index, "unreadable mask (\(error.localizedDescription))")
             }
         }
         if options.useDepth, options.depthShots?.contains(shot.index) ?? true, let depth = shot.depthFile {
@@ -99,7 +98,7 @@ public final class SampleFactory: @unchecked Sendable {
                 sample.depthDataMap = try AuxiliaryImageIO.readDepthPixelBuffer(
                     from: try folder.resolve(depth), encoding: DepthEncodingCheck.encoding(of: shot, trueDepth: options.trueDepthEncoding))
             } catch {
-                onAuxiliaryFailure?(shot.index, "profundidad ilegible (\(error.localizedDescription))")
+                onAuxiliaryFailure?(shot.index, "unreadable depth (\(error.localizedDescription))")
             }
         }
         return sample
@@ -111,14 +110,14 @@ public final class SampleFactory: @unchecked Sendable {
         return PixelSize(width: Int((Double(size.width) * s).rounded()), height: Int((Double(size.height) * s).rounded()))
     }
 
-    // MARK: - Decodificación
+    // MARK: - Decoding
 
-    /// Imagen con la orientación EXIF aplicada. Los DNG se revelan sin enfoque artificial
-    /// (el sharpening crea bordes falsos que confunden el emparejamiento de rasgos).
+    /// Image with EXIF orientation applied. DNGs are developed without artificial sharpening (sharpening creates false
+    /// edges that confuse feature matching).
     ///
-    /// Si la foto se va a reducir a la mitad o menos (`maxLongSide`), se decodifica ya submuestreada (1/2, 1/4, 1/8):
-    /// una foto de 48 MP reducida a 1600 px se lee varias veces más rápido que decodificándola entera para luego
-    /// encogerla. Nunca se baja de `maxLongSide`; el último ajuste sigue siendo Lanczos en GPU.
+    /// If the photo is going to be reduced to half or less (`maxLongSide`), it is decoded already subsampled (1/2, 1/4,
+    /// 1/8): a 48 MP photo reduced to 1600 px is read several times faster than by decoding it whole and then shrinking it.
+    /// It never goes below `maxLongSide`; the final adjustment is still Lanczos on the GPU.
     func loadOrientedImage(_ url: URL, maxLongSide: Int? = nil) throws -> CIImage {
         if url.pathExtension.lowercased() == "dng", let raw = CIRAWFilter(imageURL: url) {
             raw.sharpnessAmount = 0
@@ -151,7 +150,7 @@ public final class SampleFactory: @unchecked Sendable {
             kCVPixelBufferMetalCompatibilityKey: true,
         ]
         CVPixelBufferCreate(kCFAllocatorDefault, size.width, size.height, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pb)
-        guard let pb else { throw ScanCoreError.imageDecodingFailed("no se pudo reservar \(size.width)×\(size.height)") }
+        guard let pb else { throw ScanCoreError.imageDecodingFailed("could not allocate \(size.width)×\(size.height)") }
         return pb
     }
 
@@ -162,7 +161,7 @@ public final class SampleFactory: @unchecked Sendable {
         ciContext.render(origin, to: full, bounds: CGRect(x: 0, y: 0, width: size.width, height: size.height), colorSpace: colorSpace)
         guard target != size else { return full }
 
-        // Reducción controlada en GPU: ambos búferes se envuelven como texturas Metal sin copia.
+        // Controlled GPU downscaling: both buffers are wrapped as Metal textures without copying.
         let small = try makeBuffer(target)
         guard let src = texture(for: full), let dst = texture(for: small), let cb = queue.makeCommandBuffer() else {
             throw ScanCoreError.metalUnavailable
@@ -182,8 +181,8 @@ public final class SampleFactory: @unchecked Sendable {
         return cv.flatMap(CVMetalTextureGetTexture)
     }
 
-    /// EXIF/TIFF originales (distancia focal, modelo de cámara) con la orientación ya aplicada y el tamaño final.
-    /// Sin estos metadatos RealityKit no conoce la focal y la alineación empeora.
+    /// Original EXIF/TIFF (focal length, camera model) with the orientation already applied and the final size. Without
+    /// this metadata RealityKit does not know the focal length and alignment gets worse.
     private func metadata(for url: URL, size: PixelSize) -> [String: Any] {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               var props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any] else { return [:] }
@@ -203,13 +202,13 @@ public final class SampleFactory: @unchecked Sendable {
     }
 }
 
-/// Secuencia diferida: cada foto se decodifica cuando RealityKit la pide, así 200 fotos de 48 MP
-/// no viven en memoria a la vez. Las fotos que no se pueden decodificar se saltan y se informan.
+/// Lazy sequence: each photo is decoded when RealityKit asks for it, so 200 photos of 48 MP do not live in memory at once.
+/// Photos that cannot be decoded are skipped and reported.
 public struct LazySampleSequence: Sequence {
     public let factory: SampleFactory
     public let shots: [ShotRecord]
     public let onError: @Sendable (Int, any Error) -> Void
-    /// Se llama por cada foto entregada a RealityKit (para saber cuántas se pudieron leer de verdad).
+    /// Called for each photo delivered to RealityKit (to know how many could actually be read).
     public let onLoaded: (@Sendable (Int) -> Void)?
 
     public init(factory: SampleFactory, shots: [ShotRecord], onLoaded: (@Sendable (Int) -> Void)? = nil,

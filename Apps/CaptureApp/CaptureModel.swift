@@ -7,7 +7,7 @@ import ScanCore
 import UIKit
 import UniformTypeIdentifiers
 
-/// Gravedad, rumbo y quietud del dispositivo, muestreados en el instante del disparo.
+/// Device gravity, heading and stillness, sampled at the instant of the shot.
 final class MotionSampler: @unchecked Sendable {
     private let manager = CMMotionManager()
     private let queue = OperationQueue()
@@ -25,12 +25,12 @@ final class MotionSampler: @unchecked Sendable {
 
     func stop() { manager.stopDeviceMotionUpdates() }
 
-    /// `frontCamera`: se fotografía con la frontal (TrueDepth), que mira por el lado de la pantalla.
+    /// `frontCamera`: photos are taken with the front camera (TrueDepth), which looks out from the screen side.
     func snapshot(frontCamera: Bool = false) -> MotionSnapshot? {
         guard let m = lock.withLock({ latest }) else { return nil }
         let r = m.attitude.rotationMatrix
         let g = SIMD3(m.gravity.x, m.gravity.y, m.gravity.z)
-        // El rumbo no sale de `attitude.yaw`: con el teléfono en vertical ese ángulo no está definido.
+        // The heading does not come from `attitude.yaw`: with the phone upright that angle is undefined.
         guard let h = DeviceHeading.compute(rows: (SIMD3(r.m11, r.m12, r.m13), SIMD3(r.m21, r.m22, r.m23), SIMD3(r.m31, r.m32, r.m33)),
                                             gravity: g, frontCamera: frontCamera) else { return nil }
         let w = m.rotationRate, a = m.userAcceleration
@@ -41,8 +41,8 @@ final class MotionSampler: @unchecked Sendable {
     }
 }
 
-/// Máscaras de la pieza de una en una: dos fotos de 48 MP decodificándose a la vez bastan para que iOS
-/// cierre la app por memoria en un iPhone de 6 GB.
+/// Part masks one at a time: two 48 MP photos decoding at once are enough for iOS to kill the app for memory on a 6 GB
+/// iPhone.
 final class MaskWorker: Sendable {
     struct Job: Sendable {
         var sessionID: UUID
@@ -51,10 +51,10 @@ final class MaskWorker: Sendable {
         var frameSHA: String
         var frameURL: URL
         var maskPath: String
-        /// Dónde se espera la pieza en la foto (captura guiada) y si hay que buscar la hoja.
+        /// Where the part is expected in the photo (guided capture) and whether to look for the sheet.
         var hint = PartSegmenter.Hint()
         var findSheet = false
-        /// Mirar además si la lente está sucia (de paso: la foto ya está decodificada).
+        /// Also check whether the lens is dirty (while at it: the photo is already decoded).
         var checkLens = false
         var front = false
     }
@@ -86,7 +86,7 @@ final class MaskWorker: Sendable {
     func enqueue(_ job: Job) { continuation.yield(job) }
 }
 
-/// Lleva los fotogramas de la vista previa al enlace en vivo, fuera del hilo principal.
+/// Takes the preview frames to the live link, off the main thread.
 final class PreviewRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var link: LiveLink?
@@ -111,11 +111,11 @@ final class PreviewRelay: @unchecked Sendable {
     }
 }
 
-/// Estado de la app de captura.
+/// State of the capture app.
 @MainActor
 @Observable
 final class CaptureModel {
-    // MARK: Cámara
+    // MARK: Camera
     let camera: any CameraSource
     let motion = MotionSampler()
     private let scorer = try? SharpnessScorer(analysisLongSide: 1024)
@@ -123,22 +123,22 @@ final class CaptureModel {
     var cameraError: String?
     let hasLiDAR: Bool
     var useLiDAR: Bool
-    /// Sin LiDAR: profundidad de la cámara doble en el modo manual (para comprobar la escala).
+    /// Without LiDAR: dual-camera depth in manual mode (to check the scale).
     let hasStereo: Bool
     var useStereo: Bool = UserDefaults.standard.bool(forKey: "useStereoDepth") {
         didSet { UserDefaults.standard.set(useStereo, forKey: "useStereoDepth") }
     }
-    /// Cámara frontal de Face ID con su profundidad infrarroja (métrica) en el modo manual.
+    /// Face ID front camera with its infrared (metric) depth in manual mode.
     let hasTrueDepth: Bool
     var useTrueDepth: Bool = UserDefaults.standard.bool(forKey: "useTrueDepth") {
         didSet { UserDefaults.standard.set(useTrueDepth, forKey: "useTrueDepth") }
     }
 
-    /// Fuente de la profundidad de las fotos manuales de ahora.
+    /// Depth source of the current manual photos.
     var activeDepthSource: DepthSource {
         if frontPassActive { return .truedepth }
-        // La elección de la frontal es del modo manual: las fotos de la cúpula son de la cámara trasera.
-        // Las fotos que pide el Mac se hacen con la cámara de siempre, sin profundidad: solo tienen que verse bien.
+        // The choice of the front camera belongs to manual mode: dome photos come from the rear camera. The photos the Mac
+        // asks for are taken with the usual camera, without depth: they only have to look good.
         if requestCapture != nil { return .none }
         if captureStyle == .manual, useTrueDepth && hasTrueDepth { return .truedepth }
         if useLiDAR && hasLiDAR { return .lidar }
@@ -149,10 +149,10 @@ final class CaptureModel {
     var generateMasks = true
     var isLocked = false
     var isCapturing = false
-    /// Vista previa cuando no hay capa de AVFoundation (cámara simulada).
+    /// Preview when there is no AVFoundation layer (simulated camera).
     var simulatedPreview: CGImage?
 
-    // MARK: Sesión en curso
+    // MARK: Current session
     var folder: SessionFolder?
     private(set) var manifest: SessionManifest?
     var ring: CaptureRing = .low {
@@ -160,66 +160,66 @@ final class CaptureModel {
     }
     var message: String?
     var messageIsWarning = false
-    /// Cada cuántas tomas se hace una con profundidad en modo alternado.
+    /// How often a shot with depth is taken in alternating mode.
     var alternatingEvery = 3
     var live: MotionSnapshot?
-    /// Dispara solo cuando el teléfono está quieto en una dirección sin foto.
+    /// Shoots on its own when the phone is still in a direction without a photo.
     var autoShutterEnabled = false {
         didSet { if autoShutterEnabled, !oldValue { autoShutterArmedAt = ProcessInfo.processInfo.systemUptime } }
     }
-    /// Cuándo se activó AUTO. En el disparo libre la primera foto espera unos segundos: al activarlo la cámara
-    /// frontal te mira a ti, y hay que darle tiempo a girar la pantalla hacia la pieza.
+    /// When AUTO was turned on. In free shooting the first photo waits a few seconds: when you turn it on the front camera
+    /// is looking at you, and you need time to turn the screen toward the part.
     private var autoShutterArmedAt: TimeInterval = 0
     static let freeStartDelay: TimeInterval = 3
-    /// Progreso (0…1) de la espera del disparo automático.
+    /// Progress (0…1) of the automatic shot wait.
     var autoShutterProgress = 0.0
     private var autoShutter = AutoShutter()
     private var ringFollower = RingFollower()
     private let selectionHaptic = UISelectionFeedbackGenerator()
     private let warningHaptic = UINotificationFeedbackGenerator()
     private let shotHaptic = UIImpactFeedbackGenerator(style: .rigid)
-    /// Toque suave al entrar en una vista sin foto (disparo libre): es el momento de pararse.
+    /// Soft tap on entering a view without a photo (free shooting): this is the moment to stop.
     private let newViewHaptic = UIImpactFeedbackGenerator(style: .soft)
     private var lastFreeCovered = true
-    /// La cámara configurada es la frontal (TrueDepth).
+    /// The configured camera is the front one (TrueDepth).
     private(set) var cameraIsFront = false
-    /// Ajustes de la última vez que se bloqueó la óptica (para la sesión que se cree después).
+    /// Settings from the last time the optics were locked (for the session created afterwards).
     private var lockedParameters: LockedCameraParameters?
-    /// Direcciones de las fotos de la sesión (rumbo relativo + inclinación) por grupo de anillos, para el disparo libre:
-    /// la pasada volteada ve otra cara de la pieza y el detalle mira de cerca, así que cada uno solo se compara con los suyos.
+    /// Directions of the session's photos (relative heading + tilt) by ring group, for free shooting: the flipped pass sees
+    /// another face of the part and the detail ring looks up close, so each is only compared with its own.
     private var viewDirections: [Int: [SIMD3<Double>]] = [:]
-    /// Las de la frontal aparte: sus vistas no se comparan con las de la cúpula.
+    /// The front camera's ones apart: its views are not compared with the dome's.
     private static func viewGroup(_ ring: CaptureRing, front: Bool) -> Int { (front ? 10 : 0) + (ring == .flipped ? 1 : ring == .detail ? 2 : 0) }
     private var currentViews: [SIMD3<Double>] { viewDirections[Self.viewGroup(ring, front: cameraIsFront), default: []] }
 
-    /// Disparo libre: con TrueDepth, la pantalla mira a la pieza y no se ve. En vez de anillos y sectores, AUTO dispara
-    /// cada vez que el teléfono se para en una vista a más de 20° de todas las fotos hechas (`FreeViews`); el anillo
-    /// sigue la inclinación solo para etiquetar las fotos.
+    /// Free shooting: with TrueDepth, the screen faces the part and cannot be seen. Instead of rings and sectors, AUTO
+    /// shoots every time the phone stops on a view more than 20° away from all the photos taken (`FreeViews`); the ring
+    /// follows the tilt only to label the photos.
     var freeCapture: Bool { frontPassActive || requestCapture == nil && captureStyle == .manual && (cameraIsFront || Self.forceFreeCapture) }
-    /// Pasada TrueDepth dentro de un escaneo guiado: la cámara de fotos (frontal) está abierta y ARKit, parado.
+    /// TrueDepth pass within a guided scan: the photo camera (front) is open and ARKit is stopped.
     private(set) var frontPassActive = false
-    /// Primera foto de la tanda TrueDepth en marcha: al retomar la pasada, el rumbo empieza de cero y las vistas de la tanda
-    /// anterior no se pueden comparar con las nuevas. Contándolas, «Completar TrueDepth» no disparaba nunca.
+    /// First photo of the running TrueDepth batch: when the pass is resumed, the heading starts from zero and the previous
+    /// batch's views cannot be compared with the new ones. Counting them, "Complete TrueDepth" never shot.
     @ObservationIgnored private var frontFirstIndex = 0
-    /// Fotos descartadas al empezar la tanda por no tener la pieza delante.
+    /// Photos discarded at the start of the batch for not having the part in front.
     @ObservationIgnored private var frontMisses = 0
-    /// Fotos que salieron con otra exposición que la bloqueada (en esta pasada).
+    /// Photos that came out with an exposure other than the locked one (in this pass).
     private(set) var exposureLostShots = 0
-    /// Solo para pruebas en el simulador (no tiene TrueDepth): `-forceFreeCapture YES`.
+    /// Only for testing in the simulator (it has no TrueDepth): `-forceFreeCapture YES`.
     static let forceFreeCapture = UserDefaults.standard.bool(forKey: "forceFreeCapture")
-    /// El anillo sigue la inclinación del teléfono (bajo, 45°, superior); volteada y detalle se eligen a mano.
+    /// The ring follows the phone's tilt (low, 45°, top); flipped and detail are chosen by hand.
     var ringFollowsTilt = UserDefaults.standard.object(forKey: "ringFollowsTilt") as? Bool ?? true {
         didSet { UserDefaults.standard.set(ringFollowsTilt, forKey: "ringFollowsTilt") }
     }
-    /// Otra app tiene la cámara (o se paró por calor): no se dispara hasta que vuelva.
+    /// Another app has the camera (or it stopped due to heat): no shooting until it comes back.
     private(set) var cameraInterrupted = false
 
-    // MARK: Hoja de calibración
-    /// La hoja impresa del usuario, con A–B y C–D medidos con calibre. Se mide una vez y viaja con cada escaneo.
+    // MARK: Calibration sheet
+    /// The user's printed sheet, with A–B and C–D measured with calipers. Measured once, it travels with every scan.
     var sheetProfile: CalibrationSheetInfo? = CaptureModel.loadSheetProfile() {
         didSet {
             UserDefaults.standard.set(sheetProfile.flatMap { try? JSONEncoder().encode($0) }, forKey: "sheetProfile")
-            // Una sesión abierta también se beneficia de las medidas nuevas.
+            // An open session also benefits from the new measurements.
             if let folder, var manifest, let sheetProfile, sheetProfile.isMeasured {
                 manifest.calibrationSheet = sheetProfile
                 try? folder.writeManifest(manifest)
@@ -236,7 +236,7 @@ final class CaptureModel {
         UserDefaults.standard.data(forKey: "sheetProfile").flatMap { try? JSONDecoder().decode(CalibrationSheetInfo.self, from: $0) }
     }
 
-    /// Hoja medida y válida.
+    /// Sheet measured and valid.
     var sheetReady: Bool { sheetProfile?.printCheck?.isUsable == true }
     private var sharpnessHistory: [Double] = []
     private var blurryInARow = 0
@@ -248,11 +248,11 @@ final class CaptureModel {
     private var maskWorker: MaskWorker?
     private var maskFailuresInARow = 0
 
-    // MARK: Modo de captura
+    // MARK: Capture mode
     enum CaptureStyle: String, CaseIterable, Identifiable {
-        /// Grabación guiada con ARKit: la app dispara sola en cada punto de la cúpula.
+        /// Guided recording with ARKit: the app shoots on its own at each point of the dome.
         case guided
-        /// Foto a foto con la cámara a 48 MP (o RAW) y anillos elegidos a mano.
+        /// Photo by photo with the camera at 48 MP (or RAW) and rings chosen by hand.
         case manual
         var id: String { rawValue }
     }
@@ -264,21 +264,22 @@ final class CaptureModel {
         }
     }
     let guided = GuidedController()
-    /// Lo que se está usando ahora: las fotos que pide el Mac van con la cámara, sea cual sea el modo elegido.
+    /// What is being used now: the photos the Mac asks for are taken with the camera, whichever mode is chosen.
     var activeStyle: CaptureStyle { requestCapture == nil ? captureStyle : .manual }
 
-    // MARK: Fotos que pide el Mac (ver RequestedPhotos)
-    /// Petición por atender.
+    // MARK: Photos requested by the Mac (see RequestedPhotos)
+    /// Request waiting to be handled.
     var photoOffer: PhotoOffer?
     var requestCapture: RequestCapture?
     @ObservationIgnored var declinedRequest: UUID?
-    /// Las hechas o rechazadas: el Mac puede volver a mandarlas antes de enterarse.
+    /// Those already taken or declined: the Mac may send them again before finding out.
     @ObservationIgnored var answeredRequests: [UUID] = (UserDefaults.standard.stringArray(forKey: "answeredRequests") ?? []).compactMap(UUID.init) {
         didSet { UserDefaults.standard.set(answeredRequests.map(\.uuidString), forKey: "answeredRequests") }
     }
-    /// Se pulsó «Terminar»: la sesión sigue abierta hasta que termine de subir y se empiece otra.
+    /// "Finish" was tapped: the session stays open until it finishes uploading and another one is started.
     private(set) var scanFinished = false
-    /// Último escaneo terminado y lo que el Mac dice de él (procesando, STL listo), aunque ya se escanee otra pieza.
+    /// Last finished scan and what the Mac says about it (processing, STL ready), even if another part is already being
+    /// scanned.
     var lastFinished: (id: UUID, name: String)?
     private(set) var processingNote: String?
     private(set) var processingDone = false
@@ -286,10 +287,10 @@ final class CaptureModel {
     static let sectorsPerRing = 24
     static let ringTargets: [CaptureRing: Int] = [.low: 40, .mid: 48, .high: 32, .flipped: 40]
     static let sessionTarget = 150...200
-    /// Espacio libre mínimo para seguir disparando (una foto de 48 MP con profundidad y máscara ronda los 15 MB).
+    /// Minimum free space to keep shooting (a 48 MP photo with depth and mask is around 15 MB).
     static let minimumFreeBytes: Int64 = 200 * 1024 * 1024
 
-    // MARK: Mac (enlace en vivo y envío)
+    // MARK: Mac (live link and upload)
     enum LinkStatus: Equatable {
         case off
         case searching
@@ -303,9 +304,9 @@ final class CaptureModel {
         didSet {
             UserDefaults.standard.set(pairingCode, forKey: "pairingCode")
             guard pairingCode != oldValue, pairingCode.count == 6 else { return }
-            // Teclear un código es querer emparejar con él, aunque ya hubiera una clave guardada.
+            // Typing a code means wanting to pair with it, even if there was already a saved key.
             codeTypedFor = linkedMacName
-            // Un código distinto del rechazado puede ser el bueno: se vuelve a intentar solo.
+            // A code different from the rejected one may be the right one: it is retried automatically.
             if rejectedPairing != nil || refusedBy != nil {
                 rejectedPairing = nil
                 refusedBy = nil
@@ -313,23 +314,25 @@ final class CaptureModel {
             }
         }
     }
-    /// Mac y código que ese Mac rechazó. Con ellos no se reconecta solo: cada intento fallido cuenta para la pausa
-    /// del Mac, así que reintentar en bucle lo dejaría bloqueado. Tocar el Mac en la lista sí lo intenta. Es por Mac:
-    /// que otro Mac rechace el código no impide volver a conectar con el elegido (antes sí, y para siempre).
+    /// Mac and code that that Mac rejected. It does not reconnect on its own with them: each failed attempt counts toward
+    /// the Mac's pause, so retrying in a loop would leave it locked out. Tapping the Mac in the list does try. It is per
+    /// Mac: another Mac rejecting the code does not prevent connecting to the chosen one again (before, it did, and
+    /// forever).
     private var rejectedPairing: (mac: String, code: String)?
-    /// El Mac elegido rechazó el código que hay escrito ahora mismo.
+    /// The chosen Mac rejected the code that is typed in right now.
     var pairingCodeRejected: Bool { isRejected(mac: linkedMacName) }
 
     private func isRejected(mac: String?) -> Bool {
         guard let rejectedPairing, let mac else { return false }
         return rejectedPairing.mac == mac && rejectedPairing.code == pairingCode
     }
-    // Clave propia que da cada Mac al emparejar, en el Llavero (ver `LinkKey`): el código solo hace falta la primera vez.
+    // Own key that each Mac hands out when pairing, in the Keychain (see `LinkKey`): the code is only needed the first
+    // time. The name of the service must not change: the saved keys would be lost.
     private static let keyService = "dev.scanit.capture.enlace"
-    /// El usuario ha tecleado un código para este Mac: vale más que la clave guardada.
+    /// The user has typed a code for this Mac: it takes precedence over the saved key.
     private var codeTypedFor: String?
-    /// Este Mac no reconoce la clave (se generó un código nuevo en él): hay que volver a teclear el código. No se prueba el código
-    /// guardado por su cuenta: si fuera otro equipo con el mismo nombre, se lo estaríamos dando a adivinar.
+    /// This Mac does not recognize the key (a new code was generated on it): the code has to be typed again. The saved code
+    /// is not tried on its own: if it were another computer with the same name, we would be giving it the code to guess at.
     private(set) var refusedBy: String?
     var needsNewCode: Bool { refusedBy != nil && refusedBy == linkedMacName }
 
@@ -337,7 +340,7 @@ final class CaptureModel {
         LinkKeychain.load(service: keyService, account: mac).flatMap { try? JSONDecoder().decode(LinkKey.self, from: $0) }
     }
 
-    /// Con qué conectar a este Mac: su clave o, si aún no hay, el código.
+    /// What to connect to this Mac with: its key or, if there is none yet, the code.
     func linkKey(for mac: String) -> LinkKey? {
         if codeTypedFor != mac, let saved = Self.savedKey(mac) { return refusedBy == mac ? nil : saved }
         return pairingCode.count == 6 ? .code(pairingCode) : nil
@@ -345,7 +348,7 @@ final class CaptureModel {
 
     func isPaired(with mac: String?) -> Bool { mac.map { codeTypedFor != $0 && refusedBy != $0 && Self.savedKey($0) != nil } ?? false }
 
-    /// Nombre Bonjour del Mac elegido; con él la app se reconecta sola.
+    /// Bonjour name of the chosen Mac; with it the app reconnects on its own.
     var linkedMacName = UserDefaults.standard.string(forKey: "linkedMac") {
         didSet { UserDefaults.standard.set(linkedMacName, forKey: "linkedMac") }
     }
@@ -357,7 +360,7 @@ final class CaptureModel {
     }
     var linkStatus: LinkStatus = .off
     var macFeedback: LiveFeedback?
-    /// La pieza según la vista previa del Mac, con sus colores, y el mapa de lo que falta por fotografiar.
+    /// The part according to the Mac's preview, with its colors, and the map of what is left to photograph.
     var macImage: UIImage?
     var macCoverageImage: UIImage?
     var pendingUploads = 0 { didSet { if (pendingUploads == 0) != (oldValue == 0) { updateIdleTimer() } } }
@@ -369,8 +372,9 @@ final class CaptureModel {
     private var browsingForSheet = false
     private var link: LiveLink?
     private var linkTask: Task<Void, Never>?
-    /// Sesiones por subir al Mac: la abierta y las terminadas que aún no están enteras allí. Se recuerda entre
-    /// arranques: un escaneo terminado llega al Mac aunque la app se cierre antes de acabar de subirlo.
+    /// Sessions waiting to be uploaded to the Mac: the open one and the finished ones that are not yet complete there.
+    /// Remembered across launches: a finished scan reaches the Mac even if the app is closed before it finishes uploading
+    /// it.
     private var syncQueue = SyncQueue.restore(names: UserDefaults.standard.stringArray(forKey: "syncQueue") ?? [],
                                               in: CaptureModel.sessionsRoot) {
         didSet {
@@ -404,7 +408,7 @@ final class CaptureModel {
         guided.model = self
     }
 
-    // MARK: - Arranque
+    // MARK: - Startup
 
     func start() async {
         guard !started else { return }
@@ -419,14 +423,14 @@ final class CaptureModel {
             Task { @MainActor in self?.cameraStatusChanged(status) }
         }
         if captureStyle == .guided { guided.activate() } else { await reconfigureCamera() }
-        // El giroscopio solo hace falta en el modo manual: en el guiado la pose la da ARKit.
+        // The gyroscope is only needed in manual mode: in guided mode ARKit provides the pose.
         if captureStyle == .manual { motion.start() }
         autoConnect()
         watchNetwork()
         UIDevice.current.isBatteryMonitoringEnabled = true
         Task { [weak self] in
             while !Task.isCancelled {
-                // El giro y la inclinación solo mandan en el modo manual y en la pasada TrueDepth; en la cúpula lo lleva ARKit.
+                // Rotation and tilt only matter in manual mode and in the TrueDepth pass; in the dome ARKit handles it.
                 let fast = self?.activeStyle == .manual || self?.freeCapture == true || self?.autoShutterEnabled == true
                 try? await Task.sleep(for: .milliseconds(fast ? 60 : 300))
                 guard let self else { return }
@@ -436,7 +440,7 @@ final class CaptureModel {
         }
     }
 
-    /// Cambia entre la cámara de fotos (manual) y ARKit (guiada): no pueden usar la cámara a la vez.
+    /// Switches between the photo camera (manual) and ARKit (guided): they cannot use the camera at the same time.
     func applyStyle() async {
         guard started else { return }
         switch activeStyle {
@@ -460,9 +464,9 @@ final class CaptureModel {
             say(text, warning: true)
         case .resumed:
             cameraInterrupted = false
-            say("Cámara lista de nuevo")
+            say("Camera ready again")
         case .overheating:
-            say("El iPhone se está calentando: si la cámara se para, déjalo enfriar un momento", warning: true)
+            say("The iPhone is getting hot: if the camera stops, let it cool down for a moment", warning: true)
         }
     }
 
@@ -474,7 +478,7 @@ final class CaptureModel {
             cameraConfig = config
             cameraIsFront = useTrueDepth && hasTrueDepth && !plain
             autoShutter.configuration = freeCapture ? .free() : AutoShutter.Configuration()
-            // Al cambiar de cámara con AUTO ya activo, la primera foto libre también espera.
+            // When switching cameras with AUTO already on, the first free photo also waits.
             autoShutterArmedAt = ProcessInfo.processInfo.systemUptime
             updatePreviewHandler()
             camera.setRing(ring)
@@ -490,21 +494,21 @@ final class CaptureModel {
 
     var depthStrategy: DepthStrategy? {
         guard activeDepthSource != .none, let support = cameraConfig?.depthSupport else { return nil }
-        // TrueDepth: todas las fotos con profundidad (si la cámara no la da a ese tamaño, cambia de formato en cada foto).
+        // TrueDepth: all photos with depth (if the camera does not give it at that size, it changes format on each photo).
         if activeDepthSource == .truedepth, support != .none { return .perPhoto }
         switch support {
         case .none: return nil
-        // El Bayer RAW no lleva profundidad: con RAW siempre se alterna con tomas HEIF con LiDAR.
+        // Bayer RAW carries no depth: with RAW it always alternates with HEIF shots with LiDAR.
         case .perPhoto: return captureMode == .bayerRaw12 ? .alternating : .perPhoto
         case .alternating: return .alternating
         }
     }
 
-    /// Movimiento actual: el de CoreMotion o, en el simulador, el de la cámara simulada.
+    /// Current motion: CoreMotion's or, in the simulator, the simulated camera's.
     private func currentMotion() -> MotionSnapshot? { camera.simulatedMotion() ?? motion.snapshot(frontCamera: cameraIsFront) }
 
-    /// Bucle de ~16 Hz: guía en pantalla, disparo automático y estado hacia el Mac.
-    /// Cada 10 s de escaneo, lo que gasta la app. Se guarda con la siguiente foto y al terminar.
+    /// ~16 Hz loop: on-screen guide, automatic shooting and status to the Mac. Every 10 s of scanning, what the app is
+    /// using. It is saved with the next photo and on finishing.
     private func noteUsage() {
         guard let manifest, !scanFinished else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -534,7 +538,7 @@ final class CaptureModel {
 
     private func tick() {
         let snapshot = currentMotion()
-        // Solo se publica si cambia algo visible: cada asignación redibuja el HUD.
+        // Published only if something visible changes: every assignment redraws the HUD.
         if let s = snapshot {
             if let old = live {
                 let turn = DeviceHeading.relative(s.headingDegrees, to: old.headingDegrees)
@@ -545,7 +549,7 @@ final class CaptureModel {
         } else if live != nil {
             live = nil
         }
-        // Anillo según la inclinación (modo manual): lo marcado coincide con lo que se fotografía.
+        // Ring according to the tilt (manual mode): what is highlighted matches what is being photographed.
         if activeStyle == .manual && ringFollowsTilt || freeCapture, let s = snapshot,
            let next = ringFollower.update(elevation: s.elevationDegrees, time: ProcessInfo.processInfo.systemUptime, current: ring) {
             ring = next
@@ -555,15 +559,17 @@ final class CaptureModel {
             let now = ProcessInfo.processInfo.systemUptime
             let sector: Int?, covered: Bool
             if frontPassActive, s.elevationDegrees > FrontPassGuide.highestLook {
-                // Mirando hacia arriba no está la pieza: es la cara al girar el teléfono para ver la pantalla.
+                // Looking upward there is no part: it is your face while turning the phone to see the screen.
                 sector = nil
                 covered = false
             } else if freeCapture {
-                // El «sector» es el número de fotos: cambia con cada foto guardada, así que no se repite la misma vista
-                // mientras la última aún se guarda. La primera no hace falta hacerla a mano (ni crear antes la sesión).
+                // The "sector" is the number of photos: it changes with every saved photo, so the same view is not repeated
+                // while the last one is still being saved. The first one does not need to be taken by hand (nor the session
+                // created beforehand).
                 let first = frontPassActive ? currentViews.isEmpty : shotCount == 0
                 sector = first && now - autoShutterArmedAt < Self.freeStartDelay ? nil : shotCount
-                // Sin rumbo de referencia solo se dispara la primera (una sesión retomada espera a una foto a mano).
+                // Without a reference heading only the first one is shot (a resumed session waits for a photo taken by
+                // hand).
                 covered = yawReference == nil ? !first
                     : !FreeViews.isNew(FreeViews.direction(yawDegrees: relativeYaw(s.headingDegrees), elevationDegrees: s.elevationDegrees),
                                        among: currentViews,
@@ -589,7 +595,7 @@ final class CaptureModel {
         pushState()
     }
 
-    // MARK: - Sesión
+    // MARK: - Session
 
     private func store(_ manifest: SessionManifest?) {
         self.manifest = manifest
@@ -609,7 +615,7 @@ final class CaptureModel {
         updateIdleTimer()
     }
 
-    /// La pantalla no se apaga mientras se captura o se sube; con el escaneo terminado y ya en el Mac, sí.
+    /// The screen does not turn off while capturing or uploading; once the scan is finished and on the Mac, it does.
     private func updateIdleTimer() {
         UIApplication.shared.isIdleTimerDisabled = isSending || manifest != nil && !(scanFinished && pendingUploads == 0)
     }
@@ -617,19 +623,19 @@ final class CaptureModel {
     func newSession(guided: Bool = false) throws {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH.mm"
-        let name = requestCapture.map { "Fotos para «\($0.request.sessionName)»" } ?? "Pieza \(formatter.string(from: Date()))"
+        let name = requestCapture.map { "Photos for “\($0.request.sessionName)”" } ?? "Part \(formatter.string(from: Date()))"
         let depth = guided ? nil : depthStrategy
         var manifest = SessionManifest(
             name: name, captureMode: captureMode,
             depthSource: depth == nil ? .none : activeDepthSource, depthStrategy: depth,
-            source: "CaptureApp \(UIDevice.current.model)\(guided ? " · guiada" : "")"
+            source: "CaptureApp \(UIDevice.current.model)\(guided ? " · guided" : "")"
         )
         if guided { manifest.guided = GuidedCaptureInfo() }
         if let request = requestCapture?.request { (manifest.complements, manifest.photoRequest) = (request.sessionID, request.id) }
-        // Óptica bloqueada antes de la primera foto (aún sin sesión): sus ajustes también van al escaneo. Sin esto el
-        // Mac no sabía la focal ni el foco de esas fotos (escaneo TrueDepth de las 18.36).
+        // Optics locked before the first photo (still no session): its settings also go into the scan. Without this the Mac
+        // did not know the focal length or focus of those photos (the 18:36 TrueDepth scan).
         if !guided, isLocked, let lockedParameters { manifest.camera = lockedParameters }
-        // Con la hoja medida, el Mac usa estas medidas para la escala (±0,2 %) sin tener que teclearlas allí.
+        // With the sheet measured, the Mac uses these measurements for the scale (±0.2%) without having to type them there.
         if let sheetProfile, sheetReady { manifest.calibrationSheet = sheetProfile }
         let root = Self.sessionsRoot.appending(path: manifest.sessionID.uuidString, directoryHint: .isDirectory)
         folder = try SessionFolder.create(at: root, manifest: manifest)
@@ -643,14 +649,15 @@ final class CaptureModel {
         macCoverageImage = nil
         ring = .low
         scanFinished = false
-        say("Sesión nueva: \(name)")
+        say("New session: \(name)")
     }
 
     func closeSession() {
         let closing = folder
         folder = nil
         if let closing, syncQueue.contains(closing) {
-            // Ya no es la abierta: se comprueba una vez más con el Mac y sale de la cola cuando la tenga entera.
+            // It is no longer the open one: it is checked once more with the Mac and leaves the queue when the Mac has all
+            // of it.
             syncQueue.request(closing)
             runSyncQueue()
         }
@@ -669,7 +676,7 @@ final class CaptureModel {
             params.photoDimensions = captureMode == .heif48 ? (cameraConfig?.highResDimensions ?? params.photoDimensions) : params.photoDimensions
             isLocked = true
             lockedParameters = params
-            // Disparo automático: con exposición larga hay que estar más quieto para que la foto no salga movida.
+            // Automatic shooting: with a long exposure you have to be stiller so the photo does not come out blurry.
             let focalPixels = params.focalLength35mmEquivalent.map {
                 Double($0) / 36 * Double(max(params.photoDimensions.width, params.photoDimensions.height))
             } ?? 0
@@ -679,13 +686,13 @@ final class CaptureModel {
                 autoShutter.configuration = AutoShutter.Configuration()
                 autoShutter.configuration.limitMotionBlur(exposureSeconds: params.exposureDurationSeconds, focalPixels: focalPixels)
             }
-            // Los ajustes del escaneo son los de la cámara trasera: los de la pasada frontal no los pisan.
+            // The scan's settings are the rear camera's: the front pass settings do not overwrite them.
             if let folder, var manifest, !frontPassActive {
                 manifest.camera = params
                 try folder.writeManifest(manifest)
                 store(manifest)
             }
-            if !frontPassActive { say("Óptica bloqueada: foco \(String(format: "%.2f", params.lensPosition)) · 1/\(Int(1 / max(params.exposureDurationSeconds, 0.0001))) s · ISO \(Int(params.iso))") }
+            if !frontPassActive { say("Optics locked: focus \(String(format: "%.2f", params.lensPosition)) · 1/\(Int(1 / max(params.exposureDurationSeconds, 0.0001))) s · ISO \(Int(params.iso))") }
         } catch {
             say(error.localizedDescription, warning: true)
         }
@@ -696,7 +703,7 @@ final class CaptureModel {
         isLocked = false
     }
 
-    // MARK: - Disparo
+    // MARK: - Shutter
 
     var shotCount: Int { manifest?.shots.count ?? 0 }
 
@@ -713,13 +720,13 @@ final class CaptureModel {
         return (try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?.volumeAvailableCapacityForImportantUsage
     }
 
-    /// Disparo con un botón físico (subir o bajar volumen, o el Control de Cámara): pulsarlo mueve el teléfono, así que
-    /// se espera a que se quede quieto (lo mismo que pide AUTO), como mucho 0,8 s, antes de hacer la foto.
+    /// Shot with a physical button (volume up or down, or Camera Control): pressing it moves the phone, so it waits for the
+    /// phone to settle (the same thing AUTO requires), 0.8 s at most, before taking the photo.
     func captureFromHardwareButton() async {
         guard !isCapturing, cameraConfig != nil, !scanFinished else { return }
         let limits = autoShutter.configuration
         let deadline = ProcessInfo.processInfo.systemUptime + 0.8
-        try? await Task.sleep(for: .milliseconds(120)) // el propio clic
+        try? await Task.sleep(for: .milliseconds(120)) // the click itself
         while ProcessInfo.processInfo.systemUptime < deadline {
             if let m = currentMotion(), m.rotationRate <= limits.maxRotationRate, m.acceleration <= limits.maxAcceleration { break }
             try? await Task.sleep(for: .milliseconds(40))
@@ -729,18 +736,18 @@ final class CaptureModel {
 
     func capture() async {
         guard !isCapturing, cameraConfig != nil else { return }
-        guard !cameraInterrupted else { say("La cámara está en pausa: vuelve a scanIT o cierra la otra app", warning: true); return }
+        guard !cameraInterrupted else { say("The camera is paused: return to scanIT or close the other app", warning: true); return }
         isCapturing = true
         let shotsBefore = shotCount
         defer {
             isCapturing = false
-            // Disparo libre: si la foto no llegó a guardarse, la misma vista puede volver a intentarse.
+            // Free shooting: if the photo never got saved, the same view can be tried again.
             if freeCapture, shotCount == shotsBefore { autoShutter.allowRetry() }
         }
         do {
             if let free = Self.freeBytes(), free < Self.minimumFreeBytes {
                 autoShutterEnabled = false
-                say("Queda poco espacio en el iPhone (\(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))): envía o borra sesiones", warning: true)
+                say("Little space left on the iPhone (\(ByteCountFormatter.string(fromByteCount: free, countStyle: .file))): send or delete sessions", warning: true)
                 return
             }
             if folder == nil { try newSession() }
@@ -755,21 +762,22 @@ final class CaptureModel {
             let frontAtShutter = cameraIsFront, passAtShutter = frontPassActive
 
             let photo = try await camera.capture(mode: captureMode, depthShot: wantsDepth)
-            // Con la pantalla hacia la pieza no se ve el visor: en cuanto la foto está hecha se nota en la mano y ya se
-            // puede ir a la siguiente vista (guardarla tarda algo más).
+            // With the screen facing the part the viewfinder cannot be seen: as soon as the photo is taken you feel it in
+            // your hand and can move on to the next view (saving it takes a bit longer).
             if freeCapture { shotHaptic.impactOccurred() }
-            // La sesión pudo cerrarse mientras la cámara procesaba la foto.
+            // The session may have been closed while the camera was processing the photo.
             guard manifest?.sessionID == sessionID else { return }
-            // «Terminar TrueDepth» con una foto a medias: suele ser la cara, y ya no hay cámara frontal que la describa.
+            // "Finish TrueDepth" with a photo half done: it is usually your face, and there is no longer a front camera to
+            // describe it.
             guard frontPassActive == passAtShutter else { return }
             if frontPassActive, !seesPart(photo) { return }
 
-            // QA en vivo con MPS (~1024 px en GPU, unos milisegundos): si sale movida se pide repetirla.
+            // Live QA with MPS (~1024 px on the GPU, a few milliseconds): if it comes out blurry, ask to retake it.
             var softWarning: String?
             if isLocked, let expected = lockedParameters?.exposureDurationSeconds, let actual = photo.exposureSeconds,
                !ExposureLock.holds(lockedSeconds: expected, photoSeconds: actual) {
                 exposureLostShots += 1
-                softWarning = "salió a 1/\(Int((1 / actual).rounded())) s en vez de 1/\(Int((1 / expected).rounded())): se vuelve a bloquear la exposición"
+                softWarning = "came out at 1/\(Int((1 / actual).rounded())) s instead of 1/\(Int((1 / expected).rounded())): locking the exposure again"
             }
             switch sharpnessVerdict(photo) {
             case .retry(let message):
@@ -796,40 +804,40 @@ final class CaptureModel {
             if frontPassActive { guided.frontShotStored(elevationDegrees: shot.pitchDegrees ?? 0, distance: photo.depth?.partDistance()) }
 
             if wantsDepth, shot.depthFile == nil {
-                say("#\(shot.index) guardada, pero sin profundidad \(activeDepthSource.displayName)", warning: true)
+                say("#\(shot.index) saved, but without \(activeDepthSource.displayName) depth", warning: true)
             } else if let softWarning {
-                say("#\(shot.index) guardada: \(softWarning)", warning: true)
+                say("#\(shot.index) saved: \(softWarning)", warning: true)
             } else {
                 say("#\(shot.index) \(ringAtShutter.displayName)\(shot.depthFile != nil ? " + " + activeDepthSource.displayName : "")")
             }
             if UIAccessibility.isVoiceOverRunning {
-                AccessibilityNotification.Announcement("Foto \(shot.index), anillo \(ringAtShutter.displayName)").post()
+                AccessibilityNotification.Announcement("Photo \(shot.index), \(ringAtShutter.displayName) ring").post()
             }
         } catch {
             say(error.localizedDescription, warning: true)
         }
     }
 
-    /// ¿Hay algo a la distancia de la pieza delante de la cámara frontal? La primera foto fija el foco y la exposición de toda la
-    /// tanda: si se hacía antes de apuntar, salían todas enfocadas a la habitación.
+    /// Is there something at the part's distance in front of the front camera? The first photo fixes focus and exposure for
+    /// the whole batch: if it was taken before aiming, all of them came out focused on the room.
     private func seesPart(_ photo: CapturedPhoto) -> Bool {
         let distance = photo.depth?.partDistance()
         if let distance, distance <= FrontPassGuide.farthest { frontMisses = 0; return true }
         let first = currentViews.isEmpty
-        // Sin medida (pieza negra que no devuelve el infrarrojo) no se insiste: a la tercera se da por buena.
+        // Without a measurement (a black part that does not return the infrared) do not insist: the third one is accepted.
         if distance == nil, !first || frontMisses >= 2 { return true }
         frontMisses += 1
         if first { unlockOptics() }
         autoShutter.allowRetry()
-        say(distance == nil ? "No veo la pieza: ponla delante de la pantalla, a un palmo" : "Acércate: la pieza está lejos", warning: true)
+        say(distance == nil ? "I can't see the part: put it in front of the screen, a hand's width away" : "Move closer: the part is far away", warning: true)
         return false
     }
 
     enum SharpnessVerdict: Equatable {
         case ok
-        /// Movida: repetirla (la primera vez).
+        /// Blurry: retake it (the first time).
         case retry(String)
-        /// Dos seguidas poco nítidas: quizá esa vista tiene poca textura de verdad. Se guarda y el Mac decide.
+        /// Two in a row not very sharp: maybe that view really has little texture. It is saved and the Mac decides.
         case soft(String)
     }
 
@@ -840,10 +848,10 @@ final class CaptureModel {
             let percent = variance / sorted[sorted.count / 2] * 100
             if blurryInARow == 0 {
                 blurryInARow = 1
-                return .retry(String(format: "Foto movida o desenfocada (%.0f %% de lo normal): repítela", percent))
+                return .retry(String(format: "Blurry or out-of-focus photo (%.0f%% of normal): retake it", percent))
             }
             blurryInARow = 0
-            return .soft(String(format: "parece poco nítida (%.0f %%); el Mac la revisará", percent))
+            return .soft(String(format: "looks a bit soft (%.0f%%); the Mac will review it", percent))
         }
         sharpnessHistory.append(variance)
         if sharpnessHistory.count > 40 { sharpnessHistory.removeFirst() }
@@ -851,13 +859,13 @@ final class CaptureModel {
         return .ok
     }
 
-    /// Guarda una foto en la sesión abierta (escritura y SHA-256 fuera del hilo principal), la añade al manifest,
-    /// encarga su máscara y la sube al Mac. `nil` si la sesión se cerró mientras tanto.
-    /// - Parameter front: la hizo la cámara frontal (lo de ahora puede haber cambiado mientras se guardaba).
+    /// Saves a photo in the open session (writing and SHA-256 off the main thread), adds it to the manifest, orders its
+    /// mask and uploads it to the Mac. `nil` if the session was closed in the meantime.
+    /// - Parameter front: the front camera took it (the current state may have changed while it was being saved).
     private func storeShot(_ photo: CapturedPhoto, ring: CaptureRing, front: Bool, sessionID: UUID, folder: SessionFolder,
                            configure: (inout ShotRecord) -> Void,
                            update: ((inout SessionManifest) -> Void)? = nil) async throws -> ShotRecord? {
-        // Índice que no se reutiliza aunque se deshaga una toma: ninguna máscara tardía puede acabar en otra foto.
+        // Index that is not reused even if a shot is undone: no late mask can end up on another photo.
         let index = max(lastIssuedIndex + 1, manifest?.nextShotIndex ?? 1)
         lastIssuedIndex = index
         let framePath = "frames/\(SessionFolder.padded(index)).\(photo.fileExtension)"
@@ -875,7 +883,7 @@ final class CaptureModel {
             return (FileHasher.sha256Hex(of: photo.fileData), depthSHA)
         }.value
 
-        // Se relee el manifest actual: una máscara puede haberse añadido mientras tanto.
+        // The current manifest is reread: a mask may have been added in the meantime.
         guard var manifest, manifest.sessionID == sessionID else {
             for url in [frameURL, depthURL].compactMap({ $0 }) { try? FileManager.default.removeItem(at: url) }
             return nil
@@ -889,7 +897,7 @@ final class CaptureModel {
             shot.depthAccuracy = photo.depth?.accuracy
             shot.depthSource = front ? .truedepth : activeDepthSource == .none ? nil : activeDepthSource
         }
-        // También sin mapa: dice que la foto es de la frontal (gravedad y vistas).
+        // Even without a map: it says the photo is from the front camera (gravity and views).
         if front { shot.depthSource = .truedepth }
         configure(&shot)
         manifest.shots.append(shot)
@@ -904,7 +912,7 @@ final class CaptureModel {
         return shot
     }
 
-    // MARK: - Captura guiada
+    // MARK: - Guided capture
 
     func setCameraParameters(_ params: LockedCameraParameters) {
         guard let folder, var manifest else { return }
@@ -926,7 +934,7 @@ final class CaptureModel {
         requestSync()
     }
 
-    /// Tamaño de la pieza ajustado a mano (cúpula): el Mac lo usa para aislar la pieza.
+    /// Part size adjusted by hand (dome): the Mac uses it to isolate the part.
     func updateGuidedSize(pass: Int, radius: Double, height: Double) {
         guard let folder, var manifest, let i = manifest.guided?.passes.firstIndex(where: { $0.id == pass }) else { return }
         manifest.guided?.passes[i].radius = radius
@@ -936,12 +944,12 @@ final class CaptureModel {
         requestSync()
     }
 
-    /// Puntos que se saltaron en la pasada (no se llegaba), para el Mac y el diagnóstico.
-    // MARK: Pasada TrueDepth
+    /// Points skipped in the pass (could not be reached), for the Mac and the diagnosis.
+    // MARK: TrueDepth pass
 
-    /// Abre la cámara frontal en el escaneo abierto (ARKit ya está parado) y empieza a disparar sola.
+    /// Opens the front camera in the open scan (ARKit is already stopped) and starts shooting on its own.
     func enterFrontPass() async throws {
-        guard folder != nil, hasTrueDepth else { throw CameraError.configuration("este iPhone no tiene cámara TrueDepth") }
+        guard folder != nil, hasTrueDepth else { throw CameraError.configuration("this iPhone has no TrueDepth camera") }
         frontPassActive = true
         do {
             cameraConfig = try await camera.configure(useLiDAR: false, useStereo: false, useTrueDepth: true)
@@ -949,7 +957,7 @@ final class CaptureModel {
             exitFrontPass()
             throw error
         }
-        // «Saltar» mientras se abría la cámara: no se deja encendida.
+        // "Skip" while the camera was opening: it is not left on.
         guard frontPassActive else {
             cameraConfig = nil
             camera.stop()
@@ -958,7 +966,7 @@ final class CaptureModel {
         cameraIsFront = true
         isLocked = false
         exposureLostShots = 0
-        // Otra cámara y otra altura: ni la nitidez ni el rumbo de la cúpula sirven de referencia.
+        // Another camera and another height: neither the dome's sharpness nor its heading serve as a reference.
         sharpnessHistory = []
         blurryInARow = 0
         yawReference = nil
@@ -974,7 +982,7 @@ final class CaptureModel {
         camera.start()
     }
 
-    /// Empieza a disparar sola: la primera foto espera a que gires el teléfono.
+    /// It starts shooting on its own: the first photo waits for you to turn the phone around.
     func armFrontPass() {
         autoShutterEnabled = false
         autoShutterEnabled = true
@@ -995,7 +1003,7 @@ final class CaptureModel {
         sharpnessHistory = []
     }
 
-    /// Repetir puntos de la cúpula: sus fotos (movidas) dejan de contar.
+    /// Retake dome points: their (blurry) photos stop counting.
     func discardGuidedShots(pass: Int, targets: Set<Int>) {
         guard let folder, var manifest else { return }
         for i in manifest.shots.indices where manifest.shots[i].arkit?.pass == pass && manifest.shots[i].domeTarget.map(targets.contains) == true {
@@ -1024,15 +1032,15 @@ final class CaptureModel {
     }
 
     func storeGuidedShot(_ shot: GuidedShot, target: Int, view: ViewDirection, ring: CaptureRing, pass: Int, photoSize: PixelSize?) async throws {
-        guard let folder, let sessionID = manifest?.sessionID else { throw CameraError.captureFailed("no hay ningún escaneo abierto") }
+        guard let folder, let sessionID = manifest?.sessionID else { throw CameraError.captureFailed("no scan is open") }
         if let free = Self.freeBytes(), free < Self.minimumFreeBytes {
-            throw CameraError.captureFailed("queda poco espacio en el iPhone: envía o borra sesiones")
+            throw CameraError.captureFailed("little space left on the iPhone: send or delete sessions")
         }
         let stored = try await storeShot(shot.photo, ring: ring, front: false, sessionID: sessionID, folder: folder, configure: { s in
             s.arkit = ARKitShotPose(pass: pass, position: shot.position.vector3, forward: shot.forward.vector3,
                                     transform: shot.transform.array, tracking: shot.tracking)
             s.domeTarget = target
-            // Rumbo alrededor de la pieza y picado de la cámara, como en la captura manual.
+            // Heading around the part and downward angle of the camera, as in manual capture.
             s.yawDegrees = view.azimuthDegrees
             s.pitchDegrees = -view.elevationDegrees
         }, update: { m in
@@ -1042,10 +1050,10 @@ final class CaptureModel {
                 m.guided?.passes[i].capturedTargets.append(target)
             }
         })
-        guard stored != nil else { throw CameraError.captureFailed("el escaneo se cerró") }
+        guard stored != nil else { throw CameraError.captureFailed("the scan was closed") }
     }
 
-    /// Ejes ópticos de las fotos de una pasada (para afinar dónde está la pieza).
+    /// Optical axes of the photos of one pass (to refine where the part is).
     func guidedRays(pass: Int) -> [(origin: SIMD3<Double>, direction: SIMD3<Double>)] {
         (manifest?.shots ?? []).compactMap { s in
             guard let a = s.arkit, a.pass == pass else { return nil }
@@ -1053,16 +1061,16 @@ final class CaptureModel {
         }
     }
 
-    /// Fotogramas de la captura guiada hacia el Mac (la codificación JPEG va fuera del hilo principal).
+    /// Guided capture frames to the Mac (JPEG encoding happens off the main thread).
     func relayPreview(_ image: CGImage) {
         guard link != nil else { return }
         let relay = previewRelay
         Task.detached(priority: .utility) { relay.submit(image) }
     }
 
-    // MARK: - Terminar o descartar
+    // MARK: - Finish or discard
 
-    /// «Terminar»: marca la captura como completa (el Mac la procesa solo) y la sube.
+    /// "Finish": marks the capture as complete (the Mac processes it on its own) and uploads it.
     func finishScan() {
         guard let folder, var manifest else { return }
         manifest.captureFinishedAt = Date()
@@ -1076,18 +1084,18 @@ final class CaptureModel {
         processingNote = nil
         processingDone = false
         if case .connected = linkStatus {
-            say("Escaneo terminado: el Mac lo procesará y te avisará con el STL")
+            say("Scan finished: the Mac will process it and notify you with the STL")
         } else if liveLinkEnabled, let mac = linkedMacName {
-            say("Escaneo terminado: se subirá a «\(mac)» en cuanto esté a la vista, y lo procesará solo")
+            say("Scan finished: it will upload to “\(mac)” as soon as it's in sight, and the Mac will process it on its own")
         } else {
-            say("Escaneo terminado. Envíalo al Mac desde Sesiones cuando lo tengas a mano")
+            say("Scan finished. Send it to the Mac from Sessions when you have it at hand")
         }
         pushState(force: true)
         requestSync()
     }
 
-    /// Un escaneo que se quedó a medias porque la app se cerró: se marca como terminado (el Mac no procesa los que no lo están)
-    /// y se sube.
+    /// A scan left half done because the app was closed: it is marked as finished (the Mac does not process unfinished
+    /// ones) and uploaded.
     func finishOrphan(_ orphan: SessionFolder) -> Bool {
         guard orphan != folder, (try? orphan.updateManifest { $0.captureFinishedAt = $0.shots.map(\.capturedAt).max() ?? Date() }) != nil else { return false }
         syncQueue.request(orphan)
@@ -1095,17 +1103,17 @@ final class CaptureModel {
         return true
     }
 
-    /// «Nuevo escaneo» tras terminar: libera la sesión.
+    /// "New scan" after finishing: releases the session.
     func startNewScan() {
         closeSession()
-        // Entre un escaneo y otro se toca el teléfono: se vuelve a mirar.
+        // Between one scan and the next the phone gets handled: check again.
         rearLens = LensCheck()
         frontLens = LensCheck()
         guided.reset()
-        say("Listo para otra pieza")
+        say("Ready for another part")
     }
 
-    /// «Cancelar escaneo»: borra las fotos del iPhone y le pide al Mac que mande su copia a la Papelera.
+    /// "Cancel scan": deletes the photos from the iPhone and asks the Mac to move its copy to the Trash.
     func cancelScan() {
         guard let folder, let manifest else { closeSession(); return }
         let name = manifest.name
@@ -1113,7 +1121,7 @@ final class CaptureModel {
         if let link, case .connected = linkStatus {
             var state = captureState
             state.cancelled = true
-            // Primero se corta la subida: un archivo tardío recrearía en el Mac la carpeta que va a la Papelera.
+            // The upload is cut first: a late file would recreate on the Mac the folder that is going to the Trash.
             Task {
                 await link.dropFileLane()
                 try? await link.send(state: state)
@@ -1122,7 +1130,7 @@ final class CaptureModel {
         if lastFinished?.id == manifest.sessionID { lastFinished = nil; processingNote = nil }
         closeSession()
         try? FileManager.default.removeItem(at: folder.root)
-        say("Escaneo «\(name)» descartado")
+        say("Scan “\(name)” discarded")
     }
 
     private func sharpness(of photo: CapturedPhoto) -> Double? {
@@ -1140,8 +1148,8 @@ final class CaptureModel {
                 await self?.maskFinished(job, result)
             })
         }
-        // En la captura guiada se sabe dónde está la pieza (el cilindro que se midió al empezar, visto desde la pose de
-        // ARKit de esta foto): Vision mira solo alrededor y la hoja queda como fondo.
+        // In guided capture the location of the part is known (the cylinder measured at the start, seen from this photo's
+        // ARKit pose): Vision only looks around it and the sheet stays as background.
         var hint = PartSegmenter.Hint()
         if let pose = shot.arkit, let pass = manifest?.guided?.passes.first(where: { $0.id == pose.pass }) {
             hint.region = ShotCamera(shot: shot)?.region(for: pass)
@@ -1153,24 +1161,24 @@ final class CaptureModel {
                                   checkLens: (shot.isFrontCamera ? frontLens : rearLens).isDue(shot.index), front: shot.isFrontCamera))
     }
 
-    // MARK: Lente sucia
+    // MARK: Dirty lens
 
     private(set) var rearLens = LensCheck()
     private(set) var frontLens = LensCheck()
 
-    /// Aviso que se enseña mientras la lente de la cámara en uso siga sucia.
+    /// Notice shown while the lens of the camera in use is still dirty.
     var lensWarning: String? {
-        if cameraIsFront { return frontLens.isDirty ? "Parece que la cámara frontal está sucia: límpiala con un paño suave" : nil }
-        return rearLens.isDirty ? "Parece que la lente está sucia: límpiala con un paño suave" : nil
+        if cameraIsFront { return frontLens.isDirty ? "The front camera looks dirty: wipe it with a soft cloth" : nil }
+        return rearLens.isDirty ? "The lens looks dirty: wipe it with a soft cloth" : nil
     }
 
-    /// Una lectura del detector, de una foto (`sessionID`) o del visor mientras se apunta.
+    /// One reading from the detector, from a photo (`sessionID`) or from the viewfinder while aiming.
     func lensRead(_ confidence: Float, front: Bool, sessionID: UUID? = nil) {
         if let sessionID, sessionID != manifest?.sessionID { return }
         let change = front ? frontLens.add(confidence) : rearLens.add(confidence)
         guard change == .dirty, let text = lensWarning else { return }
         warningHaptic.notificationOccurred(.warning)
-        // Con la pantalla hacia la pieza no se puede leer: se dice.
+        // With the screen facing the part it cannot be read: it is spoken.
         if frontPassActive { guided.speak(text) }
         if UIAccessibility.isVoiceOverRunning { AccessibilityNotification.Announcement(text).post() }
     }
@@ -1178,18 +1186,18 @@ final class CaptureModel {
     private func maskFinished(_ job: MaskWorker.Job, _ result: Result<String?, any Error>) {
         switch result {
         case .failure(let error):
-            // Vision no siempre está disponible (p. ej. en el simulador): tras dos fallos seguidos se desactivan
-            // las máscaras en vez de avisar en cada foto. No son imprescindibles: el Mac recorta por su cuenta.
+            // Vision is not always available (e.g. in the simulator): after two failures in a row, masks are turned off
+            // instead of warning on every photo. They are not essential: the Mac crops on its own.
             maskFailuresInARow += 1
             if maskFailuresInARow == 2, generateMasks {
                 generateMasks = false
-                say("Máscaras desactivadas: Vision no está disponible aquí (\(error.localizedDescription))", warning: true)
+                say("Masks turned off: Vision isn't available here (\(error.localizedDescription))", warning: true)
             }
         case .success(nil):
             maskFailuresInARow = 0
         case .success(let sha?):
             maskFailuresInARow = 0
-            // La máscara es de esta foto solo si índice y contenido coinciden (la toma pudo deshacerse).
+            // The mask belongs to this photo only if index and content match (the shot may have been undone).
             func attach(_ m: inout SessionManifest) -> Bool {
                 guard let i = m.shots.firstIndex(where: { $0.index == job.index && $0.sha256 == job.frameSHA }) else { return false }
                 m.shots[i].maskFile = job.maskPath
@@ -1205,7 +1213,7 @@ final class CaptureModel {
                     requestSync()
                 }
             } else {
-                // La sesión ya no es la que está abierta: nadie más escribe su manifest.
+                // The session is no longer the open one: nobody else writes its manifest.
                 try? job.folder.updateManifest { attached = attach(&$0) }
             }
             if !attached, let url = try? job.folder.resolve(job.maskPath) { try? FileManager.default.removeItem(at: url) }
@@ -1221,12 +1229,12 @@ final class CaptureModel {
         try? folder.writeManifest(manifest)
         store(manifest)
         autoShutter.allowRetry()
-        say("Toma #\(last.index) eliminada")
+        say("Shot #\(last.index) removed")
         pushState(force: true)
         requestSync()
     }
 
-    // MARK: - Cobertura
+    // MARK: - Coverage
 
     func relativeYaw(_ heading: Double) -> Double {
         guard let ref = yawReference else { return 0 }
@@ -1242,7 +1250,7 @@ final class CaptureModel {
 
     func count(_ ring: CaptureRing) -> Int { ringCounts[ring, default: 0] }
 
-    /// Anillo sugerido por la inclinación actual del teléfono.
+    /// Ring suggested by the current tilt of the phone.
     var suggestedRing: CaptureRing? {
         guard let e = live?.elevationDegrees else { return nil }
         if ring == .flipped || ring == .detail { return nil }
@@ -1254,17 +1262,17 @@ final class CaptureModel {
     func say(_ text: String, warning: Bool = false) {
         message = text
         messageIsWarning = warning
-        // Con la pantalla hacia la pieza un aviso escrito no lo ve nadie.
+        // With the screen facing the part, nobody sees a written notice.
         if warning, frontPassActive { guided.speak(text) }
     }
 
     func clearMessage() { message = nil; messageIsWarning = false }
 
-    // MARK: - Enlace en vivo con el Mac
+    // MARK: - Live link with the Mac
 
-    /// La cámara real solo entrega fotogramas mientras hay un Mac enlazado; la simulada, siempre (es la vista previa).
+    /// The real camera only delivers frames while a Mac is linked; the simulated one, always (it is the preview).
     private func updatePreviewHandler() {
-        // En la captura guiada los fotogramas los manda ARKit (`relayPreview`).
+        // In guided capture ARKit sends the frames (`relayPreview`).
         guard activeStyle == .manual || frontPassActive else { camera.setPreviewHandler(nil); return }
         let simulated = cameraConfig?.isSimulated == true
         guard simulated || link != nil else {
@@ -1296,7 +1304,7 @@ final class CaptureModel {
 
     func stopBrowsing(forSheet: Bool = false) {
         if forSheet { browsingForSheet = false }
-        // Con un Mac elegido se sigue buscando para reconectar sola; si no, solo mientras la hoja está abierta.
+        // With a Mac chosen, keep searching to reconnect automatically; otherwise, only while the sheet is open.
         guard !browsingForSheet, !(liveLinkEnabled && linkedMacName != nil) else { return }
         browser?.cancel()
         browser = nil
@@ -1308,7 +1316,7 @@ final class CaptureModel {
         return "\(result.endpoint)"
     }
 
-    /// Conecta con el Mac recordado en cuanto aparece en la red.
+    /// Connects to the remembered Mac as soon as it appears on the network.
     private func autoConnect() {
         guard liveLinkEnabled, let name = linkedMacName, link == nil, let key = linkKey(for: name),
               !(key.isCode && isRejected(mac: name)) else { return }
@@ -1347,15 +1355,16 @@ final class CaptureModel {
             self.previewRelay.setLink(link)
             self.updatePreviewHandler()
             self.pushState(force: true)
-            // Tras reconectar se repasa todo lo pendiente: el Mac pudo perder algo y hay escaneos que esperaban.
+            // After reconnecting, everything pending is gone over: the Mac may have lost something and there are scans that
+            // were waiting.
             self.syncQueue.requestAll()
             self.requestSync()
             for await feedback in link.feedback { self.apply(feedback) }
-            self.linkEnded(link, reason: "Se perdió el enlace con el Mac", retry: true)
+            self.linkEnded(link, reason: "Lost the link to the Mac", retry: true)
         }
     }
 
-    /// Intentos seguidos de recuperar el enlace, y desde cuándo aguanta el actual.
+    /// Consecutive attempts to recover the link, and since when the current one has held.
     @ObservationIgnored private var reconnects = 0
     @ObservationIgnored private var connectedAt: Date?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
@@ -1366,7 +1375,8 @@ final class CaptureModel {
         previewRelay.setLink(nil)
         updatePreviewHandler()
         stopSyncQueue()
-        // Si llevaba un rato bien, es un corte suelto: se vuelve casi al momento. Si no, cada vez se espera un poco más.
+        // If it had been fine for a while, it is an isolated drop: it comes back almost immediately. Otherwise, each time
+        // it waits a bit longer.
         if let connectedAt, Date().timeIntervalSince(connectedAt) > 10 { reconnects = 0 }
         connectedAt = nil
         guard retry, liveLinkEnabled else { linkStatus = .failed(reason); return }
@@ -1379,10 +1389,10 @@ final class CaptureModel {
         }
     }
 
-    /// Vuelve la app a primer plano o vuelve la red: no se espera al siguiente intento.
+    /// The app comes back to the foreground or the network returns: do not wait for the next attempt.
     func linkMayBeBack() {
         guard started, liveLinkEnabled, linkedMacName != nil, link == nil else { return }
-        // Tras un rato suspendida, la lista de Macs a la vista puede ser vieja: se busca de nuevo.
+        // After being suspended for a while, the list of Macs in sight may be stale: search again.
         browser?.cancel()
         browser = nil
         browserResults = []
@@ -1423,13 +1433,13 @@ final class CaptureModel {
     }
 
     private func apply(_ feedback: LiveLink.Feedback) {
-        // Lo que el Mac dice del último escaneo terminado sigue llegando mientras lo procesa.
+        // What the Mac says about the last finished scan keeps arriving while it processes it.
         if let id = feedback.info.sessionID, let finished = lastFinished, id == finished.id, let status = feedback.info.status {
-            processingNote = "«\(finished.name)»: \(status)"
-            processingDone = status.hasPrefix("STL listo")
+            processingNote = "“\(finished.name)”: \(status)"
+            processingDone = status.hasPrefix("STL ready")
             if id != manifest?.sessionID { return }
         }
-        // Del resto, solo interesa lo que dice de la sesión abierta.
+        // Of the rest, only what it says about the open session matters.
         if let id = feedback.info.sessionID, id != manifest?.sessionID { return }
         macFeedback = feedback.info
         if let data = feedback.image {
@@ -1457,7 +1467,7 @@ final class CaptureModel {
 
     private var guidedActive: Bool { activeStyle == .guided && guided.shutter != nil && !frontPassActive }
 
-    /// Manda el estado al Mac si ha cambiado (como mucho ~3 veces por segundo).
+    /// Sends the status to the Mac if it has changed (at most ~3 times per second).
     func pushState(force: Bool = false) {
         guard let link, case .connected = linkStatus else { return }
         let state = captureState
@@ -1467,10 +1477,11 @@ final class CaptureModel {
         Task { try? await link.send(state: state) }
     }
 
-    /// Anota que la sesión abierta tiene algo nuevo para el Mac y arranca la subida si no está en marcha.
+    /// Notes that the open session has something new for the Mac and starts the upload if it is not running.
     ///
-    /// Nunca corta una subida en curso (antes, cada foto nueva cancelaba la anterior a medio archivo): la tarea de
-    /// subida recoge lo anotado al acabar. Sube de una sesión en una, en orden, y la que falla pasa al final.
+    /// It never cuts an upload in progress (before, every new photo cancelled the previous one mid-file): the upload task
+    /// picks up what was noted when it finishes. It uploads one session at a time, in order, and the one that fails goes to
+    /// the back.
     func requestSync() {
         if let folder { syncQueue.request(folder) }
         runSyncQueue()
@@ -1480,8 +1491,8 @@ final class CaptureModel {
         guard syncWorker == nil, let link, case .connected = linkStatus, syncQueue.hasWork else { return }
         let id = UUID()
         syncWorkerID = id
-        // Bloquear el iPhone nada más terminar cortaba la subida: se pide el rato que da iOS para acabarla.
-        let background = UIApplication.shared.beginBackgroundTask(withName: "Subir al Mac")
+        // Locking the iPhone right after finishing cut the upload: ask iOS for the time it grants to finish it.
+        let background = UIApplication.shared.beginBackgroundTask(withName: "Upload to the Mac")
         syncWorker = Task { [weak self] in
             defer { if background != .invalid { UIApplication.shared.endBackgroundTask(background) } }
             var delay = 2.0
@@ -1512,20 +1523,20 @@ final class CaptureModel {
         syncWorkerID = UUID()
     }
 
-    // MARK: - Envío manual de una sesión guardada
+    // MARK: - Manual upload of a saved session
 
     func send(_ folder: SessionFolder, to result: NWBrowser.Result) {
         guard !isSending else { return }
         if syncQueue.contains(folder), case .connected = linkStatus {
-            // El enlace en vivo ya la está subiendo: un segundo envío a la vez escribiría los mismos archivos.
+            // The live link is already uploading it: a second upload at the same time would write the same files.
             sendStatus = folder == self.folder && pendingUploads > 0
-                ? "Esta sesión se está sincronizando en vivo: faltan \(pendingUploads) archivos"
-                : "El enlace en vivo ya la está subiendo al Mac"
+                ? "This session is syncing live: \(pendingUploads) files left"
+                : "The live link is already uploading it to the Mac"
             return
         }
         isSending = true
         sendingFolder = folder
-        sendStatus = "Conectando con \(Self.name(of: result))…"
+        sendStatus = "Connecting to \(Self.name(of: result))…"
         sendProgress = nil
         UIApplication.shared.isIdleTimerDisabled = true
         guard let key = linkKey(for: Self.name(of: result)) else { isSending = false; return }
@@ -1534,18 +1545,18 @@ final class CaptureModel {
             Task { @MainActor in
                 guard let self, self.isSending else { return }
                 self.sendProgress = p
-                self.sendStatus = "Enviando \(p.filesDone)/\(p.totalFiles) archivos"
+                self.sendStatus = "Sending \(p.filesDone)/\(p.totalFiles) files"
             }
         }
         sendTask = Task { [weak self] in
             let status: String
             do {
                 try await TransferClient.send(folder: folder, to: result.endpoint, key: key, deviceName: device, progress: report)
-                status = "Enviado y verificado (SHA-256) ✓"
+                status = "Sent and verified (SHA-256) ✓"
             } catch is CancellationError {
-                status = "Envío cancelado; se reanudará donde quedó"
+                status = "Upload cancelled; it will resume where it left off"
             } catch {
-                status = Task.isCancelled ? "Envío cancelado; se reanudará donde quedó" : error.localizedDescription
+                status = Task.isCancelled ? "Upload cancelled; it will resume where it left off" : error.localizedDescription
             }
             guard let self else { return }
             self.isSending = false
@@ -1556,11 +1567,11 @@ final class CaptureModel {
 
     func cancelSend() { sendTask?.cancel() }
 
-    // MARK: - Sesiones guardadas
+    // MARK: - Saved sessions
 
     func savedSessions() -> [(SessionFolder, SessionManifest)] { Self.loadSessions(root: Self.sessionsRoot) }
 
-    /// Lee todos los `session.json` (con fotos, cientos de KB cada uno): mejor fuera del hilo principal.
+    /// Reads all the `session.json` files (with photos, hundreds of KB each): better off the main thread.
     func savedSessionsAsync() async -> [(SessionFolder, SessionManifest)] {
         let root = Self.sessionsRoot
         return await Task.detached(priority: .userInitiated) { Self.loadSessions(root: root) }.value
@@ -1576,8 +1587,8 @@ final class CaptureModel {
         .sorted { $0.1.createdAt > $1.1.createdAt }
     }
 
-    /// Borra el escaneo del iPhone (las fotos, para siempre). La copia del Mac no se toca.
-    /// Si es el abierto, se cierra como con «Nuevo escaneo», también a mitad de captura.
+    /// Deletes the scan from the iPhone (the photos, for good). The Mac's copy is not touched. If it is the open one, it is
+    /// closed as with "New scan", also mid-capture.
     func delete(_ folder: SessionFolder) {
         if isSending, sendingFolder == folder { cancelSend() }
         syncQueue.remove(folder)
@@ -1593,6 +1604,6 @@ final class CaptureModel {
         for f in folders { delete(f) }
     }
 
-    /// Aún no está entero en el Mac (el enlace en vivo lo tiene en cola): borrarlo ahora perdería lo que falta.
+    /// It is not yet complete on the Mac (the live link has it queued): deleting it now would lose what is missing.
     func isPendingUpload(_ folder: SessionFolder) -> Bool { syncQueue.contains(folder) }
 }

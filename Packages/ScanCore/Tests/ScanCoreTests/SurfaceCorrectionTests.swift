@@ -3,22 +3,22 @@ import simd
 import Testing
 @testable import ScanCore
 
-@Suite("Corrección de superficie: desplazamiento, ajuste de rasgos y cotas")
+@Suite("Surface correction: offset, feature fitting and dimensions")
 struct SurfaceCorrectionTests {
-    // MARK: - Mallas de prueba
+    // MARK: - Test meshes
 
-    /// Caja subdividida en celdas de `cell`, con los vértices de las aristas compartidos.
+    /// Box subdivided into cells of `cell`, with the edge vertices shared.
     static func weldedGridBox(_ size: SIMD3<Double>, cell: Double = 2) -> TriangleMesh {
         MeshAnalyzer.welded(rawGridBox(size, cell: cell), tolerance: 1e-4)
     }
 
-    /// Caja subdividida con los vértices repetidos en cada cara (como un STL sin indexar en las aristas).
+    /// Subdivided box with the vertices repeated on each face (like an STL not indexed at the edges).
     static func rawGridBox(_ size: SIMD3<Double>, cell: Double = 2) -> TriangleMesh {
-        var rng = SystemRandomNumberGenerator() // sin ruido: no se usa de verdad
+        var rng = SystemRandomNumberGenerator() // no noise: not really used
         return MeshDiagnosticsTests.gridBox(size: size, cell: cell, rng: &rng)
     }
 
-    /// Ruido uniforme en [−amplitude, amplitude] por coordenada, reproducible.
+    /// Uniform noise in [−amplitude, amplitude] per coordinate, reproducible.
     static func jittered(_ mesh: TriangleMesh, amplitude: Float, seed: UInt64) -> TriangleMesh {
         var rng = SplitMix(seed: seed)
         var m = mesh
@@ -29,7 +29,7 @@ struct SurfaceCorrectionTests {
         return m
     }
 
-    /// Icosaedro subdividido y proyectado a la esfera, normales hacia fuera.
+    /// Icosahedron subdivided and projected onto the sphere, normals outward.
     static func icosphere(radius: Float, subdivisions: Int) -> TriangleMesh {
         let t = Float((1 + 5.0.squareRoot()) / 2)
         var positions: [SIMD3<Float>] = [
@@ -57,9 +57,9 @@ struct SurfaceCorrectionTests {
         return TriangleMesh(positions: positions.map { $0 * radius }, indices: faces.flatMap { [$0.x, $0.y, $0.z] })
     }
 
-    /// Placa cuadrada de `side` × `side` × `thickness` centrada en el origen con un agujero pasante de eje z y radio
-    /// `radius`. Las caras de arriba y abajo son una corona entre el círculo y el cuadrado (cada segmento del círculo
-    /// mira a un punto del cuadrado en el mismo ángulo; las esquinas caen en segmentos). Cerrada y orientada hacia fuera.
+    /// Square plate of `side` × `side` × `thickness` centered at the origin with a through hole along the z axis of radius
+    /// `radius`. The top and bottom faces are a ring between the circle and the square (each circle segment points to a
+    /// point of the square at the same angle; the corners fall on segments). Closed and oriented outward.
     static func plateWithHole(side: Double = 40, thickness: Double = 6, radius: Double = 4, segments: Int = 64,
                               rings: Int = 6, layers: Int = 6) -> TriangleMesh {
         precondition(segments % 8 == 0)
@@ -91,14 +91,14 @@ struct SurfaceCorrectionTests {
         for i in 0..<segments {
             let j = (i + 1) % segments
             for r in 0..<rings {
-                // Arriba (+z): radial × tangencial = +z. Abajo, al revés.
+                // Top (+z): radial × tangential = +z. Bottom, the reverse.
                 quad(vertex(ring(i, r), level(layers)), vertex(ring(i, r + 1), level(layers)),
                      vertex(ring(j, r + 1), level(layers)), vertex(ring(j, r), level(layers)))
                 quad(vertex(ring(i, r), level(0)), vertex(ring(j, r), level(0)),
                      vertex(ring(j, r + 1), level(0)), vertex(ring(i, r + 1), level(0)))
             }
             for l in 0..<layers {
-                // Laterales hacia fuera (tangencial × z); pared del agujero hacia el eje (z × tangencial).
+                // Sides outward (tangential × z); hole wall toward the axis (z × tangential).
                 quad(vertex(square[i], level(l)), vertex(square[j], level(l)),
                      vertex(square[j], level(l + 1)), vertex(square[i], level(l + 1)))
                 quad(vertex(circle[i], level(l)), vertex(circle[i], level(l + 1)),
@@ -108,7 +108,7 @@ struct SurfaceCorrectionTests {
         return TriangleMesh(positions: positions, indices: indices)
     }
 
-    /// Prisma triangular con un filo de `apexDegrees` (arista viva muy aguda), de base 2·halfWidth y alto `height`.
+    /// Triangular prism with a knife edge of `apexDegrees` (very acute sharp edge), base 2·halfWidth and height `height`.
     static func knifePrism(apexDegrees: Double = 10, height: Float = 20, depth: Float = 10) -> TriangleMesh {
         let w = height * Float(tan(apexDegrees / 2 * .pi / 180)), d = depth / 2
         let p: [SIMD3<Float>] = [[-w, 0, -d], [w, 0, -d], [0, height, -d], [-w, 0, d], [w, 0, d], [0, height, d]]
@@ -120,7 +120,7 @@ struct SurfaceCorrectionTests {
 
     static func distanceToZAxis(_ p: SIMD3<Float>) -> Double { Double(simd_length(SIMD2(p.x, p.y))) }
 
-    /// Etiqueta de cada vértice si todos sus triángulos tienen la misma; −1 si se mezclan o no tienen rasgo.
+    /// Label of each vertex if all its triangles have the same one; −1 if they are mixed or have no feature.
     static func interiorLabels(_ mesh: TriangleMesh, _ labels: [Int32]) -> [Int32] {
         var label = [Int32](repeating: -2, count: mesh.positions.count)
         for t in 0..<mesh.triangleCount {
@@ -138,7 +138,7 @@ struct SurfaceCorrectionTests {
         let (out, report) = SurfaceOffset.apply(TestSupport.cube(side: 20), distance: -0.3)
         let b = out.bounds
         for k in 0..<3 { #expect(abs(Double(b.max[k] - b.min[k]) - 19.4) < 0.01) }
-        // Las 8 esquinas siguen siendo esquinas: cada coordenada vale ±9,7, así que cada cara sigue plana.
+        // The 8 corners are still corners: each coordinate is ±9.7, so each face stays flat.
         for p in out.positions { for k in 0..<3 { #expect(abs(abs(Double(p[k])) - 9.7) < 1e-4) } }
         #expect(abs((report.volumeBefore ?? 0) - 8000) < 1e-2)
         #expect(abs((report.volumeAfter ?? 0) - pow(19.4, 3)) < 0.05)
@@ -162,7 +162,7 @@ struct SurfaceCorrectionTests {
         let (out, report) = SurfaceOffset.apply(input, distance: -0.3)
         let b = out.bounds
         for k in 0..<3 { #expect(abs(Double(b.max[k] - b.min[k]) - 19.4) < 0.01) }
-        // Todo vértice queda sobre la superficie del cubo de 19,4: su mayor coordenada vale 9,7 y ninguna pasa de ahí.
+        // Every vertex lies on the surface of the 19.4 cube: its largest coordinate is 9.7 and none goes beyond that.
         var worst = 0.0
         for p in out.positions {
             let m = Double(simd_reduce_max(simd_abs(p)))
@@ -171,7 +171,7 @@ struct SurfaceCorrectionTests {
         #expect(worst < 1e-4)
         #expect(report.cappedVertices == 0)
         #expect(report.movedVertices == input.positions.count)
-        // Las copias de un mismo vértice se mueven igual: no se abren grietas en las aristas.
+        // Copies of the same vertex move the same way: no cracks open at the edges.
         let analysis = MeshAnalyzer.analyze(out)
         #expect(analysis.isWatertight)
         #expect(abs((analysis.volume ?? 0) - pow(19.4, 3)) < 0.05)
@@ -210,11 +210,11 @@ struct SurfaceCorrectionTests {
         for (p, q) in zip(plate.positions, out.positions) where abs(Self.distanceToZAxis(p) - 4) < 1e-4 {
             holeVertices += 1
             #expect(abs(Self.distanceToZAxis(q) - 4.3) < 1e-3)
-            // El canto de la boca baja con la cara (inglete entre pared y cara), los de dentro no se mueven en z.
+            // The rim of the mouth goes down with the face (miter between wall and face), the inner ones do not move in z.
             #expect(abs(abs(Double(q.z)) - (abs(Double(p.z)) == 3 ? 2.7 : abs(Double(p.z)))) < 1e-4)
         }
         #expect(holeVertices == 64 * 7)
-        // Las caras de arriba y abajo siguen planas.
+        // The top and bottom faces stay flat.
         for (p, q) in zip(plate.positions, out.positions) where abs(Double(p.z)) == 3 {
             #expect(abs(abs(Double(q.z)) - 2.7) < 1e-4)
         }
@@ -236,7 +236,7 @@ struct SurfaceCorrectionTests {
         #expect(report.skippedBoundaryVertices == 4)
         #expect(report.volumeBefore == nil && report.volumeAfter == nil)
         #expect(report.movedVertices == 8)
-        // Los del borde solo tienen dos caras laterales: se mueven en x e y, no en z.
+        // Those on the border only have two side faces: they move in x and y, not in z.
         for (p, q) in zip(open.positions, out.positions) where p.z > 9.9 {
             #expect(abs(q.z - 10) < 1e-5 && abs(abs(q.x) - 9.7) < 1e-4 && abs(abs(q.y) - 9.7) < 1e-4)
         }
@@ -248,21 +248,21 @@ struct SurfaceCorrectionTests {
     }
 
     @Test func knifeEdgeMitreIsCapped() {
-        // Filo de 20°: el inglete pediría 0,3 / sen 10° = 1,7 mm; se queda en 3 × 0,3.
+        // 20° knife edge: the miter would ask for 0.3 / sin 10° = 1.7 mm; it stays at 3 × 0.3.
         let prism = Self.knifePrism(apexDegrees: 20)
         #expect(Self.signedVolume(prism) > 0)
         let (out, report) = SurfaceOffset.apply(prism, distance: -0.3)
         #expect(report.cappedVertices == 2)
         #expect(abs(report.maxDisplacement - 0.9) < 1e-9)
         for (p, q) in zip(prism.positions, out.positions) { #expect(Double(simd_distance(p, q)) <= 0.9 + 1e-5) }
-        // Filo de 6°: las caras apenas fijan la dirección del filo y el vértice sigue su normal.
+        // 6° knife edge: the faces barely fix the direction of the edge and the vertex follows its normal.
         let (sharp, sharpReport) = SurfaceOffset.apply(Self.knifePrism(apexDegrees: 6), distance: -0.3)
         #expect(sharpReport.maxDisplacement <= 0.9 + 1e-9)
         #expect(sharp.positions.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite })
     }
 
     @Test func noisyDenseBoxFacesMoveByTheDistance() {
-        // Celdas de 0,5 mm con ±0,08 de ruido: las normales de los triángulos bailan bastante más que en un escaneo real.
+        // 0.5 mm cells with ±0.08 noise: the triangle normals wobble considerably more than in a real scan.
         let clean = Self.weldedGridBox([20, 20, 20], cell: 0.5)
         let box = Self.jittered(clean, amplitude: 0.08, seed: 5)
         let (out, report) = SurfaceOffset.apply(box, distance: -0.3)
@@ -355,8 +355,8 @@ struct SurfaceCorrectionTests {
         for (i, s) in sums.enumerated() {
             #expect(s.count > 50)
             let before = (s.before / Double(s.count)).squareRoot(), after = (s.after / Double(s.count)).squareRoot()
-            #expect(before > 0.03, "\(features.planes[i].id) antes \(before)")
-            #expect(after < 0.01, "\(features.planes[i].id) después \(after)")
+            #expect(before > 0.03, "\(features.planes[i].id) before \(before)")
+            #expect(after < 0.01, "\(features.planes[i].id) after \(after)")
         }
         #expect(report.changes.count == 6 && report.changes.allSatisfy { $0.kind == "plane" })
         #expect(report.skippedVertices == 0 && report.revertedVertices == 0)
@@ -366,7 +366,7 @@ struct SurfaceCorrectionTests {
         #expect(out.indices == box.indices)
     }
 
-    /// Placa con agujero de Ø7,4 y ruido, para llevarlo a un diámetro medido.
+    /// Plate with a Ø7.4 hole and noise, to take it to a measured diameter.
     static func noisyHolePlate() -> (mesh: TriangleMesh, features: MeshFeatures, labels: [Int32], hole: MeshFeatures.Cylinder) {
         let plate = Self.jittered(Self.plateWithHole(radius: 3.7, segments: 48, layers: 4), amplitude: 0.03, seed: 11)
         let (features, labels) = FeatureExtractor.extractLabeled(plate)
@@ -384,7 +384,7 @@ struct SurfaceCorrectionTests {
         #expect(abs((change.radiusBefore ?? 0) - 3.7) < 0.03)
         #expect(change.skippedVertices == 0 && change.rmsAfter < 1e-4)
         #expect(change.displacementLimit == 0.5)
-        // Todos los vértices del agujero (también los de las dos bocas) quedan a 4 mm del eje ajustado.
+        // All the hole vertices (including those of both mouths) end up 4 mm from the fitted axis.
         let owner = Self.interiorLabels(plate, labels)
         let index = Int32(features.planes.count + features.cylinders.firstIndex { $0.id == hole.id }!)
         var wall = 0, rims = 0
@@ -396,7 +396,7 @@ struct SurfaceCorrectionTests {
                 #expect(abs(Self.distanceToZAxis(out.positions[v]) - 4) < 0.05)
             } else if abs(r - 4) < 1e-4 {
                 rims += 1
-                // La boca se movió dentro de su cara: no cambia de altura.
+                // The mouth moved within its face: it does not change height.
                 #expect(abs(out.positions[v].z - plate.positions[v].z) < 2e-3)
             }
         }
@@ -409,7 +409,7 @@ struct SurfaceCorrectionTests {
         let (_, report) = FeatureSnap.apply(plate, features: features, labels: labels, diameterTargets: [hole.id: 9, "C99": 5])
         let change = try #require(report.changes.first { $0.id == hole.id })
         #expect(abs(change.displacementLimit - (4.5 - hole.radius + 0.1)) < 1e-9)
-        #expect(change.note?.contains("9,00 mm") == true)
+        #expect(change.note?.contains("9.00 mm") == true)
         #expect(change.skippedVertices == 0 && abs((change.radiusAfter ?? 0) - 4.5) < 1e-4)
         #expect(report.notes.contains { $0.contains("C99") })
         for c in report.changes where c.kind == "plane" { #expect(c.displacementLimit == 0.5) }
@@ -428,7 +428,7 @@ struct SurfaceCorrectionTests {
         #expect(report.changes.allSatisfy { $0.kind == "cylinder" })
     }
 
-    /// Placa limpia con etiquetas puestas a mano: P1 arriba, P2 abajo, C1 el agujero; los laterales sin rasgo.
+    /// Clean plate with labels set by hand: P1 top, P2 bottom, C1 the hole; the sides without a feature.
     static func labelledPlate(radius: Double, rings: Int) -> (mesh: TriangleMesh, features: MeshFeatures, labels: [Int32]) {
         let plate = Self.plateWithHole(radius: radius, segments: 48, rings: rings, layers: 4)
         var labels = [Int32](repeating: -1, count: plate.triangleCount)
@@ -446,14 +446,14 @@ struct SurfaceCorrectionTests {
     }
 
     @Test func rimMovesThatWouldFlipTrianglesAreUndone() {
-        // Corona muy fina junto al agujero (primer anillo a ~0,27 mm) y un Ø pedido 1 mm mayor: la boca no cabe.
+        // Very thin ring next to the hole (first ring at ~0.27 mm) and a requested Ø 1 mm larger: the mouth does not fit.
         let (plate, features, labels) = Self.labelledPlate(radius: 3.7, rings: 60)
         let (out, report) = FeatureSnap.apply(plate, features: features, labels: labels, diameterTargets: ["C1": 8.4])
         #expect(report.revertedVertices > 0 && !report.notes.isEmpty)
         for t in 0..<plate.triangleCount {
             #expect(simd_dot(MeshRepairTests.areaNormal(out, t), MeshRepairTests.areaNormal(plate, t)) > 0)
         }
-        // La pared sí llega al diámetro pedido; la boca se queda en el viejo.
+        // The wall does reach the requested diameter; the mouth stays at the old one.
         for (p, q) in zip(plate.positions, out.positions) where Self.distanceToZAxis(p) < 3.8 {
             let expected = abs(p.z) == 3 ? 3.7 : 4.2
             #expect(abs(Self.distanceToZAxis(q) - expected) < 1e-4)
@@ -484,7 +484,7 @@ struct SurfaceCorrectionTests {
     }
 
     @Test func snapAfterOffsetUsesShiftedFeatures() throws {
-        // Flujo previsto: rasgos de la malla escaneada → quitar el hinchado → mismos rasgos desplazados → ajustar.
+        // Intended flow: features of the scanned mesh → remove the swelling → same features offset → fit.
         let (plate, features, labels, hole) = Self.noisyHolePlate()
         let shrunk = SurfaceOffset.apply(plate, distance: -0.3).mesh
         let shifted = features.offset(by: -0.3)
@@ -504,8 +504,8 @@ struct SurfaceCorrectionTests {
     }
 
     @Test func recoversScaleAndOffset() throws {
-        let obs = [Self.observation("largo", nominal: 50, sign: 2), Self.observation("ancho", nominal: 30, sign: 2),
-                   Self.observation("agujero", nominal: 8, sign: -2), Self.observation("entre centros", nominal: 40, sign: 0)]
+        let obs = [Self.observation("length", nominal: 50, sign: 2), Self.observation("width", nominal: 30, sign: 2),
+                   Self.observation("hole", nominal: 8, sign: -2), Self.observation("between centers", nominal: 40, sign: 0)]
         let fit = try #require(DimensionFit.solve(obs))
         #expect(abs(fit.scale - 1.004) < 1e-3)
         #expect(abs(fit.offset - 0.32) < 0.02)
@@ -514,15 +514,15 @@ struct SurfaceCorrectionTests {
         #expect(fit.rmsAfter < 0.01 && fit.rmsBefore > 0.3)
         #expect(fit.residualsBefore.count == 4 && fit.observationIDs == obs.map(\.id))
         #expect(abs(fit.residualsBefore[2] - (1.004 * 8 - 0.64 - 8)) < 1e-12)
-        // Las medidas corregidas vuelven a las nominales.
+        // The corrected measurements return to the nominal ones.
         for o in obs {
             #expect(abs(DimensionFit.corrected(o.measured, surfaceSign: o.surfaceSign, fit: fit) - o.nominal) < 0.02)
         }
     }
 
     @Test func singleExternalObservationMovesOnlyTheOffset() throws {
-        let fit = try #require(DimensionFit.solve([Self.observation("largo", nominal: 50, sign: 2)]))
-        // Una ecuación y dos incógnitas: el prior de escala (estrecho) manda y el exceso se atribuye a δ.
+        let fit = try #require(DimensionFit.solve([Self.observation("length", nominal: 50, sign: 2)]))
+        // One equation and two unknowns: the (narrow) scale prior rules and the excess is attributed to δ.
         #expect(!fit.scaleConstrained)
         #expect(fit.offsetConstrained)
         #expect(abs(fit.scaleSigma - 0.003) < 0.0002)
@@ -532,7 +532,7 @@ struct SurfaceCorrectionTests {
     }
 
     @Test func centreDistanceSaysNothingAboutOffset() throws {
-        let fit = try #require(DimensionFit.solve([Self.observation("entre centros", nominal: 40, sign: 0)]))
+        let fit = try #require(DimensionFit.solve([Self.observation("between centers", nominal: 40, sign: 0)]))
         #expect(!fit.offsetConstrained)
         #expect(abs(fit.offsetSigma - 0.5) < 1e-9 && fit.offset == 0)
         #expect(fit.scaleConstrained)
@@ -547,9 +547,9 @@ struct SurfaceCorrectionTests {
     @Test func applyUndoesInflationAndScale() throws {
         let fit = try #require(DimensionFit.solve([
             Self.observation("x", nominal: 20, sign: 2), Self.observation("diag", nominal: 60, sign: 0),
-            Self.observation("y", nominal: 40, sign: 2), Self.observation("agujero", nominal: 6, sign: -2),
+            Self.observation("y", nominal: 40, sign: 2), Self.observation("hole", nominal: 6, sign: -2),
         ], scalePrior: .init(mean: 1, sigma: 0.01)))
-        // Cubo de 20 mm escaneado: escalado e hinchado.
+        // Scanned 20 mm cube: scaled and swollen.
         let side = Float(1.004 * 20 + 2 * 0.32)
         let scanned = TestSupport.cube(side: side)
         let corrected = DimensionFit.apply(scanned, fit: fit, center: .zero)
@@ -557,7 +557,7 @@ struct SurfaceCorrectionTests {
         for k in 0..<3 { #expect(abs(Double(b.max[k] - b.min[k]) - 20) < 0.02) }
     }
 
-    // MARK: - Signo de superficie
+    // MARK: - Surface sign
 
     static func result(_ kind: KnownDimension.Kind, _ ids: [String]) -> KnownDimensionResult {
         KnownDimensionResult(id: "d", name: "d", kind: kind, nominalMillimeters: 10, toleranceMillimeters: 0.2, measuredMillimeters: 10.5,
@@ -577,9 +577,9 @@ struct SurfaceCorrectionTests {
     @Test func surfaceSigns() {
         let features = MeshFeatures(
             planes: [Self.plane("P1", normal: [0, 0, 1], at: [0, 0, 3]), Self.plane("P2", normal: [0, 0, -1], at: [0, 0, -3]),
-                     // Ranura: dos paredes que se miran.
+                     // Slot: two walls facing each other.
                      Self.plane("P3", normal: [1, 0, 0], at: [-2, 0, 0]), Self.plane("P4", normal: [-1, 0, 0], at: [2, 0, 0]),
-                     // Escalón: las dos normales en el mismo sentido.
+                     // Step: the two normals in the same direction.
                      Self.plane("P5", normal: [0, 0, 1], at: [5, 0, 1])],
             cylinders: [Self.cylinder("C1", hole: true), Self.cylinder("C2", hole: false)])
         #expect(DimensionFit.surfaceSign(for: Self.result(.overall, []), features: features) == 2)
@@ -600,12 +600,12 @@ struct SurfaceCorrectionTests {
         #expect(DimensionFit.observation(for: unresolved, features: features) == nil)
     }
 
-    // MARK: - Rendimiento
+    // MARK: - Performance
 
-    /// 2 M de triángulos. Solo con `SCANIT_PERF=1` (y en release: `swift test -c release -Xswiftc -enable-testing`).
+    /// 2 M triangles. Only with `SCANIT_PERF=1` (and in release: `swift test -c release -Xswiftc -enable-testing`).
     @Test(.enabled(if: ProcessInfo.processInfo.environment["SCANIT_PERF"] != nil))
     func twoMillionTrianglesInSeconds() {
-        // Con ruido: muchos vértices con varias «superficies» y el sistema 3×3 completo.
+        // With noise: many vertices with several "surfaces" and the full 3×3 system.
         let sphere = Self.jittered(TestSupport.sphere(radius: 50, segments: 1000, rings: 1000), amplitude: 0.05, seed: 1)
         #expect(sphere.triangleCount == 2_000_000)
         let clock = ContinuousClock()
@@ -618,7 +618,7 @@ struct SurfaceCorrectionTests {
             isHole: false, residualRMS: 0, area: 0, triangleCount: sphere.triangleCount / 2)])
         var snap: (mesh: TriangleMesh, report: FeatureSnap.Report)?
         let t2 = clock.measure { snap = FeatureSnap.apply(sphere, features: features, labels: labels) }
-        print("SurfaceOffset 2M: \(t1), FeatureSnap 2M: \(t2), movidos \(offset!.report.movedVertices), \(snap!.report.movedVertices)")
+        print("SurfaceOffset 2M: \(t1), FeatureSnap 2M: \(t2), moved \(offset!.report.movedVertices), \(snap!.report.movedVertices)")
         #expect(t1 < .seconds(10) && t2 < .seconds(10))
     }
 }

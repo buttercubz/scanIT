@@ -6,13 +6,13 @@ import Testing
 import UniformTypeIdentifiers
 @testable import ScanCore
 
-/// Casos encontrados en la revisión de dic. 2026: cada uno falló antes de su corrección.
-@Suite("Correcciones de la revisión (ScanCore)")
+/// Cases found in the Dec 2026 review: each one failed before its fix.
+@Suite("Review fixes (ScanCore)")
 struct ReviewFixesTests {
-    // MARK: Nitidez
+    // MARK: Sharpness
 
     @Test func uniformImageScoresZeroWhateverItsBrightness() throws {
-        // Antes el borde de la imagen contaba como un escalón: un fondo blanco liso puntuaba como una foto nítida.
+        // Before, the image border counted as a step: a plain white background scored like a sharp photo.
         let scorer = try SharpnessScorer(analysisLongSide: 1024)
         let white = try scorer.score(cgImage: TestSupport.solid(size: 512, red: 1, green: 1, blue: 1)).laplacianVariance
         let gray = try scorer.score(cgImage: TestSupport.solid(size: 512, red: 0.5, green: 0.5, blue: 0.5)).laplacianVariance
@@ -37,14 +37,14 @@ struct ReviewFixesTests {
         #expect(quality.laplacianVariance > 0)
     }
 
-    // MARK: Importación
+    // MARK: Import
 
     @Test func flatPhotoFolderIsImportedOnceAndReopened() throws {
         let dir = try TestSupport.temporaryDirectory()
         for i in 1...3 { try Data([UInt8(i), 2, 3]).write(to: dir.appending(path: "IMG_\(i).jpg")) }
         let (first, firstManifest) = try SessionFolder.openOrAdopt(dir)
         try first.updateManifest { $0.shots[0].excluded = true }
-        // La segunda vez debe abrir la sesión ya creada: mismo identificador y lo editado sigue ahí.
+        // The second time must open the session already created: same identifier and the edits are still there.
         let (second, secondManifest) = try SessionFolder.openOrAdopt(dir)
         #expect(second.root == first.root)
         #expect(secondManifest.sessionID == firstManifest.sessionID)
@@ -70,13 +70,13 @@ struct ReviewFixesTests {
         #expect(abs(date.timeIntervalSince(expected) - 0.25) < 0.001)
     }
 
-    // MARK: Receptor
+    // MARK: Receiver
 
     @Test func receiverRefusesExportsAndDirectories() throws {
         let root = try TestSupport.temporaryDirectory()
         let receiver = TransferReceiver(sessionsRoot: root, serverName: "Mac")
         _ = try receiver.handle(.hello(TransferHello(sessionID: UUID(), sessionName: "s", deviceName: "i", fileCount: 1, totalBytes: 0)), payload: Data())
-        // Un iPhone no puede sustituir lo que reconstruyó el Mac.
+        // An iPhone cannot replace what the Mac reconstructed.
         #expect(throws: ScanCoreError.self) { try receiver.handle(.offer(path: "exports/obj", size: 1, sha256: "x"), payload: Data()) }
         #expect(throws: ScanCoreError.self) { try receiver.handle(.offer(path: "exports/poses.json", size: 1, sha256: "x"), payload: Data()) }
         #expect(try receiver.handle(.offer(path: "frames/0001.heic", size: 1, sha256: "x"), payload: Data())
@@ -90,12 +90,12 @@ struct ReviewFixesTests {
         #expect(!gate.isLocked(now: t0.addingTimeInterval(5)))
         gate.recordFailure(now: t0.addingTimeInterval(5))
         #expect(gate.isLocked(now: t0.addingTimeInterval(6)))
-        // La pausa se anuncia una vez, no en cada conexión cortada.
+        // The pause is announced once, not on every cut connection.
         #expect(gate.shouldAnnounceLockout(now: t0.addingTimeInterval(6)))
         #expect(!gate.shouldAnnounceLockout(now: t0.addingTimeInterval(7)))
-        // Pasada la pausa vuelve a funcionar.
+        // After the pause it works again.
         #expect(!gate.isLocked(now: t0.addingTimeInterval(5 + PairingGate.lockout + 1)))
-        // Fallos más espaciados que la ventana no bloquean.
+        // Failures spaced farther apart than the window do not block.
         let spaced = PairingGate()
         for i in 0..<PairingGate.maxFailures { spaced.recordFailure(now: t0.addingTimeInterval(Double(i) * PairingGate.window)) }
         #expect(!spaced.isLocked(now: t0.addingTimeInterval(Double(PairingGate.maxFailures) * PairingGate.window)))
@@ -106,15 +106,15 @@ struct ReviewFixesTests {
         let receiver = TransferReceiver(sessionsRoot: root, serverName: "Mac")
         let id = UUID()
         _ = try receiver.handle(.hello(TransferHello(sessionID: id, sessionName: "s", deviceName: "i", fileCount: 1, totalBytes: 0)), payload: Data())
-        // Un manifest de un esquema futuro: este Mac no sabe leerlo.
+        // A manifest of a future schema: this Mac cannot read it.
         let future = Data(#"{"schemaVersion": 99, "sessionID": "\#(id.uuidString)", "name": "x", "createdAt": "2026-12-18T00:00:00.000Z", "captureMode": "heif48"}"#.utf8)
         let sha = FileHasher.sha256Hex(of: future)
         _ = try receiver.handle(.offer(path: "session.json", size: Int64(future.count), sha256: sha), payload: Data())
         _ = try receiver.handle(.chunk(path: "session.json", offset: 0), payload: future)
         guard case .fileResult(_, let ok, let error)? = try receiver.handle(.complete(path: "session.json"), payload: Data()).first else {
-            Issue.record("sin fileResult"); return
+            Issue.record("no fileResult"); return
         }
-        #expect(!ok && error?.contains("actualiza") == true)
+        #expect(!ok && error?.contains("update") == true)
         #expect(!FileManager.default.fileExists(atPath: root.appending(path: id.uuidString).appending(path: "session.json").path))
     }
 
@@ -130,45 +130,45 @@ struct ReviewFixesTests {
     @Test func planDropsReferencesToAuxiliaryFilesThatNoLongerExist() throws {
         let dir = try TestSupport.temporaryDirectory()
         var (folder, manifest) = try TestSupport.makeSession(at: dir, count: 2, bytesPerFrame: 1000)
-        manifest.shots[0].maskFile = SessionFolder.maskFileName(index: 1) // figura en el manifest pero no está en disco
+        manifest.shots[0].maskFile = SessionFolder.maskFileName(index: 1) // listed in the manifest but not on disk
         manifest.shots[0].maskSHA256 = "abc"
         try folder.writeManifest(manifest)
         let prepared = try TransferPlan.prepare(folder)
         #expect(prepared.files.map(\.path) == manifest.shots.map(\.frameFile))
         #expect(prepared.manifest.shots[0].maskFile == nil)
-        // Lo que se envía es coherente con la lista: el manifest enviado ya no menciona la máscara.
+        // What is sent is consistent with the list: the manifest sent no longer mentions the mask.
         let sent = try ScanJSON.decoder().decode(SessionManifest.self, from: prepared.manifestData)
         #expect(sent.shots[0].maskFile == nil && sent.shots.count == 2)
-        // Una foto que falta sí es un error.
+        // A missing photo is an error.
         try FileManager.default.removeItem(at: try folder.resolve(manifest.shots[1].frameFile))
         #expect(throws: ScanCoreError.self) { try TransferPlan.prepare(folder) }
     }
 
     @Test func manifestSurvivesAnUnknownDerivedBlock() throws {
-        let json = #"{"schemaVersion": 1, "sessionID": "\#(UUID().uuidString)", "name": "x", "createdAt": "2026-12-18T00:00:00.000Z", "captureMode": "heif48", "markerScale": {"forma": "de otra versión"}, "knownDimensions": "no es una lista", "shots": []}"#
+        let json = #"{"schemaVersion": 1, "sessionID": "\#(UUID().uuidString)", "name": "x", "createdAt": "2026-12-18T00:00:00.000Z", "captureMode": "heif48", "markerScale": {"forma": "from another version"}, "knownDimensions": "not a list", "shots": []}"#
         let manifest = try ScanJSON.decoder().decode(SessionManifest.self, from: Data(json.utf8))
         #expect(manifest.markerScale == nil && manifest.knownDimensions.isEmpty && manifest.name == "x")
     }
 
-    // MARK: Escala por hoja
+    // MARK: Scale from the sheet
 
     @Test func implausibleSheetMeasurementsAreRejected() throws {
         let obs = CalibrationSheetTests.scene(trueFactor: 1)
-        // 13,96 "mm" (tecleado en cm) daba una escala 10 veces menor con residuo perfecto y sin ningún aviso.
+        // 13.96 "mm" (typed in cm) gave a scale 10 times smaller with a perfect residual and no warning at all.
         for bad in [13.96, 104.0, 1400.0, Double.nan, -140] {
             #expect(throws: ScanCoreError.self) {
                 try MarkerScaleEstimator.estimate(observations: obs, sheet: CalibrationSheetInfo(
                     measuredHorizontalMillimeters: bad, measuredVerticalMillimeters: bad))
             }
         }
-        // Una desviación normal de impresora se acepta.
+        // A normal printer deviation is accepted.
         let ok = CalibrationSheetInfo(measuredHorizontalMillimeters: 138.6, measuredVerticalMillimeters: 141.1)
         try ok.validate()
         #expect(abs((ok.maxDeviation ?? 0) - 0.01) < 0.001)
     }
 
     @Test func telephotoFocalHintDoesNotCrashAndIsRecovered() throws {
-        // Focal normalizada 3,47 (teleobjetivo 5×): el intervalo de búsqueda quedaba invertido y el programa se detenía.
+        // Normalized focal length 3.47 (5× telephoto): the search interval ended up inverted and the program stopped.
         let obs = CalibrationSheetTests.scene(trueFactor: 0.8, focal: 3.47)
         var options = MarkerScaleEstimator.Options()
         options.initialFocal = 3.47
@@ -178,7 +178,7 @@ struct ReviewFixesTests {
     }
 
     @Test func collinearMarkersDoNotDefineASheetPlane() {
-        // Solo la fila superior (0, 1, 2): la escala saldría, pero el plano de la hoja sería arbitrario.
+        // Only the top row (0, 1, 2): the scale would come out, but the sheet plane would be arbitrary.
         let obs = CalibrationSheetTests.scene(trueFactor: 1).map { o -> MarkerObservation in
             var o = o
             o.centers = o.centers.filter { $0.key <= 2 }
@@ -191,17 +191,17 @@ struct ReviewFixesTests {
         #expect(!MarkerScaleEstimator.spansPlane([[-78, 105], [0, 105], [78, 105]]))
     }
 
-    // MARK: Malla
+    // MARK: Mesh
 
     @Test func sliverTriangleDoesNotOpenAClosedMesh() {
-        // Tetraedro con una arista partida por un vértice intermedio y la astilla (área nula) que cierra la costura.
+        // Tetrahedron with one edge split by an intermediate vertex and the sliver (zero area) that closes the seam.
         let a = SIMD3<Float>(0, 0, 0), b = SIMD3<Float>(10, 0, 0), c = SIMD3<Float>(0, 10, 0), d = SIMD3<Float>(0, 0, 10)
-        let m = (a + b) / 2 // sobre la arista a–b
+        let m = (a + b) / 2 // on edge a–b
         let mesh = TriangleMesh(positions: [a, b, c, d, m], indices: [
-            0, 2, 1,          // base (usa la arista a–b entera)
-            0, 4, 3, 4, 1, 3, // cara a–b–d partida en dos por m
+            0, 2, 1,          // base (uses the whole edge a–b)
+            0, 4, 3, 4, 1, 3, // face a–b–d split in two by m
             1, 2, 3, 2, 0, 3,
-            0, 1, 4,          // astilla a–b–m: tres vértices distintos, área cero
+            0, 1, 4,          // sliver a–b–m: three distinct vertices, zero area
         ])
         let analysis = MeshAnalyzer.analyze(mesh)
         #expect(analysis.isWatertight && analysis.holes.isEmpty)
@@ -217,7 +217,7 @@ struct ReviewFixesTests {
 
     @Test func coarseCylinderReportsItsFullArc() {
         var rng = SystemRandomNumberGenerator()
-        // 12 facetas: contando solo centroides el arco salía 0,67 y un agujero pequeño podía no reconocerse.
+        // 12 facets: counting only centroids the arc came out 0.67 and a small hole could go unrecognized.
         let hole = MeshDiagnosticsTests.cylinder(center: [0, 0], radius: 4, z0: 0, z1: 12, segments: 12, rings: 6, inward: true, rng: &rng)
         let features = FeatureExtractor.extract(hole)
         let cylinder = features.cylinders.first
@@ -227,7 +227,7 @@ struct ReviewFixesTests {
     }
 
     @Test func sphereIsNotMistakenForCylinders() {
-        // Una esfera lisa daba cinco "cilindros" de Ø89,6: cualquier pieza orgánica se llenaba de rasgos falsos.
+        // A smooth sphere gave five "cylinders" of Ø89.6: any organic part filled up with false features.
         let sphere = TestSupport.sphere(radius: 45, segments: 96, rings: 48)
         #expect(FeatureExtractor.extract(sphere).cylinders.isEmpty)
     }
@@ -239,7 +239,7 @@ struct ReviewFixesTests {
         try STLWriter.writeBinary(mesh: TestSupport.cube(side: 0.02), to: url, options: .millimeters(calibrationFactor: 1))
         let (triangles, _) = try STLReader.readBinary(url: url)
         #expect(triangles.count == 12)
-        // No quedan temporales al lado.
+        // No temporary files left alongside.
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["part.stl"])
     }
 }

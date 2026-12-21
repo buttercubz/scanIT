@@ -1,31 +1,31 @@
 import Foundation
 import simd
 
-/// Escala métrica 1:1.
+/// 1:1 metric scale.
 ///
-/// Convención única en todo scanIT: `mm reales = coordenada_modelo (m de RealityKit) × 1000 × factor`.
-/// - Calibre: `factor = mm medidos / (distancia_modelo × 1000)`.
-/// - LiDAR: `factor = mediana(profundidad LiDAR / profundidad del modelo)` (ver `DepthScaleEstimator`).
+/// Single convention across all of scanIT: `real mm = model_coordinate (RealityKit m) × 1000 × factor`.
+/// - Calipers: `factor = measured mm / (model_distance × 1000)`.
+/// - LiDAR: `factor = median(LiDAR depth / model depth)` (see `DepthScaleEstimator`).
 public enum Calibration {
-    /// Distancias del modelo por debajo de esto (en metros de modelo) se consideran un clic repetido.
+    /// Model distances below this (in model meters) are considered a repeated click.
     public static let minimumModelDistance: Float = 1e-6
 
     public static func make(pointA: SIMD3<Float>, pointB: SIMD3<Float>, measuredMillimeters: Double) throws -> ScaleCalibration {
         guard measuredMillimeters.isFinite, measuredMillimeters > 0 else {
-            throw ScanCoreError.invalidCalibration("la medida real debe ser mayor que 0 mm")
+            throw ScanCoreError.invalidCalibration("the real measurement must be greater than 0 mm")
         }
         let d = simd_distance(pointA, pointB)
         guard d.isFinite, d > minimumModelDistance else {
-            throw ScanCoreError.invalidCalibration("los dos puntos están demasiado cerca")
+            throw ScanCoreError.invalidCalibration("the two points are too close")
         }
         let factor = measuredMillimeters / (Double(d) * 1000)
         return ScaleCalibration(pointA: Vector3(pointA), pointB: Vector3(pointB), measuredMillimeters: measuredMillimeters, factor: factor)
     }
 
-    /// Multiplicador para pasar coordenadas del modelo a milímetros.
+    /// Multiplier to convert model coordinates to millimeters.
     public static func outputScale(factor: Double) -> Float { Float(1000 * factor) }
 
-    /// Distancia en mm entre dos puntos del modelo con un factor dado.
+    /// Distance in mm between two model points with a given factor.
     public static func millimeters(between a: SIMD3<Float>, and b: SIMD3<Float>, factor: Double) -> Double {
         Double(simd_distance(a, b)) * 1000 * factor
     }

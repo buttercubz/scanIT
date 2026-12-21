@@ -24,7 +24,7 @@ let package = Package(
             dependencies: ["ReconEngine", .product(name: "ScanCore", package: "ScanCore")]
         ),
         .executableTarget(name: "scanit", dependencies: ["ReconEngine"]),
-        // Ejecutable de desarrollo: abre ReconStudio sin Xcode (`swift run reconstudio`).
+        // Development executable: opens ReconStudio without Xcode (`swift run reconstudio`).
         .executableTarget(name: "reconstudio", dependencies: ["ReconStudioUI"]),
         .testTarget(name: "ReconEngineTests", dependencies: ["ReconEngine"]),
         .testTarget(name: "ReconStudioUITests", dependencies: ["ReconStudioUI", "ReconEngine",

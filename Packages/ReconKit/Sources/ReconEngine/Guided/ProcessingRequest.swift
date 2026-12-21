@@ -1,27 +1,27 @@
 import Foundation
 import ScanCore
 
-/// Petición de volver a procesar una sesión que deja otro programa (una IA conectada por MCP) para que la haga
-/// ReconStudio: el proceso usa RealityKit y tarda minutos, así que lo lleva la app, con su cola y su progreso.
-/// `exports/processing_request.json`. La app solo la atiende si el usuario permite que la IA cambie la pieza.
+/// A request to reprocess a session, left by another program (an AI connected over MCP) for ReconStudio to carry out:
+/// processing uses RealityKit and takes minutes, so the app runs it, with its queue and progress.
+/// `exports/processing_request.json`. The app only honors it if the user allows the AI to change the part.
 public struct ProcessingRequest: Codable, Sendable, Equatable {
     public enum Status: String, Codable, Sendable {
-        /// Escrita, la app aún no la ha visto (o no está abierta).
+        /// Written; the app has not seen it yet (or is not open).
         case pending
-        /// La app la puso en cola (y excluyó las fotos pedidas).
+        /// The app queued it (and excluded the requested photos).
         case accepted
-        /// La app no la hizo (el usuario no permite cambios de la IA, o ya se estaba procesando otra cosa).
+        /// The app did not do it (the user does not allow AI changes, or something else was already processing).
         case rejected
     }
 
     public var date: Date
-    /// `reduced | medium | full | raw`, o `nil` para el de siempre.
+    /// `reduced | medium | full | raw`, or `nil` for the usual one.
     public var detail: String?
     public var excludePhotos: [Int]
     public var reason: String
     public var status: Status
     public var message: String?
-    /// Reconstrucción que había al pedirlo (para saber cuándo hay una nueva).
+    /// The reconstruction that existed when it was requested (to know when there is a new one).
     public var reconstructionBefore: String?
 
     public init(detail: String?, excludePhotos: [Int], reason: String, reconstructionBefore: String?) {

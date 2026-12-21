@@ -1,13 +1,13 @@
 import Foundation
 import ScanCore
 
-/// Combinar dos escaneos de la misma pieza: las fotos (con su máscara y su profundidad) de uno pasan al otro y se
-/// reconstruye todo junto. Pensado para el escaneo normal con la cámara trasera (cúpula guiada, fotos buenas) más un
-/// escaneo con el TrueDepth de la cámara frontal (profundidad infrarroja en metros): RealityKit une las fotos de las dos
-/// cámaras porque ven la misma pieza, y la profundidad da la escala y ayuda a la forma.
+/// Combining two scans of the same part: the photos (with their mask and depth) of one move to the other and everything is
+/// reconstructed together. Intended for the normal scan with the rear camera (guided dome, good photos) plus a scan with
+/// the front camera's TrueDepth (infrared depth in meters): RealityKit joins the photos from both cameras because they see
+/// the same part, and the depth provides the scale and helps with the shape.
 ///
-/// Las tomas que llegan no traen su pose de ARKit (es de otro mundo de ARKit): la escala y el recorte por ARKit siguen
-/// saliendo de las del escaneo de destino.
+/// The incoming shots do not bring their ARKit pose (it is from another ARKit world): the scale and the ARKit crop still
+/// come from those of the destination scan.
 public enum SessionMerge {
     public struct Report: Sendable, Equatable {
         public var added: Int
@@ -15,8 +15,8 @@ public enum SessionMerge {
         public var withMask: Int
         public var depthSources: [DepthSource]
         public var text: String {
-            "\(added) fotos añadidas" + (withDepth > 0 ? " · \(withDepth) con profundidad " + depthSources.map(\.displayName).joined(separator: "/") : "")
-                + (withMask > 0 ? " · \(withMask) con máscara" : "")
+            "\(added) photos added" + (withDepth > 0 ? " · \(withDepth) with depth " + depthSources.map(\.displayName).joined(separator: "/") : "")
+                + (withMask > 0 ? " · \(withMask) with mask" : "")
         }
     }
 
@@ -27,16 +27,17 @@ public enum SessionMerge {
 
         public var errorDescription: String? {
             switch self {
-            case .sameSession: "No se puede combinar un escaneo consigo mismo."
-            case .nothingToAdd: "El otro escaneo no tiene fotos."
-            case .alreadyMerged: "Ese escaneo ya está combinado con este."
+            case .sameSession: "A scan cannot be combined with itself."
+            case .nothingToAdd: "The other scan has no photos."
+            case .alreadyMerged: "That scan is already combined with this one."
             }
         }
     }
 
     static let firstMergedIndex = 1001
 
-    /// Copia las fotos activas de `source` en `destination` (no toca `source`). El destino queda pendiente de procesar.
+    /// Copies the active photos from `source` into `destination` (does not touch `source`). The destination is left pending
+    /// processing.
     @discardableResult
     public static func merge(into destination: SessionFolder, from source: SessionFolder) throws -> Report {
         guard destination.root != source.root else { throw MergeError.sameSession }
@@ -45,13 +46,13 @@ public enum SessionMerge {
         guard !shots.isEmpty else { throw MergeError.nothingToAdd }
         let fm = FileManager.default
         let dest = try destination.readManifest()
-        let marker = "Combinado con «\(src.name)» (\(src.sessionID.uuidString))"
+        let marker = "Combined with “\(src.name)” (\(src.sessionID.uuidString))"
         guard !(dest.notes ?? "").contains(src.sessionID.uuidString) else { throw MergeError.alreadyMerged }
         for dir in [destination.framesDirectory, destination.masksDirectory, destination.depthDirectory, destination.metaDirectory] {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
-        // Numeradas aparte: si el iPhone sigue añadiendo fotos a este escaneo, sus números no pisan estas.
+        // Numbered separately: if the iPhone keeps adding photos to this scan, its numbers do not overwrite these.
         var next = max(dest.nextShotIndex, firstMergedIndex)
         var added: [ShotRecord] = []
         var copied: [URL] = []
@@ -81,11 +82,11 @@ public enum SessionMerge {
                     record.depthAccuracy = nil
                     record.depthSource = nil
                 } else {
-                    // En el destino hay fotos de otras fuentes: cada una dice la suya.
+                    // The destination has photos from other sources: each one says its own.
                     record.depthSource = src.depthSource(of: shot)
                 }
                 record.metaFile = try copy(shot.metaFile, as: SessionFolder.metaFileName(index:))
-                // Su pose de ARKit es de otro mundo y su punto de la cúpula, de otra cúpula.
+                // Its ARKit pose is from another world, and its dome point from another dome.
                 record.arkit = nil
                 record.domeTarget = nil
                 record.mergedFrom = src.sessionID
@@ -100,7 +101,7 @@ public enum SessionMerge {
         try destination.updateManifest { m in
             m.shots += added
             m.notes = [m.notes, marker].compactMap { $0 }.joined(separator: "\n")
-            // La sesión pasa a tener profundidad aunque antes no tuviera (cada toma dice de dónde viene).
+            // The session now has depth even if it did not before (each shot says where it comes from).
             if m.depthSource == .none, let first = added.compactMap({ $0.depthSource }).first { m.depthSource = first }
         }
         let depth = added.filter { $0.depthFile != nil }

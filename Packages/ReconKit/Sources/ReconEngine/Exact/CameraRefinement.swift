@@ -2,17 +2,16 @@ import Foundation
 import ScanCore
 import simd
 
-/// Las cámaras recolocadas para que el modelo exacto encaje con el contorno de la pieza en cada foto
-/// (`exports/camera_refine.json`).
+/// The cameras repositioned so that the exact model fits the part's outline in each photo (`exports/camera_refine.json`).
 ///
-/// RealityKit deja cada cámara a un milímetro o más de su sitio, y con las cámaras fijas un modelo exacto no puede encajar
-/// mejor que eso. Al ajustarlas junto con el modelo quedan bien de verdad: en el soplador de prueba, sin usar la hoja en el
-/// ajuste, sus esquinas pasaron de 1,50 a 0,96 mm y la coincidencia con el TrueDepth del 82 al 99 %.
-/// Solo vale con un modelo exacto: contra la malla escaneada las cámaras heredan sus abolladuras (la coincidencia con el
-/// TrueDepth bajaba del 82 al 66 %), y la malla ya es coherente con las cámaras originales. Por eso todo lo que trabaja con
-/// el escaneo usa las poses de RealityKit, que nunca se tocan.
+/// RealityKit leaves each camera a millimeter or more off its place, and with fixed cameras an exact model cannot fit
+/// better than that. When they are adjusted together with the model, they really end up right: on the test blower, without
+/// using the sheet in the fit, its corners went from 1.50 to 0.96 mm and the agreement with TrueDepth from 82 to 99%.
+/// It is only valid with an exact model: against the scanned mesh the cameras inherit its dents (the agreement with
+/// TrueDepth dropped from 82 to 66%), and the mesh is already consistent with the original cameras. That is why everything
+/// that works with the scan uses the RealityKit poses, which are never touched.
 public struct CameraRefinement: Codable, Sendable, Equatable {
-    /// Movimiento rígido en el sistema del modelo: x → R·x + t.
+    /// Rigid motion in the model system: x → R·x + t.
     public struct Move: Codable, Sendable, Equatable {
         public var rotation: [Double]
         public var translation: [Double]
@@ -21,22 +20,22 @@ public struct CameraRefinement: Codable, Sendable, Equatable {
         public func apply(_ p: SIMD3<Double>) -> SIMD3<Double> { quaternion.act(p) + SIMD3(translation[0], translation[1], translation[2]) }
     }
 
-    /// Huella de las poses a las que corresponde.
+    /// Fingerprint of the poses it corresponds to.
     public var poses: String
     public var moves: [Int: Move]
-    /// Lo mismo con la hoja: sin él, cada ajuste empezaba con la hoja fuera de sitio y tiraba de las cámaras.
+    /// The same with the sheet: without it, every fit started with the sheet out of place and it pulled on the cameras.
     public var sheet: Move?
-    /// Error medio contorno–pieza antes y después (mm).
+    /// Mean outline-to-part error before and after (mm).
     public var medianBefore: Double
     public var medianAfter: Double
-    /// Error de las esquinas de la hoja, antes y después (mm).
+    /// Error of the sheet corners, before and after (mm).
     public var sheetBefore: Double?
     public var sheetAfter: Double?
     public var date: Date
 
     public static func url(_ folder: SessionFolder) -> URL { folder.exportsDirectory.appending(path: "camera_refine.json") }
 
-    /// Fecha del archivo (para cachés).
+    /// File date (for caches).
     public static func stamp(_ folder: SessionFolder) -> String {
         let date = (try? url(folder).resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
         return date.map { String($0.timeIntervalSince1970) } ?? "-"
@@ -52,7 +51,7 @@ public struct CameraRefinement: Codable, Sendable, Equatable {
         return String(hash, radix: 16)
     }
 
-    /// `nil` si no hay o es de otra reconstrucción.
+    /// `nil` if there is none or it belongs to another reconstruction.
     public static func load(_ folder: SessionFolder, poses: PoseFile) -> CameraRefinement? {
         guard let data = try? Data(contentsOf: url(folder)), let r = try? ScanJSON.decoder().decode(CameraRefinement.self, from: data),
               r.poses == digest(poses), r.moves.values.allSatisfy({ $0.rotation.count == 4 && $0.translation.count == 3 }) else { return nil }
@@ -61,16 +60,16 @@ public struct CameraRefinement: Codable, Sendable, Equatable {
 
     public func save(_ folder: SessionFolder) throws { try ScanJSON.encoder().encode(self).write(to: Self.url(folder), options: .atomic) }
 
-    /// Del sistema del STL (mm) al del modelo.
+    /// From the STL system (mm) to the model system.
     static func toModel(_ m: PhotoFit.Move, _ frame: PartFrame) -> Move {
         let q = simd_normalize(frame.rotation.inverse * m.rotation * frame.rotation)
         let t = frame.inverse(m.rotation.act(frame.apply(SIMD3<Double>.zero)) + m.translation)
         return Move(rotation: [q.imag.x, q.imag.y, q.imag.z, q.real], translation: [t.x, t.y, t.z], lens: m.lens)
     }
 
-    // MARK: - Datos para ajustar a las fotos
+    // MARK: - Data for fitting to the photos
 
-    /// Datos de la sesión para cualquier ajuste a las fotos, en el sistema de `frame`.
+    /// Session data for any fit to the photos, in the `frame` system.
     struct Setup {
         var manifest: SessionManifest
         var poses: PoseFile
@@ -79,21 +78,21 @@ public struct CameraRefinement: Codable, Sendable, Equatable {
         var sheet: PhotoFit.Sheet?
     }
 
-    /// - Parameter original: las cámaras tal como las dejó RealityKit, sin recolocar.
+    /// - Parameter original: the cameras as RealityKit left them, without repositioning.
     static func setup(folder: SessionFolder, frame: PartFrame, original: Bool = true) throws -> Setup {
         let manifest = try folder.readManifest()
         guard let data = try? Data(contentsOf: folder.posesURL), let poses = try? ScanJSON.decoder().decode(PoseFile.self, from: data) else {
-            throw ShapeError("faltan las poses de las cámaras (exports/poses.json): vuelve a procesar la pieza")
+            throw ShapeError("the camera poses are missing (exports/poses.json): process the part again")
         }
         let (cameras, _) = Diagnostics.cameras(folder: folder, manifest: manifest, poses: poses, frame: frame, refined: !original)
         let contours = PhotoContour.load(folder: folder, manifest: manifest, indices: Set(cameras.map(\.shotIndex)))
         guard contours.count >= 4 else {
-            throw ShapeError("solo \(contours.count) fotos tienen la pieza recortada: clean_remnants las genera")
+            throw ShapeError("only \(contours.count) photos have the part cut out: clean_remnants generates them")
         }
         return Setup(manifest: manifest, poses: poses, cameras: cameras, contours: contours, sheet: sheet(folder: folder, manifest: manifest, frame: frame))
     }
 
-    /// Las esquinas de los códigos que ya se detectaron al calcular la escala.
+    /// The corners of the codes that were already detected when computing the scale.
     static func sheet(folder: SessionFolder, manifest: SessionManifest, frame: PartFrame) -> PhotoFit.Sheet? {
         guard let e = manifest.markerScale, e.sheetTranslationMillimeters.count == 3,
               let data = try? Data(contentsOf: MarkerFusion.cacheURL(folder)), let cache = try? JSONDecoder().decode(MarkerCache.self, from: data) else { return nil }
@@ -108,14 +107,14 @@ public struct CameraRefinement: Codable, Sendable, Equatable {
             }
             return seen.isEmpty ? nil : PhotoFit.SheetView(index: f.index, corners: seen)
         }
-        // p_hoja = R·(1000·f·p_modelo) + t  →  STL
+        // p_sheet = R·(1000·f·p_model) + t  →  STL
         let k = 1000 * e.factor, inverse = e.rotation.inverse
         let t = SIMD3(e.sheetTranslationMillimeters[0], e.sheetTranslationMillimeters[1], e.sheetTranslationMillimeters[2])
         let origin = frame.apply(inverse.act(-t) / k)
         return PhotoFit.Sheet(rotation: simd_normalize(frame.rotation * inverse), translation: origin, views: views)
     }
 
-    /// Cuánto se aparta la hoja de donde la ven las cámaras (mm), ajustando solo la hoja: comprobación independiente.
+    /// How far the sheet is from where the cameras see it (mm), fitting only the sheet: an independent check.
     public static func sheetError(folder: SessionFolder, refined: Bool) throws -> Double? {
         let part = try PrintPart.load(folder: folder)
         let s = try setup(folder: folder, frame: part.frame, original: !refined)

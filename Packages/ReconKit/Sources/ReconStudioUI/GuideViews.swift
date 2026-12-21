@@ -1,11 +1,11 @@
 import ScanCore
 import SwiftUI
 
-/// Ventana «Guía de ReconStudio»: los pasos del Mac y, con el selector de arriba, los del iPhone.
+/// "ReconStudio Guide" window: the Mac steps and, with the picker at the top, the iPhone ones.
 struct StudioGuideView: View {
     enum Device: String, CaseIterable, Identifiable {
-        case mac = "En el Mac"
-        case iPhone = "En el iPhone"
+        case mac = "On the Mac"
+        case iPhone = "On the iPhone"
         var id: String { rawValue }
 
         var steps: [GuideStep] {
@@ -24,7 +24,7 @@ struct StudioGuideView: View {
         let current = min(selection ?? 0, steps.count - 1)
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                Picker("Guía", selection: $device) {
+                Picker("Guide", selection: $device) {
                     ForEach(Device.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
@@ -47,13 +47,13 @@ struct StudioGuideView: View {
                 }
                 Divider()
                 HStack {
-                    Button("Anterior") { selection = current - 1 }.disabled(current == 0)
+                    Button("Back") { selection = current - 1 }.disabled(current == 0)
                     Spacer()
-                    Text("Paso \(current + 1) de \(steps.count)").font(.caption).foregroundStyle(.secondary)
+                    Text("Step \(current + 1) of \(steps.count)").font(.caption).foregroundStyle(.secondary)
                     Spacer()
-                    // Sin atajo de Retorno: la ventana se abre sola al arrancar y, si el usuario estaba escribiendo en
-                    // otra app, cada Retorno pasaba un paso.
-                    Button("Siguiente") { selection = current + 1 }
+                    // No Return shortcut: the window opens on its own at launch and, if the user was typing in another app,
+                    // each Return advanced a step.
+                    Button("Next") { selection = current + 1 }
                         .disabled(current >= steps.count - 1)
                 }
                 .padding(12)
@@ -74,7 +74,7 @@ private struct GuideStepDetail: View {
             HStack(spacing: 14) {
                 Image(systemName: step.symbol).font(.system(size: 34)).foregroundStyle(.tint).frame(width: 44)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Paso \(number) de \(total)").font(.caption).foregroundStyle(.secondary)
+                    Text("Step \(number) of \(total)").font(.caption).foregroundStyle(.secondary)
                     Text(step.title).font(.title2.bold())
                 }
             }
@@ -100,13 +100,13 @@ private struct GuideStepDetail: View {
     }
 }
 
-/// Ayuda › Guía de ReconStudio (⌘?).
+/// Help › ReconStudio Guide (⌘?).
 struct GuideCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandGroup(replacing: .help) {
-            Button("Guía de ReconStudio") { openWindow(id: StudioGuideView.windowID) }
+            Button("ReconStudio Guide") { openWindow(id: StudioGuideView.windowID) }
                 .keyboardShortcut("?", modifiers: .command)
         }
     }

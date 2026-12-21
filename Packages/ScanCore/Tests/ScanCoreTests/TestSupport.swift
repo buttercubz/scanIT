@@ -12,7 +12,7 @@ enum TestSupport {
         return url
     }
 
-    /// Esfera UV centrada en el origen.
+    /// UV sphere centered at the origin.
     static func sphere(radius: Float, segments: Int = 32, rings: Int = 16) -> TriangleMesh {
         var positions: [SIMD3<Float>] = []
         var indices: [UInt32] = []
@@ -33,7 +33,7 @@ enum TestSupport {
         return TriangleMesh(positions: positions, indices: indices)
     }
 
-    /// Cubo de lado `side` centrado en el origen (12 triángulos).
+    /// Cube of side `side` centered at the origin (12 triangles).
     static func cube(side: Float) -> TriangleMesh {
         let h = side / 2
         let p: [SIMD3<Float>] = [
@@ -48,7 +48,7 @@ enum TestSupport {
         return TriangleMesh(positions: p, indices: i)
     }
 
-    /// Pose "mirando a" con la convención de ejes indicada.
+    /// "Look at" pose with the given axis convention.
     static func lookAt(from eye: SIMD3<Float>, to target: SIMD3<Float>, convention: CameraAxisConvention) -> CameraPose {
         let forward = simd_normalize(target - eye)
         var up = SIMD3<Float>(0, 1, 0)
@@ -76,7 +76,7 @@ enum TestSupport {
         return ctx.makeImage()!
     }
 
-    /// Reduce y vuelve a ampliar con interpolación: simula desenfoque o foto movida.
+    /// Scales down and back up with interpolation: simulates defocus or a blurry photo.
     static func blurred(_ image: CGImage, factor: Int) -> CGImage {
         let small = image.width / factor
         let down = CGContext(data: nil, width: small, height: small, bitsPerComponent: 8, bytesPerRow: 0,
@@ -98,9 +98,9 @@ enum TestSupport {
         return ctx.makeImage()!
     }
 
-    /// Crea una sesión con `count` "fotos" (bytes aleatorios) y su manifest.
+    /// Creates a session with `count` "photos" (random bytes) and its manifest.
     static func makeSession(at root: URL, count: Int, bytesPerFrame: Int = 50_000) throws -> (SessionFolder, SessionManifest) {
-        var manifest = SessionManifest(name: "Prueba", captureMode: .heif48, source: "tests")
+        var manifest = SessionManifest(name: "Test", captureMode: .heif48, source: "tests")
         let folder = try SessionFolder.create(at: root, manifest: manifest)
         for i in 1...count {
             let path = SessionFolder.frameFileName(index: i, mode: .heif48)

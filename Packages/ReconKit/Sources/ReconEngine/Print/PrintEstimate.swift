@@ -2,7 +2,7 @@ import Foundation
 import ScanCore
 import simd
 
-/// Material de impresión con su densidad típica (g/cm³) para estimar el peso.
+/// Print material with its typical density (g/cm³) to estimate weight.
 public enum PrintMaterial: String, CaseIterable, Codable, Sendable, Identifiable {
     case pla, petg, abs, asa, tpu, resin
 
@@ -15,11 +15,11 @@ public enum PrintMaterial: String, CaseIterable, Codable, Sendable, Identifiable
         case .abs: "ABS"
         case .asa: "ASA"
         case .tpu: "TPU"
-        case .resin: "Resina"
+        case .resin: "Resin"
         }
     }
 
-    /// g/cm³ (valores típicos de fabricante; varían ±3 % según marca y aditivos).
+    /// g/cm³ (typical manufacturer values; they vary ±3% by brand and additives).
     public var density: Double {
         switch self {
         case .pla: 1.24
@@ -31,36 +31,36 @@ public enum PrintMaterial: String, CaseIterable, Codable, Sendable, Identifiable
         }
     }
 
-    /// Resina (SLA/MSLA): la pieza sale maciza y por capas de exposición, sin paredes ni relleno.
+    /// Resin (SLA/MSLA): the part comes out solid and built in exposure layers, with no walls or infill.
     public var isResin: Bool { self == .resin }
 }
 
-/// Estimación rápida de peso, filamento y tiempo, sin laminar. Orientativa: el peso suele acercarse al del slicer,
-/// pero el tiempo real depende mucho de la impresora, las aceleraciones y el perfil; sirve para comparar y decidir,
-/// no para presupuestar al minuto.
+/// Quick estimate of weight, filament and time, without slicing. Indicative: the weight is usually close to the slicer's,
+/// but the actual time depends heavily on the printer, accelerations and profile; it is for comparing and deciding, not for
+/// quoting to the minute.
 public enum PrintEstimate {
     public struct Settings: Sendable, Equatable, Codable {
         /// mm.
         public var layerHeight: Double
-        /// Ancho de línea, mm.
+        /// Line width, mm.
         public var lineWidth: Double
         public var wallCount: Int
         public var topLayers: Int
         public var bottomLayers: Int
-        /// Fracción de relleno, 0…1.
+        /// Infill fraction, 0…1.
         public var infill: Double
-        /// Caudal volumétrico medio, mm³/s (incluye perímetros lentos; no el máximo del hotend).
+        /// Average volumetric flow, mm³/s (includes slow perimeters; not the hotend maximum).
         public var volumetricFlow: Double
-        /// Segundos fijos por capa: cambio de capa, desplazamientos, retracciones y aceleraciones.
+        /// Fixed seconds per layer: layer change, travel moves, retractions and accelerations.
         public var layerOverheadSeconds: Double
-        /// Diámetro del filamento, mm.
+        /// Filament diameter, mm.
         public var filamentDiameter: Double
-        /// Altura de capa para resina, mm.
+        /// Layer height for resin, mm.
         public var resinLayerHeight: Double
-        /// Segundos por capa en resina (exposición + elevación), independientes del tamaño de la capa.
+        /// Seconds per resin layer (exposure + lift), independent of the layer size.
         public var resinSecondsPerLayer: Double
 
-        /// Valores por defecto: perfil "0,20 mm estándar" de Bambu/Orca/Prusa con 2 perímetros y 15 % de relleno.
+        /// Default values: Bambu/Orca/Prusa "0.20 mm standard" profile with 2 perimeters and 15% infill.
         public init(layerHeight: Double = 0.2, lineWidth: Double = 0.45, wallCount: Int = 2, topLayers: Int = 5,
                     bottomLayers: Int = 3, infill: Double = 0.15, volumetricFlow: Double = 12,
                     layerOverheadSeconds: Double = 4, filamentDiameter: Double = 1.75,
@@ -78,7 +78,7 @@ public enum PrintEstimate {
             self.resinSecondsPerLayer = resinSecondsPerLayer
         }
 
-        /// Por defecto, ajustados al material: el TPU (flexible) se imprime a ~⅓ de caudal.
+        /// Defaults, adjusted to the material: TPU (flexible) is printed at ~⅓ of the flow.
         public static func defaults(for material: PrintMaterial) -> Settings {
             var s = Settings()
             if material == .tpu { s.volumetricFlow = 4 }
@@ -89,36 +89,36 @@ public enum PrintEstimate {
     public struct Result: Sendable, Equatable {
         public var material: PrintMaterial
         public var settings: Settings
-        /// Volumen de la pieza maciza, mm³.
+        /// Volume of the solid part, mm³.
         public var partVolumeMM3: Double
-        /// Volumen depositado: paredes + techos/suelos + relleno (resina: todo el volumen), mm³.
+        /// Deposited volume: walls + top/bottom + infill (resin: the whole volume), mm³.
         public var printedVolumeMM3: Double
         public var wallVolumeMM3: Double
         public var topBottomVolumeMM3: Double
         public var infillVolumeMM3: Double
         public var grams: Double
-        /// Metros de filamento (nil en resina).
+        /// Meters of filament (nil for resin).
         public var filamentMeters: Double?
         public var seconds: TimeInterval
         public var layerCount: Int
         public var heightMM: Double
-        /// Supuestos de la estimación, en frases cortas para mostrarlas junto a "estimación aproximada".
+        /// Assumptions of the estimate, in short sentences to show next to "rough estimate".
         public var assumptions: [String]
     }
 
-    /// Texto para acompañar las cifras en la interfaz.
-    public static let disclaimer = "Estimación aproximada: el peso y el tiempo reales dependen del slicer, la impresora y el perfil."
+    /// Text to accompany the figures in the interface.
+    public static let disclaimer = "Rough estimate: actual weight and time depend on the slicer, the printer and the profile."
 
     /// - Parameters:
-    ///   - mesh: pieza en mm, Z arriba (la del STL/3MF): da la altura, las paredes y las superficies horizontales.
-    ///   - volumeMM3: volumen de la pieza (`MeshAnalysis.volume`, solo con malla cerrada). Sin él no hay
-    ///     estimación: con una malla abierta el volumen no está definido y el resultado sería engañoso.
-    /// - Returns: nil si falta el volumen o la malla está vacía.
+    ///   - mesh: part in mm, Z up (the STL/3MF one): gives the height, the walls and the horizontal surfaces.
+    ///   - volumeMM3: part volume (`MeshAnalysis.volume`, only with a closed mesh). Without it there is no estimate: with
+    ///     an open mesh the volume is not defined and the result would be misleading.
+    /// - Returns: nil if the volume is missing or the mesh is empty.
     ///
-    /// Modelo FDM: paredes ≈ Σ área·|n_xy| × perímetros × ancho de línea (el contorno de cada capa integrado en
-    /// altura); techos y suelos ≈ área proyectada de las caras hacia arriba/abajo × capas × altura de capa;
-    /// relleno = (volumen − paredes − techos/suelos) × fracción. Cada parte se limita con el volumen que queda,
-    /// así una pieza fina sale maciza. Tiempo = volumen depositado / caudal + capas × tiempo fijo por capa.
+    /// FDM model: walls ≈ Σ area·|n_xy| × perimeters × line width (the outline of each layer integrated over height); tops
+    /// and bottoms ≈ projected area of the up/down facing faces × layers × layer height; infill = (volume − walls −
+    /// tops/bottoms) × fraction. Each part is capped by the remaining volume, so a thin part comes out solid. Time =
+    /// deposited volume / flow + layers × fixed time per layer.
     public static func estimate(mesh: TriangleMesh, volumeMM3: Double?, material: PrintMaterial,
                                 settings: Settings? = nil) -> Result? {
         guard let volume = volumeMM3, volume.isFinite, volume > 0, mesh.triangleCount > 0 else { return nil }
@@ -133,13 +133,13 @@ public enum PrintEstimate {
                           grams: volume / 1000 * material.density, filamentMeters: nil,
                           seconds: Double(layers) * s.resinSecondsPerLayer, layerCount: layers, heightMM: height,
                           assumptions: [
-                              "Pieza maciza, sin vaciar",
-                              "Capas de \(mm(s.resinLayerHeight)) mm a \(number(s.resinSecondsPerLayer)) s por capa",
-                              "Sin soportes",
+                              "Solid part, not hollowed",
+                              "\(mm(s.resinLayerHeight)) mm layers at \(number(s.resinSecondsPerLayer)) s per layer",
+                              "No supports",
                           ])
         }
 
-        // Superficies por orientación (en una pasada): vertical integrada en altura, y proyecciones arriba/abajo.
+        // Surfaces by orientation (in one pass): vertical integrated over height, and up/down projections.
         var wallArea = 0.0, upArea = 0.0, downArea = 0.0
         for t in 0..<mesh.triangleCount {
             let (p0, p1, p2) = mesh.triangle(t)
@@ -162,29 +162,29 @@ public enum PrintEstimate {
                       grams: printed / 1000 * material.density, filamentMeters: printed / filamentSection / 1000,
                       seconds: seconds, layerCount: layers, heightMM: height,
                       assumptions: [
-                          "Capas de \(mm(s.layerHeight)) mm",
-                          "\(s.wallCount) perímetros de \(mm(s.lineWidth)) mm",
-                          "\(s.topLayers) capas de techo y \(s.bottomLayers) de suelo",
-                          "Relleno del \(number(s.infill * 100)) %",
-                          "Caudal medio de \(number(s.volumetricFlow)) mm³/s y \(number(s.layerOverheadSeconds)) s extra por capa",
-                          "Filamento de \(mm(s.filamentDiameter)) mm",
-                          "Sin soportes, borde (brim) ni purga; sin calentar ni nivelar",
+                          "\(mm(s.layerHeight)) mm layers",
+                          "\(s.wallCount) perimeters of \(mm(s.lineWidth)) mm",
+                          "\(s.topLayers) top layers and \(s.bottomLayers) bottom layers",
+                          "\(number(s.infill * 100))% infill",
+                          "Average flow of \(number(s.volumetricFlow)) mm³/s and \(number(s.layerOverheadSeconds)) s extra per layer",
+                          "\(mm(s.filamentDiameter)) mm filament",
+                          "No supports, brim or purge; heating and leveling not included",
                       ])
     }
 
-    /// Atajo con el análisis de la malla: nil si no es cerrada (sin volumen).
+    /// Shortcut with the mesh analysis: nil if it is not closed (no volume).
     public static func estimate(mesh: TriangleMesh, analysis: MeshAnalysis, material: PrintMaterial,
                                 settings: Settings? = nil) -> Result? {
         estimate(mesh: mesh, volumeMM3: analysis.volume, material: material, settings: settings)
     }
 
-    private static let spanish = Locale(identifier: "es_ES")
+    private static let english = Locale(identifier: "en_US")
 
     private static func mm(_ v: Double) -> String {
-        v.formatted(.number.precision(.fractionLength(0...2)).locale(spanish))
+        v.formatted(.number.precision(.fractionLength(0...2)).locale(english))
     }
 
     private static func number(_ v: Double) -> String {
-        v.formatted(.number.precision(.fractionLength(0...1)).locale(spanish))
+        v.formatted(.number.precision(.fractionLength(0...1)).locale(english))
     }
 }

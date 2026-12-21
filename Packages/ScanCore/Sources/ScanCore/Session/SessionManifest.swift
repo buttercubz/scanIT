@@ -1,10 +1,10 @@
 import Foundation
 
-/// Perfil de imagen elegido en el iPhone para toda la sesión.
+/// Image profile chosen on the iPhone for the whole session.
 public enum CaptureMode: String, Codable, Sendable, CaseIterable {
-    /// HEIF a 48 MP (8064 × 6048) desde la gran angular física.
+    /// 48 MP HEIF (8064 × 6048) from the physical wide-angle camera.
     case heif48
-    /// Bayer RAW lineal de 12 MP (.dng).
+    /// 12 MP linear Bayer RAW (.dng).
     case bayerRaw12
 
     public var fileExtension: String {
@@ -22,46 +22,47 @@ public enum CaptureMode: String, Codable, Sendable, CaseIterable {
     }
 }
 
-/// Fuente de profundidad por foto. En dispositivos sin LiDAR (p. ej. iPhone 15 Plus) es `.none`.
+/// Depth source per photo. On devices without LiDAR (e.g. iPhone 15 Plus) it is `.none`.
 public enum DepthSource: String, Codable, Sendable, CaseIterable {
     case none
-    /// `builtInLiDARDepthCamera`: profundidad métrica en metros (DepthFloat32).
+    /// `builtInLiDARDepthCamera`: metric depth in meters (DepthFloat32).
     case lidar
-    /// `builtInDualWideCamera` (iPhone sin LiDAR): profundidad por disparidad entre las dos cámaras traseras. Métrica solo
-    /// si la cámara la da como absoluta; de momento solo sirve para comprobar la escala, no entra en la reconstrucción.
+    /// `builtInDualWideCamera` (iPhone without LiDAR): depth from disparity between the two rear cameras. Metric only if
+    /// the camera reports it as absolute; for now it is only used to check the scale and does not go into the
+    /// reconstruction.
     case stereo
-    /// `builtInTrueDepthCamera` (la cámara frontal de Face ID): luz estructurada infrarroja, métrica, de 20 a 50 cm.
-    /// Cuenta como la del LiDAR (escala y reconstrucción).
+    /// `builtInTrueDepthCamera` (the Face ID front camera): infrared structured light, metric, from 20 to 50 cm. It counts
+    /// like the LiDAR one (scale and reconstruction).
     case truedepth
 
     public var displayName: String {
         switch self {
-        case .none: "sin profundidad"
+        case .none: "no depth"
         case .lidar: "LiDAR"
-        case .stereo: "estéreo"
+        case .stereo: "stereo"
         case .truedepth: "TrueDepth"
         }
     }
 
-    /// Profundidad en metros de verdad (no solo forma).
+    /// Depth in real meters (not just shape).
     public var isMetric: Bool { self == .lidar || self == .truedepth }
 }
 
-/// Cómo obtuvo la app la profundidad LiDAR junto a las fotos de alta resolución.
+/// How the app obtained the LiDAR depth alongside the high-resolution photos.
 public enum DepthStrategy: String, Codable, Sendable, CaseIterable {
-    /// Cada foto trae su propio `AVDepthData` (el formato admite profundidad a la resolución elegida).
+    /// Each photo carries its own `AVDepthData` (the format supports depth at the chosen resolution).
     case perPhoto
-    /// El formato de 48 MP no admite profundidad: cada N tomas se hace una toma con profundidad a menor resolución.
+    /// The 48 MP format does not support depth: every N shots a shot with depth is taken at a lower resolution.
     case alternating
 }
 
-/// Intrínsecos pinhole en píxeles, referidos a la imagen YA GIRADA a vertical (orientación EXIF aplicada).
+/// Pinhole intrinsics in pixels, referred to the image ALREADY ROTATED upright (EXIF orientation applied).
 public struct CameraIntrinsics: Codable, Sendable, Equatable {
     public var fx: Double
     public var fy: Double
     public var cx: Double
     public var cy: Double
-    /// Dimensiones de la imagen a las que se refieren fx, fy, cx, cy.
+    /// Image dimensions that fx, fy, cx, cy refer to.
     public var referenceSize: PixelSize
 
     public init(fx: Double, fy: Double, cx: Double, cy: Double, referenceSize: PixelSize) {
@@ -72,31 +73,31 @@ public struct CameraIntrinsics: Codable, Sendable, Equatable {
         self.referenceSize = referenceSize
     }
 
-    /// Reescala a otra resolución con la misma relación de aspecto (p. ej. al mapa de profundidad).
+    /// Rescales to another resolution with the same aspect ratio (e.g. to the depth map).
     public func scaled(to size: PixelSize) -> CameraIntrinsics {
         let sx = Double(size.width) / Double(referenceSize.width)
         let sy = Double(size.height) / Double(referenceSize.height)
         return CameraIntrinsics(fx: fx * sx, fy: fy * sy, cx: cx * sx, cy: cy * sy, referenceSize: size)
     }
 
-    /// Transforma intrínsecos del sensor (sin girar) a la imagen con la orientación EXIF aplicada.
-    /// `exifOrientation` sigue la convención TIFF/EXIF 1…8 (`CGImagePropertyOrientation.rawValue`).
+    /// Transforms sensor intrinsics (unrotated) to the image with the EXIF orientation applied. `exifOrientation` follows
+    /// the TIFF/EXIF 1…8 convention (`CGImagePropertyOrientation.rawValue`).
     public func applyingEXIFOrientation(_ exifOrientation: UInt32) -> CameraIntrinsics {
         let w = Double(referenceSize.width), h = Double(referenceSize.height)
         switch exifOrientation {
-        case 2: // espejo horizontal
+        case 2: // horizontal mirror
             return .init(fx: fx, fy: fy, cx: w - cx, cy: cy, referenceSize: referenceSize)
         case 3: // 180°
             return .init(fx: fx, fy: fy, cx: w - cx, cy: h - cy, referenceSize: referenceSize)
-        case 4: // espejo vertical
+        case 4: // vertical mirror
             return .init(fx: fx, fy: fy, cx: cx, cy: h - cy, referenceSize: referenceSize)
-        case 5: // transpuesta
+        case 5: // transposed
             return .init(fx: fy, fy: fx, cx: cy, cy: cx, referenceSize: .init(width: Int(h), height: Int(w)))
-        case 6: // girar 90° horario para mostrar (retrato típico del iPhone)
+        case 6: // rotate 90° clockwise to display (typical iPhone portrait)
             return .init(fx: fy, fy: fx, cx: h - cy, cy: cx, referenceSize: .init(width: Int(h), height: Int(w)))
-        case 7: // transversa
+        case 7: // transverse
             return .init(fx: fy, fy: fx, cx: h - cy, cy: w - cx, referenceSize: .init(width: Int(h), height: Int(w)))
-        case 8: // girar 90° antihorario para mostrar
+        case 8: // rotate 90° counterclockwise to display
             return .init(fx: fy, fy: fx, cx: cy, cy: w - cx, referenceSize: .init(width: Int(h), height: Int(w)))
         default:
             return self
@@ -104,17 +105,17 @@ public struct CameraIntrinsics: Codable, Sendable, Equatable {
     }
 }
 
-/// Anillo de altura de la captura guiada.
+/// Height ring of the guided capture.
 public enum CaptureRing: String, Codable, Sendable, CaseIterable, Hashable {
     case low
     case mid
     case high
-    /// Pasada adicional con la pieza volteada (cara inferior).
+    /// Additional pass with the part flipped (bottom face).
     case flipped
-    /// Tomas de detalle libres.
+    /// Free detail shots.
     case detail
 
-    /// Elevación nominal de la cámara sobre el plano de la pieza, en grados.
+    /// Nominal camera elevation above the part's plane, in degrees.
     public var nominalElevationDegrees: Double? {
         switch self {
         case .low: 10
@@ -127,16 +128,16 @@ public enum CaptureRing: String, Codable, Sendable, CaseIterable, Hashable {
 
     public var displayName: String {
         switch self {
-        case .low: "Bajo"
+        case .low: "Low"
         case .mid: "45°"
-        case .high: "Superior"
-        case .flipped: "Volteada"
-        case .detail: "Detalle"
+        case .high: "Top"
+        case .flipped: "Flipped"
+        case .detail: "Detail"
         }
     }
 }
 
-/// Vector 3D serializable (gravedad en unidades g, puntos del modelo en metros).
+/// Serializable 3D vector (gravity in g units, model points in meters).
 public struct Vector3: Codable, Sendable, Equatable, Hashable {
     public var x: Double
     public var y: Double
@@ -178,17 +179,17 @@ public struct WhiteBalanceGains: Codable, Sendable, Equatable {
     }
 }
 
-/// Parámetros ópticos bloqueados durante toda la sesión.
+/// Optical parameters locked for the whole session.
 public struct LockedCameraParameters: Codable, Sendable, Equatable {
     public var deviceModel: String
-    /// Tipo de AVCaptureDevice usado; debe ser la gran angular física.
+    /// Type of AVCaptureDevice used; it must be the physical wide-angle camera.
     public var deviceType: String
     public var lensPosition: Float
     public var exposureDurationSeconds: Double
     public var iso: Float
     public var whiteBalanceGains: WhiteBalanceGains
     public var photoDimensions: PixelSize
-    /// Distancia focal equivalente a 35 mm informada por el dispositivo, si se conoce.
+    /// 35 mm equivalent focal length reported by the device, if known.
     public var focalLength35mmEquivalent: Float?
 
     public init(
@@ -212,61 +213,75 @@ public struct LockedCameraParameters: Codable, Sendable, Equatable {
     }
 }
 
-/// Un disparo de la sesión. Las rutas son relativas a la carpeta de sesión.
+/// One shot of the session. Paths are relative to the session folder.
 public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
-    /// Índice 1-based; también es el id de `PhotogrammetrySample`.
+    /// 1-based index; it is also the `PhotogrammetrySample` id.
     public var index: Int
     public var frameFile: String
     public var sha256: String
     public var byteCount: Int64
     public var maskFile: String?
     public var maskSHA256: String?
-    /// La máscara es de la pieza sola (`masks/NNNN_part.tif`), no de todo el primer plano (hoja incluida).
+    /// The mask is of the part alone (`masks/NNNN_part.tif`), not of the whole foreground (sheet included).
     public var hasPartMask: Bool { maskFile?.hasSuffix("_part.tif") == true }
-    /// `depth/NNNN_depth.tif`: profundidad float32 en metros, ya girada a la orientación vertical (solo modo LiDAR).
+    /// `depth/NNNN_depth.tif`: float32 depth in meters, already rotated to portrait orientation (LiDAR mode only).
     public var depthFile: String?
     public var depthSHA256: String?
-    /// Lo que dijo la cámara de su profundidad: `absolute` (métrica) o `relative` (solo forma, escala desconocida).
+    /// What the camera said about its depth: `absolute` (metric) or `relative` (shape only, unknown scale).
     public var depthAccuracy: String?
-    /// De dónde viene la profundidad de esta toma (en un escaneo combinado hay de varias); `nil` = la de la sesión.
+    /// Where this shot's depth comes from (a combined scan has several kinds); `nil` = the session's.
     public var depthSource: DepthSource?
-    /// Intrínsecos de la toma (vertical). Imprescindibles para fusionar la profundidad LiDAR con la malla.
+    /// Intrinsics of the shot (upright). Essential for fusing the LiDAR depth with the mesh.
     public var intrinsics: CameraIntrinsics?
-    /// Resolución de la foto ya girada; en modo `alternating` las tomas con profundidad son más pequeñas.
+    /// Resolution of the photo, already rotated; in `alternating` mode the shots with depth are smaller.
     public var imageSize: PixelSize?
     public var metaFile: String?
-    /// `CMDeviceMotion.gravity` en el marco del dispositivo (unidades g), capturado con la app en vertical.
+    /// `CMDeviceMotion.gravity` in the device frame (g units), captured with the app in portrait.
     public var gravity: Vector3?
     public var ring: CaptureRing
-    /// Guiñada relativa al primer disparo de la sesión, en grados [0, 360).
+    /// Yaw relative to the session's first shot, in degrees [0, 360).
     public var yawDegrees: Double?
-    /// Inclinación de la cámara respecto al horizonte, en grados (negativo = mirando hacia abajo).
+    /// Camera tilt relative to the horizon, in degrees (negative = looking down).
     public var pitchDegrees: Double?
     public var capturedAt: Date
-    /// Pose de ARKit (solo captura guiada): da la escala sin LiDAR ni hoja y el volumen de recorte.
+    /// ARKit pose (guided capture only): gives the scale without LiDAR or sheet, and the crop volume.
     public var arkit: ARKitShotPose?
-    /// Punto de la cúpula guiada que cubrió esta toma (`CaptureDome`).
+    /// Point of the guided dome that this shot covered (`CaptureDome`).
     public var domeTarget: Int?
-    /// Marcado en el Mac durante la curación; no se envía a reconstrucción.
+    /// Marked on the Mac during curation; not sent to reconstruction.
     public var excluded: Bool
     public var exclusionReason: String?
-    /// Escaneo del que se trajo esta foto al combinar dos (`SessionMerge`).
+    /// Scan this photo was brought from when combining two (`SessionMerge`).
     public var mergedFrom: UUID?
-    /// Es una de las fotos que faltaban (`PhotoRequest`): se hizo otro día, con la pieza en otro sitio y quizá tumbada.
+    /// It is one of the missing photos (`PhotoRequest`): it was taken another day, with the part in another place and
+    /// perhaps lying down.
     public var requested: Bool?
 
     public var id: Int { index }
 
-    /// Motivo de las fotos que se repitieron en el iPhone por salir movidas: las descarta quien estaba delante de la pieza, y
-    /// ni la mezcla ni la poda del Mac las recuperan.
-    public static let repeatedReason = "Repetida en el iPhone"
+    /// Reason for photos that were retaken on the iPhone because they came out blurry: they are discarded by whoever was in
+    /// front of the part, and neither the Mac's merging nor its pruning brings them back.
+    public static let repeatedReason = "Retaken on the iPhone"
+    /// Reason for photos the user removed by hand: only the user brings them back.
+    public static let manualReason = "Excluded by hand"
 
-    /// La foto es de la cámara frontal (TrueDepth), que mira por el lado de la pantalla.
+    /// Sessions recorded before the apps were in English stored these reasons in Spanish. They are compared by value, so
+    /// they are read as the current ones.
+    static func currentReason(_ stored: String) -> String {
+        switch stored {
+        case "Repetida en el iPhone": repeatedReason
+        case "Excluida a mano": manualReason
+        default: stored.replacingOccurrences(of: "Desenfocada o movida (", with: "Out of focus or blurry (")
+            .replacingOccurrences(of: " % de la mediana)", with: "% of the median)")
+        }
+    }
+
+    /// The photo is from the front camera (TrueDepth), which looks out of the screen side.
     public var isFrontCamera: Bool { depthSource == .truedepth }
 
-    /// Gravedad en los ejes de la cámara que hizo la foto (x a la derecha, y arriba, mira hacia −z), que es como la
-    /// espera RealityKit. `gravity` va en los del teléfono: coinciden con la cámara trasera, pero la frontal está girada
-    /// 180° sobre la vertical. Sin esto los escaneos TrueDepth salían tumbados 90°.
+    /// Gravity in the axes of the camera that took the photo (x to the right, y up, looks toward −z), which is how
+    /// RealityKit expects it. `gravity` is in the phone's axes: they match the rear camera, but the front one is rotated
+    /// 180° about the vertical. Without this, TrueDepth scans came out tipped over by 90°.
     public var cameraGravity: Vector3? {
         gravity.map { isFrontCamera ? Vector3(x: -$0.x, y: $0.y, z: -$0.z) : $0 }
     }
@@ -343,20 +358,20 @@ public struct ShotRecord: Codable, Sendable, Equatable, Identifiable {
         arkit = (try? c.decodeIfPresent(ARKitShotPose.self, forKey: .arkit)) ?? nil
         domeTarget = try c.decodeIfPresent(Int.self, forKey: .domeTarget)
         excluded = try c.decodeIfPresent(Bool.self, forKey: .excluded) ?? false
-        exclusionReason = try c.decodeIfPresent(String.self, forKey: .exclusionReason)
+        exclusionReason = try c.decodeIfPresent(String.self, forKey: .exclusionReason).map(Self.currentReason)
         mergedFrom = (try? c.decodeIfPresent(UUID.self, forKey: .mergedFrom)) ?? nil
         requested = (try? c.decodeIfPresent(Bool.self, forKey: .requested)) ?? nil
     }
 }
 
-/// Calibración métrica por dos puntos medidos con calibre.
+/// Metric calibration from two points measured with calipers.
 public struct ScaleCalibration: Codable, Sendable, Equatable {
-    /// Puntos en coordenadas del modelo reconstruido (metros de RealityKit).
+    /// Points in coordinates of the reconstructed model (RealityKit meters).
     public var pointA: Vector3
     public var pointB: Vector3
-    /// Medida real entre A y B tomada con calibre, en milímetros.
+    /// Real measurement between A and B taken with calipers, in millimeters.
     public var measuredMillimeters: Double
-    /// Factor adimensional: mm reales = coordenada_modelo_m × 1000 × factor.
+    /// Dimensionless factor: real mm = model_coordinate_m × 1000 × factor.
     public var factor: Double
     public var calibratedAt: Date
 
@@ -371,23 +386,23 @@ public struct ScaleCalibration: Codable, Sendable, Equatable {
 
 public enum ScaleSource: String, Codable, Sendable, CaseIterable {
     case none
-    /// Hoja de calibración con marcadores QR (funciona con cualquier iPhone).
+    /// Calibration sheet with QR markers (works with any iPhone).
     case markers
     case lidar
     case caliper
-    /// Trayectoria de la cámara medida por ARKit (captura guiada, cualquier iPhone; ±1–2 %).
+    /// Camera trajectory measured by ARKit (guided capture, any iPhone; ±1–2%).
     case arkit
 }
 
-/// Escala métrica estimada automáticamente comparando la profundidad LiDAR con la malla.
+/// Metric scale estimated automatically by comparing the LiDAR depth with the mesh.
 public struct DepthScaleEstimate: Codable, Sendable, Equatable {
-    /// Mismo significado que `ScaleCalibration.factor`.
+    /// Same meaning as `ScaleCalibration.factor`.
     public var factor: Double
-    /// Desviación absoluta mediana de los cocientes, relativa (0.01 = 1 %).
+    /// Median absolute deviation of the ratios, relative (0.01 = 1%).
     public var relativeMAD: Double
     public var samplesUsed: Int
     public var shotsUsed: Int
-    /// Error residual LiDAR↔malla tras aplicar la escala, en milímetros.
+    /// Residual LiDAR↔mesh error after applying the scale, in millimeters.
     public var residualRMSMillimeters: Double
     public var residualP90Millimeters: Double
     public var estimatedAt: Date
@@ -404,7 +419,7 @@ public struct DepthScaleEstimate: Codable, Sendable, Equatable {
     }
 }
 
-/// `session.json`: contrato entre la app de captura y cualquier motor de reconstrucción.
+/// `session.json`: contract between the capture app and any reconstruction engine.
 public struct SessionManifest: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
     public static let fileName = "session.json"
@@ -418,37 +433,38 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     public var depthStrategy: DepthStrategy?
     public var camera: LockedCameraParameters?
     public var shots: [ShotRecord]
-    /// Calibración manual de 2 puntos (calibre). Con LiDAR sirve de verificación.
+    /// Manual 2-point calibration (calipers). With LiDAR it serves as verification.
     public var calibration: ScaleCalibration?
-    /// Escala automática por LiDAR, si la sesión tiene profundidad y ya se reconstruyó.
+    /// Automatic LiDAR scale, if the session has depth and has already been reconstructed.
     public var depthScale: DepthScaleEstimate?
-    /// La misma estimación con la profundidad estéreo de la cámara doble: comprobación de la escala en iPhones sin LiDAR
-    /// (no se usa para escalar hasta saber cuánto acierta).
+    /// The same estimate with the stereo depth of the dual camera: a scale check on iPhones without LiDAR (not used for
+    /// scaling until it is known how accurate it is).
     public var stereoScale: DepthScaleEstimate?
-    /// Escala automática por la hoja de calibración con marcadores.
+    /// Automatic scale from the calibration sheet with markers.
     public var markerScale: MarkerScaleEstimate?
-    /// Medidas de la hoja impresa usada en esta sesión (sobreviven a una nueva reconstrucción).
+    /// Measurements of the printed sheet used in this session (they survive a new reconstruction).
     public var calibrationSheet: CalibrationSheetInfo?
-    /// Cotas conocidas de la pieza para comprobar la malla.
+    /// Known dimensions of the part to check the mesh.
     public var knownDimensions: [KnownDimension] = []
     public var preferredScaleSource: ScaleSource?
-    /// Orientar la pieza como estaba sobre la hoja de calibración (`nil` = sí, si hay escala por hoja).
-    /// Se guarda aquí para que el STL exportado y el diagnóstico usen siempre el mismo sistema de coordenadas.
+    /// Orient the part as it stood on the calibration sheet (`nil` = yes, if there is a sheet scale). It is saved here so
+    /// that the exported STL and the diagnosis always use the same coordinate system.
     public var alignToSheet: Bool?
     public var notes: String?
-    /// Captura guiada con ARKit: pasadas, centro y volumen de la pieza.
+    /// Guided capture with ARKit: passes, center and volume of the part.
     public var guided: GuidedCaptureInfo?
-    /// El iPhone pulsó «Terminar»: la captura está completa y el Mac puede procesarla sola.
+    /// The iPhone pressed "Finish": the capture is complete and the Mac can process it on its own.
     public var captureFinishedAt: Date?
-    /// Lo que gastó el iPhone durante el escaneo.
+    /// What the iPhone used during the scan.
     public var usage: CaptureUsage?
-    /// Escala automática por la trayectoria de ARKit (la calcula el Mac).
+    /// Automatic scale from the ARKit trajectory (computed by the Mac).
     public var arkitScale: ARKitScaleEstimate?
-    /// Origen de la sesión: "CaptureApp", "import", etc.
+    /// Origin of the session: "CaptureApp", "import", etc.
     public var source: String?
-    /// Preparación para imprimir (reparar, compensar, ajustar a cotas…); `nil` = la de por defecto.
+    /// Print preparation (repair, compensate, fit to dimensions…); `nil` = the default.
     public var printPrep: PrintPrep?
-    /// Son las fotos que faltaban de otro escaneo (`PhotoRequest`): al llegar, el Mac las suma a ese y no las procesa aparte.
+    /// These are the missing photos of another scan (`PhotoRequest`): when they arrive, the Mac adds them to that one and
+    /// does not process them separately.
     public var complements: UUID?
     public var photoRequest: UUID?
 
@@ -498,8 +514,8 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         captureMode = try c.decode(CaptureMode.self, forKey: .captureMode)
         depthSource = (try? c.decodeIfPresent(DepthSource.self, forKey: .depthSource)) ?? .none
         depthStrategy = try c.decodeIfPresent(DepthStrategy.self, forKey: .depthStrategy)
-        // Lo que no es captura (cámara bloqueada, escalas, cotas) se lee con tolerancia: si otra versión de la app
-        // cambió la forma de uno de estos bloques, se pierde ese bloque (recalculable), no la sesión entera.
+        // Whatever is not capture data (locked camera, scales, dimensions) is read tolerantly: if another version of the
+        // app changed the shape of one of these blocks, that block is lost (it can be recomputed), not the whole session.
         camera = (try? c.decodeIfPresent(LockedCameraParameters.self, forKey: .camera)) ?? nil
         shots = try c.decodeIfPresent([ShotRecord].self, forKey: .shots) ?? []
         calibration = (try? c.decodeIfPresent(ScaleCalibration.self, forKey: .calibration)) ?? nil
@@ -523,30 +539,30 @@ public struct SessionManifest: Codable, Sendable, Equatable {
 
     public var activeShots: [ShotRecord] { shots.filter { !$0.excluded } }
 
-    /// De dónde viene la profundidad de una toma (la suya o, si no la dice, la de la sesión).
+    /// Where a shot's depth comes from (its own or, if it does not say, the session's).
     public func depthSource(of shot: ShotRecord) -> DepthSource {
         shot.depthFile == nil ? .none : (shot.depthSource ?? depthSource)
     }
 
-    /// La toma trae profundidad en metros (LiDAR o TrueDepth, y la cámara no la dio como relativa): entra en la escala
-    /// y en la reconstrucción.
+    /// The shot carries depth in meters (LiDAR or TrueDepth, and the camera did not report it as relative): it goes into
+    /// the scale and the reconstruction.
     public func hasMetricDepth(_ shot: ShotRecord) -> Bool {
         depthSource(of: shot).isMetric && shot.depthAccuracy != "relative"
     }
 
-    /// Hay profundidad métrica (LiDAR o TrueDepth) en alguna toma.
+    /// There is metric depth (LiDAR or TrueDepth) in some shot.
     public var hasDepth: Bool { shots.contains { hasMetricDepth($0) } }
-    /// Alguna foto activa trae un mapa de profundidad, de la fuente que sea (para mostrarlo).
+    /// Some active photo carries a depth map, from whatever source (to display it).
     public var hasAnyDepthFile: Bool { shots.contains { !$0.excluded && $0.depthFile != nil } }
-    /// Profundidad estéreo de la cámara doble (solo para comprobar la escala).
+    /// Stereo depth from the dual camera (only to check the scale).
     public var hasStereoDepth: Bool { shots.contains { depthSource(of: $0) == .stereo } }
-    /// Fuentes de profundidad de las tomas (para decirlo en la interfaz).
+    /// Depth sources of the shots (to state it in the interface).
     public var depthSourcesUsed: [DepthSource] {
         DepthSource.allCases.filter { s in s != .none && shots.contains { depthSource(of: $0) == s } }
     }
 
-    /// Escalas disponibles, en orden de prioridad por defecto: hoja de marcadores (geometría conocida),
-    /// LiDAR, calibre de 2 puntos y, por último, la trayectoria de ARKit (la menos precisa, pero siempre hay).
+    /// Available scales, in default priority order: marker sheet (known geometry), LiDAR, 2-point calipers and, last, the
+    /// ARKit trajectory (the least precise, but always there).
     public var availableScales: [(source: ScaleSource, factor: Double)] {
         var out: [(ScaleSource, Double)] = []
         if let markerScale { out.append((.markers, markerScale.factor)) }
@@ -560,22 +576,22 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         availableScales.first { $0.source == source }?.factor
     }
 
-    /// Escala vigente para exportar: la preferida por el usuario si existe; si no, la de mayor prioridad.
-    /// Las demás fuentes quedan como verificación cruzada.
+    /// Current scale for export: the user's preferred one if it exists; otherwise, the highest priority one. The other
+    /// sources remain as a cross-check.
     public var effectiveScale: (factor: Double, source: ScaleSource) {
         if let preferred = preferredScaleSource, let f = scaleFactor(preferred) { return (f, preferred) }
         if let first = availableScales.first { return (first.factor, first.source) }
         return (1, .none)
     }
 
-    /// Diferencia relativa entre dos fuentes de escala (0.01 = 1 %), si existen ambas.
+    /// Relative difference between two scale sources (0.01 = 1%), if both exist.
     public func scaleDifference(_ a: ScaleSource, _ b: ScaleSource) -> Double? {
         guard let fa = scaleFactor(a), let fb = scaleFactor(b), fb != 0 else { return nil }
         return abs(fa - fb) / fb
     }
 
-    /// Verificación con calibre: diferencia entre la escala vigente y la del calibre
-    /// (o, si la vigente es el calibre, con la siguiente fuente disponible).
+    /// Caliper check: difference between the current scale and the caliper one (or, if the current one is the calipers,
+    /// with the next available source).
     public var scaleDiscrepancy: Double? {
         let current = effectiveScale.source
         if current != .caliper { return scaleDifference(current, .caliper) }
@@ -591,12 +607,12 @@ public struct SessionManifest: Codable, Sendable, Equatable {
 
     public func shot(index: Int) -> ShotRecord? { shots.first { $0.index == index } }
 
-    /// Combina el manifest que llega del iPhone (`remote`) con el que ya tenía el Mac (`self`).
+    /// Merges the manifest arriving from the iPhone (`remote`) with the one the Mac already had (`self`).
     ///
-    /// El iPhone manda en lo que es captura (lista de fotos, cámara, nombre). El Mac conserva lo que solo él
-    /// sabe: escalas, medidas de la hoja, cotas conocidas, la fuente de escala preferida y, foto a foto, si la
-    /// excluyó en la curación. Sin esto, volver a enviar una sesión (o sincronizarla mientras se captura)
-    /// borraría la calibración hecha en el Mac.
+    /// The iPhone rules on whatever is capture data (photo list, camera, name). The Mac keeps what only it knows: scales,
+    /// sheet measurements, known dimensions, the preferred scale source and, photo by photo, whether it was excluded during
+    /// curation. Without this, sending a session again (or syncing it while capturing) would erase the calibration done on
+    /// the Mac.
     public func mergingCapture(from remote: SessionManifest) -> SessionManifest {
         var out = remote
         out.calibration = calibration ?? remote.calibration
@@ -604,8 +620,8 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         out.markerScale = markerScale ?? remote.markerScale
         out.arkitScale = arkitScale ?? remote.arkitScale
         out.stereoScale = stereoScale ?? remote.stereoScale
-        // El modelo exacto, los retoques y cómo se imprime solo los sabe el Mac: sin esto, tocar «Nuevo escaneo» en el iPhone
-        // (que vuelve a mandar el anterior) devolvía la pieza a la malla escaneada.
+        // Only the Mac knows the exact model, the touch-ups and how it is printed: without this, tapping "New scan" on the
+        // iPhone (which resends the previous one) took the part back to the scanned mesh.
         out.printPrep = printPrep ?? remote.printPrep
         out.calibrationSheet = calibrationSheet ?? remote.calibrationSheet
         if !knownDimensions.isEmpty { out.knownDimensions = knownDimensions }
@@ -614,21 +630,21 @@ public struct SessionManifest: Codable, Sendable, Equatable {
         out.notes = notes ?? remote.notes
         let mine = Dictionary(shots.map { ($0.index, $0) }, uniquingKeysWith: { a, _ in a })
         for i in out.shots.indices {
-            // Mismo índice y mismo contenido: es la misma foto (el índice se reutiliza al deshacer una toma).
+            // Same index and same content: it is the same photo (the index is reused when a shot is undone).
             guard let local = mine[out.shots[i].index], local.sha256 == out.shots[i].sha256 else { continue }
-            // Una foto que se repitió allí (salió movida) está descartada, opine lo que opine el Mac de su nitidez.
+            // A photo that was retaken there (it came out blurry) is discarded, whatever the Mac thinks of its sharpness.
             if !(out.shots[i].excluded && out.shots[i].exclusionReason == ShotRecord.repeatedReason) {
                 out.shots[i].excluded = local.excluded
                 out.shots[i].exclusionReason = local.exclusionReason
             }
             out.shots[i].metaFile = local.metaFile ?? out.shots[i].metaFile
-            // El Mac rehace las máscaras con la foto entera: son mejores que las que llegan.
+            // The Mac redoes the masks with the whole photo: they are better than the ones that arrive.
             if local.maskSHA256 != nil, local.hasPartMask {
                 out.shots[i].maskFile = local.maskFile
                 out.shots[i].maskSHA256 = local.maskSHA256
             }
         }
-        // Las fotos añadidas aquí desde otro escaneo no las conoce el iPhone.
+        // The iPhone does not know about photos added here from another scan.
         let theirs = Set(out.shots.map(\.index)), added = shots.filter { $0.mergedFrom != nil && !theirs.contains($0.index) }
         if !added.isEmpty {
             out.shots = (out.shots + added).sorted { $0.index < $1.index }
@@ -638,10 +654,9 @@ public struct SessionManifest: Codable, Sendable, Equatable {
     }
 }
 
-/// Codificación JSON común del contrato (fechas ISO 8601, salida legible y estable).
-/// Las fechas llevan milisegundos: la poda por ráfagas compara instantes de disparo separados por menos de 1 s.
-/// Formato `2026-12-18T04:19:00.351Z`, codificado con milisegundos enteros para que la ida y vuelta sea exacta
-/// (el formateador ISO 8601 de Foundation trunca: .350 → .349).
+/// Common JSON encoding of the contract (ISO 8601 dates, readable and stable output). Dates carry milliseconds: burst
+/// pruning compares shot instants less than 1 s apart. Format `2026-12-18T04:19:00.351Z`, encoded with integer milliseconds
+/// so the round trip is exact (Foundation's ISO 8601 formatter truncates: .350 → .349).
 public enum ScanJSON {
     public static func encoder() -> JSONEncoder {
         let e = JSONEncoder()
@@ -659,14 +674,14 @@ public enum ScanJSON {
             let c = try decoder.singleValueContainer()
             let text = try c.decode(String.self)
             guard let date = parseISO8601(text) else {
-                throw DecodingError.dataCorruptedError(in: c, debugDescription: "Fecha ISO 8601 no válida: \(text)")
+                throw DecodingError.dataCorruptedError(in: c, debugDescription: "Invalid ISO 8601 date: \(text)")
             }
             return date
         }
         return d
     }
 
-    /// Redondea a milisegundos (la precisión que sobrevive a `session.json`).
+    /// Rounds to milliseconds (the precision that survives in `session.json`).
     public static func roundedToMilliseconds(_ date: Date) -> Date {
         Date(timeIntervalSince1970: Double(milliseconds(date)) / 1000)
     }
@@ -706,15 +721,15 @@ public enum ScanCoreError: Error, LocalizedError, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .unsupportedSchemaVersion(let v): "Versión de esquema no soportada: \(v)"
-        case .missingFile(let f): "Falta el archivo \(f)"
-        case .invalidPath(let p): "Ruta no válida: \(p)"
-        case .hashMismatch(let f, let e, let a): "SHA-256 no coincide en \(f) (esperado \(e.prefix(12))…, obtenido \(a.prefix(12))…)"
-        case .metalUnavailable: "No hay GPU Metal disponible"
-        case .imageDecodingFailed(let f): "No se pudo decodificar la imagen \(f)"
-        case .malformedMesh(let m): "Malla no válida: \(m)"
-        case .invalidCalibration(let m): "Calibración no válida: \(m)"
-        case .protocolViolation(let m): "Error de protocolo: \(m)"
+        case .unsupportedSchemaVersion(let v): "Unsupported schema version: \(v)"
+        case .missingFile(let f): "Missing file \(f)"
+        case .invalidPath(let p): "Invalid path: \(p)"
+        case .hashMismatch(let f, let e, let a): "SHA-256 does not match in \(f) (expected \(e.prefix(12))…, got \(a.prefix(12))…)"
+        case .metalUnavailable: "No Metal GPU available"
+        case .imageDecodingFailed(let f): "Could not decode image \(f)"
+        case .malformedMesh(let m): "Invalid mesh: \(m)"
+        case .invalidCalibration(let m): "Invalid calibration: \(m)"
+        case .protocolViolation(let m): "Protocol error: \(m)"
         }
     }
 }

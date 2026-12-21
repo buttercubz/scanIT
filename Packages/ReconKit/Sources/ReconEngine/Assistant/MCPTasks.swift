@@ -1,19 +1,19 @@
 import Foundation
 import ScanCore
 
-/// Un trabajo que sigue por su cuenta (extensión `tasks` de MCP): el programa de la IA pregunta cada pocos segundos y, al
-/// terminar, le da el resultado a la IA para que continúe sola.
+/// A job that carries on by itself (the MCP `tasks` extension): the AI's program asks every few seconds and, when it
+/// finishes, gives the result to the AI so it can continue on its own.
 ///
-/// No se guarda nada: el identificador dice qué escaneo y qué petición, y el estado se lee del disco cada vez. Así vale aunque el
-/// servidor se reinicie o se actualice a mitad.
+/// Nothing is stored: the identifier says which scan and which request, and the status is read from disk every time. So it
+/// works even if the server restarts or updates midway.
 struct MCPTask: Sendable, Equatable {
     enum Kind: String, Sendable { case processing, photos }
 
     struct ID: Sendable, Equatable {
         var kind: Kind
-        /// Nombre de la carpeta del escaneo.
+        /// Name of the scan folder.
         var folder: String
-        /// Cuándo se pidió: si después se pidió otra cosa, ya no es esta.
+        /// When it was requested: if something else was requested afterwards, it is no longer this one.
         var date: Date
 
         var text: String {
@@ -29,7 +29,7 @@ struct MCPTask: Sendable, Equatable {
             self.init(kind: kind, folder: folder, date: Date(timeIntervalSince1970: ms / 1000))
         }
 
-        /// La fecha se guarda en el disco con milisegundos.
+        /// The date is saved to disk with milliseconds.
         func matches(_ other: Date) -> Bool { abs(date.timeIntervalSince(other)) < 0.005 }
     }
 
@@ -43,7 +43,7 @@ struct MCPTask: Sendable, Equatable {
     var status: Status
     var updatedAt: Date
 
-    /// Como va en la respuesta de `tools/call` y de `tasks/get`.
+    /// As it goes in the response to `tools/call` and `tasks/get`.
     var fields: [String: JSONValue] {
         var out: [String: JSONValue] = ["taskId": .string(id.text), "createdAt": .string(Self.iso(id.date)), "lastUpdatedAt": .string(Self.iso(updatedAt)),
                                         "ttlMs": .null, "pollIntervalMs": 10_000]
@@ -63,7 +63,7 @@ struct MCPTask: Sendable, Equatable {
 extension MCPServer {
     func task(_ params: JSONValue) throws -> MCPTask.ID {
         guard let id = params["taskId"]?.string.flatMap(MCPTask.ID.init), sessions().contains(where: { $0.folder.root.lastPathComponent == id.folder }) else {
-            throw ProtocolError(code: -32602, message: "tarea desconocida")
+            throw ProtocolError(code: -32602, message: "unknown task")
         }
         return id
     }
@@ -80,16 +80,17 @@ extension MCPServer {
         let folder = SessionFolder(root: root.appending(path: id.folder, directoryHint: .isDirectory))
         switch id.kind {
         case .processing:
-            // Si la app ya está en ello, se deja terminar: el resultado sirve igual y pararlo tiraría minutos de trabajo.
+            // If the app is already on it, it is left to finish: the result is just as useful and stopping it would throw
+            // away minutes of work.
             guard var request = ProcessingRequest.load(folder), id.matches(request.date), request.status == .pending else { return }
             request.status = .rejected
-            request.message = "cancelada"
+            request.message = "cancelled"
             try request.save(folder)
         case .photos: try cancelPhotos(id, folder)
         }
     }
 
-    // MARK: - Volver a procesar (lo hace ReconStudio)
+    // MARK: - Processing again (done by ReconStudio)
 
     func requestProcessing(_ args: JSONValue) throws -> (task: MCPTask?, text: String) {
         let root = try resolve(args["session"]?.string ?? "latest", editing: true).url
@@ -99,51 +100,52 @@ extension MCPServer {
         let manifest = try folder.readManifest()
         let wanted = (args["exclude_photos"]?.array ?? []).compactMap(\.int)
         let unknown = wanted.filter { manifest.shot(index: $0) == nil }
-        guard unknown.isEmpty else { throw ShapeError("no existen las fotos \(unknown)") }
+        guard unknown.isEmpty else { throw ShapeError("photos \(unknown) do not exist") }
         guard manifest.activeShots.count - wanted.count >= 20 else {
-            throw ShapeError("quedarían menos de 20 fotos: no se puede reconstruir así")
+            throw ShapeError("fewer than 20 photos would remain: it cannot be reconstructed like that")
         }
         let request = ProcessingRequest(detail: detail, excludePhotos: wanted, reason: args["reason"]?.string ?? "",
                                         reconstructionBefore: AssistantEditLog.reconstructionStamp(folder))
         try request.save(folder)
         pinned = root
         let open = Self.reconStudioRunning
-        let text = "Pedido a ReconStudio: volver a procesar «\(manifest.name)»" + (detail.map { " con detalle \($0)" } ?? "")
-            + (wanted.isEmpty ? "" : " sin las fotos \(wanted.map(String.init).joined(separator: ", "))") + ". "
-            + (open ? "ReconStudio está abierto: lo verá en unos segundos. Espera el resultado con processing_status (wait_minutes: 10)."
-                : "ReconStudio NO está abierto: pídele al usuario que lo abra (la petición queda guardada y la atenderá al abrirse).")
+        let text = "Requested from ReconStudio: process “\(manifest.name)” again" + (detail.map { " with detail \($0)" } ?? "")
+            + (wanted.isEmpty ? "" : " without photos \(wanted.map(String.init).joined(separator: ", "))") + ". "
+            + (open ? "ReconStudio is open: it will see it in a few seconds. Wait for the result with processing_status (wait_minutes: 10)."
+                : "ReconStudio is NOT open: ask the user to open it (the request is saved and will be handled when it opens).")
         let id = MCPTask.ID(kind: .processing, folder: root.lastPathComponent, date: request.date)
-        return (open ? MCPTask(id: id, status: .working("Esperando a ReconStudio"), updatedAt: request.date) : nil, text)
+        return (open ? MCPTask(id: id, status: .working("Waiting for ReconStudio"), updatedAt: request.date) : nil, text)
     }
 
     private func processingTask(_ id: MCPTask.ID, _ folder: SessionFolder) -> MCPTask {
         func now(_ s: MCPTask.Status) -> MCPTask { MCPTask(id: id, status: s, updatedAt: Date()) }
-        guard let request = ProcessingRequest.load(folder) else { return now(.cancelled("La petición ya no existe")) }
-        guard id.matches(request.date) else { return now(.cancelled("Se pidió otro proceso después")) }
+        guard let request = ProcessingRequest.load(folder) else { return now(.cancelled("The request no longer exists")) }
+        guard id.matches(request.date) else { return now(.cancelled("Another processing run was requested afterwards")) }
         let report = AutoPipeline.loadReport(folder)
         switch request.status {
         case .rejected:
-            return now(request.message == "cancelada" ? .cancelled("Cancelada") : .finished(text: statusText(folder), isError: true))
+            return now(request.message == "cancelled" ? .cancelled("Cancelled") : .finished(text: statusText(folder), isError: true))
         case .accepted where (report?.finishedAt).map { $0 > request.date } ?? false:
             return now(.finished(text: statusText(folder), isError: report?.succeeded != true))
         case .pending, .accepted:
-            // Sin la app nadie lo va a hacer: mejor decirlo que dejar a la IA esperando.
+            // Without the app nobody is going to do it: better to say so than leave the AI waiting.
             guard Self.reconStudioRunning || Date().timeIntervalSince(request.date) < 30 else {
-                return now(.finished(text: "ReconStudio está cerrado: la petición queda guardada y se atenderá al abrirlo. Pídele al usuario que lo abra y mira processing_status.", isError: true))
+                return now(.finished(text: "ReconStudio is closed: the request is saved and will be handled when it opens. Ask the user to open it and check processing_status.", isError: true))
             }
-            return now(.working(request.status == .pending ? "Esperando a ReconStudio" : Self.stage(report, since: request.date)))
+            return now(.working(request.status == .pending ? "Waiting for ReconStudio" : Self.stage(report, since: request.date)))
         }
     }
 
-    /// «Reconstruyendo (3 min)»: el paso que viene después del último terminado.
+    /// "Reconstructing (3 min)": the step that comes after the last one finished.
     static func stage(_ report: AutoReport?, since: Date, now: Date = Date()) -> String {
-        guard let report, report.finishedAt == nil, report.startedAt > since.addingTimeInterval(-1) else { return "En cola en ReconStudio" }
+        guard let report, report.finishedAt == nil, report.startedAt > since.addingTimeInterval(-1) else { return "Queued in ReconStudio" }
         let done = Set(report.steps.map(\.stage)), next = AutoPipeline.Stage.allCases.first { !done.contains($0) }
         let minutes = Int(now.timeIntervalSince(report.startedAt) / 60)
-        return (next?.displayName ?? "Terminando") + (minutes > 0 ? " (\(minutes) min)" : "")
+        return (next?.displayName ?? "Finishing") + (minutes > 0 ? " (\(minutes) min)" : "")
     }
 
-    /// Estado del proceso. Con `wait_minutes` no contesta hasta que termine (o pase ese rato), avisando de por dónde va.
+    /// Status of the process. With `wait_minutes` it does not answer until it finishes (or that time passes), reporting how
+    /// far along it is.
     func processingStatus(_ args: JSONValue, _ report: @Sendable (String) -> Void) async throws -> String {
         let (root, note) = try resolve(args["session"]?.string ?? "latest")
         let folder = SessionFolder(root: root)
@@ -157,7 +159,7 @@ extension MCPServer {
         return [note, statusText(folder)].compactMap(\.self).joined(separator: "\n")
     }
 
-    /// Lo que aún está pendiente en este escaneo: fotos pedidas al iPhone o un proceso.
+    /// What is still pending on this scan: photos requested from the iPhone or a processing run.
     private func waiting(_ folder: SessionFolder) -> MCPTask? {
         let name = folder.root.lastPathComponent
         if let r = PhotoRequest.load(folder) {
@@ -176,50 +178,50 @@ extension MCPServer {
             let newer = AssistantEditLog.reconstructionStamp(folder) != request.reconstructionBefore
             switch request.status {
             case .pending:
-                lines.append("Petición de \(date) sin atender: " + (Self.reconStudioRunning ? "ReconStudio la verá en unos segundos." : "ReconStudio no está abierto."))
+                lines.append("Request from \(date) not yet handled: " + (Self.reconStudioRunning ? "ReconStudio will see it in a few seconds." : "ReconStudio is not open."))
             case .rejected:
-                lines.append("ReconStudio rechazó la petición de \(date): \(request.message ?? "")")
+                lines.append("ReconStudio rejected the request from \(date): \(request.message ?? "")")
             case .accepted:
                 if let finished = report?.finishedAt, finished > request.date {
                     lines.append(report?.succeeded == true
-                        ? "Terminado: la petición de \(date) se procesó" + (newer ? " y hay una reconstrucción NUEVA: vuelve a diagnosticar (get_diagnostics, find_defects, compare_with_photos)." : ".")
-                        : "La petición de \(date) se procesó pero falló: \(report?.error ?? "mira ReconStudio").")
+                        ? "Finished: the request from \(date) was processed" + (newer ? " and there is a NEW reconstruction: diagnose again (get_diagnostics, find_defects, compare_with_photos)." : ".")
+                        : "The request from \(date) was processed but failed: \(report?.error ?? "check ReconStudio").")
                 } else {
-                    lines.append("En marcha la petición de \(date): \(Self.stage(report, since: request.date)). Espera con wait_minutes.")
+                    lines.append("The request from \(date) is in progress: \(Self.stage(report, since: request.date)). Wait with wait_minutes.")
                 }
             }
         } else if lines.isEmpty {
-            lines.append("No hay peticiones de volver a procesar.")
+            lines.append("There are no requests to process again.")
         }
         if AssistantEditLog.newerScan(AssistantEditLog.load(folder)) {
-            lines.append("OJO: se conservó la pieza que ya estaba hecha (nada de lo tuyo se ha perdido) y es la que se imprime. Para trabajar sobre la reconstrucción nueva: use_model version=scan (se deshace con undo_edit).")
+            lines.append("NOTE: the part that was already made was kept (none of your work was lost) and it is the one printed. To work on the new reconstruction: use_model version=scan (undone with undo_edit).")
         }
         if let report {
-            lines.append("Último proceso: " + (report.finishedAt.map { Self.dayTime.string(from: $0) } ?? "sin terminar")
-                         + (report.succeeded ? ", correcto" : ", con error")
+            lines.append("Last processing run: " + (report.finishedAt.map { Self.dayTime.string(from: $0) } ?? "not finished")
+                         + (report.succeeded ? ", OK" : ", with error")
                          + (report.stl.map { String(format: ", STL %.1f × %.1f × %.1f mm", $0.sizeMillimeters[0], $0.sizeMillimeters[1], $0.sizeMillimeters[2]) } ?? ""))
         }
         return lines.joined(separator: "\n")
     }
 
-    // MARK: - Preguntar una medida
+    // MARK: - Asking for a measurement
 
-    /// Le enseña al usuario un cuadro para que teclee lo que mide con el calibre, si su programa sabe; si no, que lo pregunte la IA.
+    /// Shows the user a box to type what they measure with calipers, if their program can; otherwise, have the AI ask.
     func askMeasurement(_ args: JSONValue, caller: Caller, answers: [String: JSONValue]?) throws -> Outcome {
-        guard let what = args["what"]?.string, !what.isEmpty else { throw ShapeError("what: qué hay que medir, con palabras que entienda quien tiene la pieza en la mano") }
+        guard let what = args["what"]?.string, !what.isEmpty else { throw ShapeError("what: what to measure, in words that whoever is holding the part understands") }
         if let answer = answers?["measurement"] {
             guard answer["action"]?.string == "accept", let mm = answer["content"]?["millimeters"]?.double, mm.isFinite, mm > 0, mm <= 5000 else {
-                return .content([Self.text("El usuario no puede medirlo ahora («\(what)»). Sigue sin esa medida y apúntalo en report_findings.")], isError: false)
+                return .content([Self.text("The user cannot measure it now (“\(what)”). Continue without that measurement and note it in report_findings.")], isError: false)
             }
-            return .content([Self.text(String(format: "El usuario ha medido «%@»: %.2f mm. Con set_scale corriges el tamaño de toda la pieza; con add_known_dimension la dejas como comprobación.", what, mm))], isError: false)
+            return .content([Self.text(String(format: "The user measured “%@”: %.2f mm. With set_scale you correct the size of the whole part; with add_known_dimension you keep it as a check.", what, mm))], isError: false)
         }
         guard caller.forms else {
-            return .content([Self.text("Este programa no puede abrir un cuadro: pregúntaselo tú en la conversación («¿Cuánto mide \(what), en mm?») y sigue con lo que te diga.")], isError: false)
+            return .content([Self.text("This program cannot open a box: ask them yourself in the conversation (“How long is \(what), in mm?”) and continue with what they tell you.")], isError: false)
         }
         let form: JSONValue = ["method": "elicitation/create", "params": [
-            "mode": "form", "message": .string("¿Cuánto mide \(what)?" + (args["why"]?.string.map { "\n\($0)" } ?? "")),
+            "mode": "form", "message": .string("How long is \(what)?" + (args["why"]?.string.map { "\n\($0)" } ?? "")),
             "requestedSchema": ["type": "object", "required": ["millimeters"],
-                                "properties": ["millimeters": ["type": "number", "title": "Milímetros", "description": "Con calibre si puedes; con regla también vale", "minimum": 0.1, "maximum": 5000]]],
+                                "properties": ["millimeters": ["type": "number", "title": "Millimeters", "description": "With calipers if you can; a ruler works too", "minimum": 0.1, "maximum": 5000]]],
         ]]
         return .needsInput(["measurement": form])
     }

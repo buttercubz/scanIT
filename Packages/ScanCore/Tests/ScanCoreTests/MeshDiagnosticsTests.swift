@@ -3,16 +3,16 @@ import simd
 import Testing
 @testable import ScanCore
 
-@Suite("Diagnóstico de malla: huecos, piezas sueltas y rasgos")
+@Suite("Mesh diagnostics: holes, loose pieces and features")
 struct MeshDiagnosticsTests {
-    // MARK: - Mallas de prueba
+    // MARK: - Test meshes
 
-    /// Caja subdividida en celdas de `cell` (mm), normales hacia fuera.
+    /// Box subdivided into cells of `cell` (mm), normals outward.
     static func gridBox(size: SIMD3<Double>, cell: Double = 2, noise: Double = 0, rng: inout SystemRandomNumberGenerator) -> TriangleMesh {
         var positions: [SIMD3<Float>] = []
         var indices: [UInt32] = []
         let h = size / 2
-        // (normal, eje u, eje v) de cada cara; u × v = normal → triángulos con la normal hacia fuera.
+        // (normal, u axis, v axis) of each face; u × v = normal → triangles with the normal outward.
         let faces: [(SIMD3<Double>, SIMD3<Double>, SIMD3<Double>)] = [
             ([1, 0, 0], [0, 1, 0], [0, 0, 1]), ([-1, 0, 0], [0, 0, 1], [0, 1, 0]),
             ([0, 1, 0], [0, 0, 1], [1, 0, 0]), ([0, -1, 0], [1, 0, 0], [0, 0, 1]),
@@ -42,7 +42,7 @@ struct MeshDiagnosticsTests {
         return TriangleMesh(positions: positions, indices: indices)
     }
 
-    /// Superficie cilíndrica de eje z. `inward = true` → normales hacia el eje (pared de un agujero).
+    /// Cylindrical surface with z axis. `inward = true` → normals toward the axis (wall of a hole).
     static func cylinder(center: SIMD2<Double>, radius: Double, z0: Double, z1: Double, segments: Int = 48, rings: Int = 10,
                          inward: Bool, noise: Double = 0, rng: inout SystemRandomNumberGenerator) -> TriangleMesh {
         var positions: [SIMD3<Float>] = []
@@ -75,7 +75,7 @@ struct MeshDiagnosticsTests {
         return out
     }
 
-    // MARK: - Topología
+    // MARK: - Topology
 
     @Test func closedCubeIsWatertightWithExactVolume() {
         let a = MeshAnalyzer.analyze(TestSupport.cube(side: 10))
@@ -88,7 +88,7 @@ struct MeshDiagnosticsTests {
 
     @Test func missingFaceIsReportedAsOutwardHole() {
         var cube = TestSupport.cube(side: 10)
-        cube.indices.removeSubrange(6..<12) // cara z = +h
+        cube.indices.removeSubrange(6..<12) // face z = +h
         let a = MeshAnalyzer.analyze(cube)
         #expect(!a.isWatertight && a.volume == nil)
         #expect(a.holes.count == 1)
@@ -103,7 +103,7 @@ struct MeshDiagnosticsTests {
     @Test func duplicatedSeamVerticesAreWelded() {
         let cube = TestSupport.cube(side: 10)
         var split = TriangleMesh(positions: [], indices: [])
-        for t in 0..<cube.triangleCount { // cada triángulo con sus propios vértices, como un OBJ con costuras
+        for t in 0..<cube.triangleCount { // each triangle with its own vertices, like an OBJ with seams
             let (a, b, c) = cube.triangle(t)
             let base = UInt32(split.positions.count)
             split.positions += [a, b, c]
@@ -123,7 +123,7 @@ struct MeshDiagnosticsTests {
         #expect(a.components[1].isFloater && a.components[1].id == "K2")
     }
 
-    // MARK: - Rasgos
+    // MARK: - Features
 
     @Test func detectsBoxFacesHoleAndBossWithNoise() {
         var rng = SystemRandomNumberGenerator()
@@ -137,7 +137,7 @@ struct MeshDiagnosticsTests {
                                                    ([0, 1, 0], 800), ([0, -1, 0], 800)]
         for (n, area) in expected {
             let match = f.planes.first { simd_dot($0.normal.simd, n) > 0.999 }
-            #expect(match != nil, "falta la cara \(n)")
+            #expect(match != nil, "face \(n) is missing")
             if let match { #expect(abs(match.area / area - 1) < 0.05) ; #expect(match.flatnessRMS < 0.05) }
         }
         let top = f.planes.first { $0.normal.z > 0.99 }!, bottom = f.planes.first { $0.normal.z < -0.99 }!

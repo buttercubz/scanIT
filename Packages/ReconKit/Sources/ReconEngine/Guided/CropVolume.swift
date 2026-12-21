@@ -2,33 +2,33 @@ import Foundation
 import ScanCore
 import simd
 
-/// Volumen de la pieza en el sistema del modelo, deducido de la captura guiada (centro, radio y altura que midió el
-/// iPhone, y la mesa de cada pasada) y de la alineación ARKit ↔ modelo. Todo lo de fuera (mesa, suelo, objetos
-/// vecinos, restos sueltos) se recorta antes del STL y del diagnóstico.
+/// Volume of the part in the model system, deduced from the guided capture (center, radius and height measured by the
+/// iPhone, and the table of each pass) and from the ARKit ↔ model alignment. Everything outside (table, floor, neighboring
+/// objects, loose remnants) is cropped away before the STL and the diagnosis.
 public struct CropVolume: Codable, Sendable, Equatable {
-    /// Plano de mesa: se conserva `normal · x ≥ offset`.
+    /// Table plane: `normal · x ≥ offset` is kept.
     public struct Plane: Codable, Sendable, Equatable {
         public var pass: Int
         public var normal: [Double]
         public var offset: Double
-        /// El corte en este plano es la base de la pieza: el hueco se cierra con una tapa plana.
+        /// The cut at this plane is the base of the part: the hole is closed with a flat cap.
         public var capsBase: Bool
-        /// Tras tapar, la base baja esto (unidades del modelo, contra la normal) hasta el papel tal como se reconstruyó:
-        /// el corte va por encima de la capa de hoja que deja RealityKit y la pieza conserva su altura.
+        /// After capping, the base is lowered by this (model units, against the normal) down to the paper as reconstructed:
+        /// the cut goes above the sheet layer left by RealityKit and the part keeps its height.
         public var baseDrop: Double?
-        /// mm por unidad del modelo (con la hoja medida): para quitar las solapas de hoja pegadas al pie.
+        /// mm per model unit (with the measured sheet): to remove the sheet flaps stuck to the foot.
         public var millimetersPerUnit: Double?
 
         public var n: SIMD3<Double> { SIMD3(normal[0], normal[1], normal[2]) }
         public func distance(_ p: SIMD3<Double>) -> Double { simd_dot(n, p) - offset }
     }
 
-    /// El usuario puede desactivarlo (se guarda en `exports/crop.json`).
+    /// The user can disable it (saved in `exports/crop.json`).
     public var enabled: Bool
-    /// Eje vertical de la pieza (pasada principal) en el modelo.
+    /// Vertical axis of the part (main pass) in the model.
     public var axisPoint: [Double]
     public var axisDirection: [Double]
-    /// Radio del cilindro y extremos a lo largo del eje, en unidades del modelo.
+    /// Radius of the cylinder and ends along the axis, in model units.
     public var radius: Double
     public var bottom: Double
     public var top: Double
@@ -49,7 +49,7 @@ public struct CropVolume: Codable, Sendable, Equatable {
         try ScanJSON.encoder().encode(self).write(to: Self.url(folder), options: .atomic)
     }
 
-    /// Dentro del cilindro y entre las alturas (los planos de mesa se aplican aparte, con corte exacto).
+    /// Inside the cylinder and between the heights (the table planes are applied separately, with an exact cut).
     public func containsLaterally(_ p: SIMD3<Double>) -> Bool {
         let v = p - axisP
         let h = simd_dot(v, axisD)
@@ -57,23 +57,22 @@ public struct CropVolume: Codable, Sendable, Equatable {
         return simd_length_squared(v - h * axisD) <= radius * radius
     }
 
-    /// Construye el volumen. `nil` si no hay datos de la captura guiada o de la alineación de su pasada principal.
+    /// Builds the volume. `nil` if there is no data from the guided capture or from the alignment of its main pass.
     ///
-    /// - Parameter sheet: escala por la hoja de calibración. Su plano (que se conoce con precisión por los códigos) es
-    ///   la superficie en la que se apoya la pieza: se usa para cortar la base de la pasada sin voltear en vez de la
-    ///   mesa de ARKit, y sobre todo cuando el iPhone no llegó a medir la mesa (pieza lisa o con poca luz). Sin él, la
-    ///   hoja entera acababa dentro del STL.
-    /// - Parameter paper: altura del papel reconstruido sobre el plano de los códigos (`SurfaceBias`). RealityKit deja una
-    ///   capa de hoja algo por encima del papel real (+1 mm en capturas con poca luz): sin esto el corte la dejaba entera.
+    /// - Parameter sheet: calibration-sheet scale. Its plane (known precisely from the codes) is the surface the part rests
+    ///   on: it is used to cut the base of the unflipped pass instead of the ARKit table, and above all when the iPhone
+    ///   never measured the table (smooth part or low light). Without it, the whole sheet ended up inside the STL.
+    /// - Parameter paper: height of the reconstructed paper above the plane of the codes (`SurfaceBias`). RealityKit leaves
+    ///   a sheet layer somewhat above the real paper (+1 mm in low-light captures): without this the cut left it whole.
     public static func make(guided: GuidedCaptureInfo, alignments: ARKitAlignmentFile, sheet: MarkerScaleEstimate? = nil,
                             paper: SurfaceBias.Measurement? = nil) -> CropVolume? {
         guard let primary = guided.passes.first(where: { !$0.flipped }) ?? guided.passes.first,
               let a = alignments.alignment(pass: primary.id) else { return nil }
-        let s = a.scale // unidades del modelo por metro
+        let s = a.scale // model units per meter
         let multiPass = guided.passes.contains { $0.flipped && alignments.alignment(pass: $0.id) != nil }
         let center = primary.center.simd
         let up = a.upInModel
-        // Márgenes generosos: el radio y la altura del iPhone son aproximados (máscara + puntos de ARKit).
+        // Generous margins: the iPhone's radius and height are approximate (mask + ARKit points).
         let radius = (max(primary.radius, 0.005) * 1.35 + 0.012) * s
         let height = max(primary.height, 0.01)
         let tableY = primary.tableHeight ?? (center.y - height / 2)
@@ -83,13 +82,13 @@ public struct CropVolume: Codable, Sendable, Equatable {
         let sheetPlane = sheet.flatMap { Self.sheetPlane($0) }
         var planes: [Plane] = []
         for pass in guided.passes {
-            // La pasada sin voltear se apoya en la hoja: su plano manda (ver más abajo).
+            // The unflipped pass rests on the sheet: its plane rules (see below).
             if sheetPlane != nil, !pass.flipped { continue }
             guard let table = pass.tableHeight, let ap = alignments.alignment(pass: pass.id) else { continue }
             let n = ap.upInModel
             let onTable = ap.toModel(SIMD3(pass.center.x, table, pass.center.z))
-            // Con una sola pasada la base no se fotografió: se corta justo por encima de la mesa y se tapa plana.
-            // Con pieza volteada, la cara que tocaba la mesa sí está: se corta un poco por debajo para conservarla.
+            // With a single pass the base was not photographed: it is cut just above the table and capped flat. With a
+            // flipped part, the face that touched the table is there: it is cut slightly below to keep it.
             let epsilon = (multiPass ? -0.001 : 0.0006) * s
             planes.append(Plane(pass: pass.id, normal: [n.x, n.y, n.z], offset: simd_dot(n, onTable) + epsilon,
                                 capsBase: !multiPass))
@@ -99,8 +98,8 @@ public struct CropVolume: Codable, Sendable, Equatable {
         if let (n, offsetMM, k) = sheetPlane {
             planes.append(sheetBase(normal: n, offsetMillimeters: offsetMM, millimetersPerUnit: k, paper: paper,
                                     multiPass: multiPass, pass: guided.passes.first { !$0.flipped }?.id ?? primary.id))
-            // El cilindro empieza en la hoja (si el iPhone situó la pieza a ojo, su «mesa» supuesta podía quedar
-            // por encima de la base real y recortarla).
+            // The cylinder starts at the sheet (if the iPhone placed the part by eye, its assumed "table" could end up
+            // above the real base and cut it off).
             let along = simd_dot(n, up)
             if abs(along) > 0.5 {
                 let h = (offsetMM / k - simd_dot(n, p)) / along
@@ -112,20 +111,21 @@ public struct CropVolume: Codable, Sendable, Equatable {
                           bottom: bottomOnAxis, top: topOnAxis, planes: planes, builtAt: Date())
     }
 
-    /// Corte por el plano de la hoja. Mismo criterio que con la mesa: una sola pasada → corte por encima de la capa de
-    /// hoja y tapa; con la pieza volteada → 1 mm por debajo para conservar la cara de apoyo, que sí se fotografió.
+    /// Cut by the sheet plane. Same criterion as with the table: a single pass → cut above the sheet layer and cap; with
+    /// the part flipped → 1 mm below to keep the supporting face, which was photographed.
     static func sheetBase(normal n: SIMD3<Double>, offsetMillimeters offsetMM: Double, millimetersPerUnit k: Double,
                           paper: SurfaceBias.Measurement?, multiPass: Bool, pass: Int) -> Plane {
         var epsilon = (multiPass ? -1.0 : 0.6) / k
         var drop: Double?
         if !multiPass, let paper, paper.spreadMillimeters < 0.6, abs(paper.millimeters) < 3 {
-            // Corte por encima de la capa de hoja reconstruida (mediana + 3σ + 0,4 mm) y base al nivel de esa hoja.
+            // Cut above the reconstructed sheet layer (median + 3σ + 0.4 mm) and base at the level of that sheet.
             let cut = max(paper.millimeters + 3 * paper.spreadMillimeters + 0.4, 0.6)
             epsilon = cut / k
             drop = (cut - paper.millimeters) / k
         } else if !multiPass {
-            // Sin una medida fiable del papel (poca hoja reconstruida, o lisa y ruidosa junto a la pieza): corte a 1 mm
-            // y base en el plano de los códigos. Sin bajarla, la pieza perdía ese milímetro de altura.
+            // Without a reliable measurement of the paper (little sheet reconstructed, or smooth and noisy next to the
+            // part): cut at 1 mm and base on the plane of the codes. Without lowering it, the part lost that millimeter of
+            // height.
             epsilon = 1.0 / k
             drop = 1.0 / k
         }
@@ -133,19 +133,19 @@ public struct CropVolume: Codable, Sendable, Equatable {
                      baseDrop: drop, millimetersPerUnit: drop == nil ? nil : k)
     }
 
-    /// Modo manual con la hoja: sin ARKit no hay volumen medido por el iPhone, pero la hoja da el plano en el que se
-    /// apoya la pieza con precisión. Volumen: un cilindro vertical a la hoja que envuelve todo lo que queda por encima
-    /// (la malla ya viene aislada por las máscaras o acotada a la pieza), con el corte de la base del modo guiado. Sin
-    /// esto la hoja (o un trozo de ella bajo la pieza) acababa en el STL.
-    /// - Parameter multiPass: hay fotos de la pieza volteada (su base sí se fotografió: no se tapa).
+    /// Manual mode with the sheet: without ARKit there is no volume measured by the iPhone, but the sheet gives the plane
+    /// the part rests on precisely. Volume: a cylinder perpendicular to the sheet that wraps everything left above it (the
+    /// mesh already comes isolated by the masks or bounded to the part), with the base cut of guided mode. Without this the
+    /// sheet (or a piece of it under the part) ended up in the STL.
+    /// - Parameter multiPass: there are photos of the flipped part (its base was photographed: it is not capped).
     public static func make(sheet: MarkerScaleEstimate, mesh: TriangleMesh, paper: SurfaceBias.Measurement?,
                             multiPass: Bool) -> CropVolume? {
         guard let (n, offsetMM, k) = sheetPlane(sheet) else { return nil }
         let plane = offsetMM / k
-        // Lo que está más de 1,5 mm por encima de la hoja.
+        // What is more than 1.5 mm above the sheet.
         let above = mesh.positions.map(SIMD3<Double>.init).filter { (simd_dot(n, $0) - plane) * k > 1.5 }
         guard above.count >= 100 else { return nil }
-        // Eje por el centro de la huella (mediana por coordenada: unos restos no lo desplazan).
+        // Axis through the center of the footprint (median per coordinate: a few remnants do not shift it).
         let onPlane = above.map { $0 - (simd_dot(n, $0) - plane) * n }
         func median(_ v: [Double]) -> Double { let s = v.sorted(); return s[s.count / 2] }
         let center = SIMD3(median(onPlane.map(\.x)), median(onPlane.map(\.y)), median(onPlane.map(\.z)))
@@ -156,9 +156,8 @@ public struct CropVolume: Codable, Sendable, Equatable {
                           radius: radius, bottom: -5 / k, top: top, planes: [base], builtAt: Date())
     }
 
-    /// Plano de la hoja en el modelo: normal (unitaria, hacia el lado de la pieza), desplazamiento en mm del modelo
-    /// escalado y la escala (mm por unidad del modelo). De p_hoja = R · (k · p) + t, el plano z_hoja = 0 es
-    /// n · p = −t_z / k con n = R⁻¹ · ẑ.
+    /// Sheet plane in the model: normal (unit, toward the part's side), offset in mm of the scaled model and the scale (mm
+    /// per model unit). From p_sheet = R · (k · p) + t, the plane z_sheet = 0 is n · p = −t_z / k with n = R⁻¹ · ẑ.
     static func sheetPlane(_ e: MarkerScaleEstimate) -> (SIMD3<Double>, Double, Double)? {
         let k = 1000 * e.factor
         guard k > 0, e.sheetTranslationMillimeters.count == 3, e.sheetRotation.count == 4,
@@ -167,8 +166,8 @@ public struct CropVolume: Codable, Sendable, Equatable {
         return (n, -e.sheetTranslationMillimeters[2], k)
     }
 
-    /// El volumen agrandado hasta donde llega la pieza según las fotos (`SilhouetteCarve`) y, si no tenía base, con la
-    /// que salió de ellas. Nunca se encoge: la estimación del iPhone puede quedarse corta, no sobrar.
+    /// The volume enlarged to as far as the part reaches according to the photos (`SilhouetteCarve`) and, if it had no
+    /// base, with the one derived from them. It never shrinks: the iPhone estimate can fall short, not be excessive.
     public func extended(extent: SilhouetteCarve.Extent?, basePlane: Plane?) -> CropVolume {
         var c = self
         if let e = extent {
@@ -177,14 +176,14 @@ public struct CropVolume: Codable, Sendable, Equatable {
             c.radius = max(radius, e.radius)
         }
         if let basePlane {
-            // Sustituye a la mesa de ARKit (la de la hoja no llega aquí: es precisa).
+            // Replaces the ARKit table (the sheet one does not get here: it is precise).
             c.planes.removeAll { $0.capsBase && $0.millimetersPerUnit == nil }
             if !c.planes.contains(where: \.capsBase) { c.planes.append(basePlane) }
         }
         return c
     }
 
-    /// Mismo volumen salvo la fecha y el interruptor del usuario.
+    /// Same volume except for the date and the user's switch.
     public func hasSameGeometry(as other: CropVolume) -> Bool {
         var a = self, b = other
         a.builtAt = .distantPast; b.builtAt = .distantPast
@@ -193,7 +192,7 @@ public struct CropVolume: Codable, Sendable, Equatable {
     }
 }
 
-/// Recorte de mallas con un `CropVolume`.
+/// Mesh cropping with a `CropVolume`.
 public enum MeshCrop {
     public struct Report: Codable, Sendable, Equatable {
         public var trianglesBefore: Int
@@ -202,9 +201,9 @@ public enum MeshCrop {
         public var capTriangles: Int
     }
 
-    /// Recorta: corte exacto por los planos de mesa, fuera lo que queda fuera del cilindro, fuera los trozos sueltos
-    /// pequeños y, si el corte es la base de la pieza, tapa plana.
-    /// `carved` (por vértice de `mesh`): restos que caen fuera de la silueta de la pieza en las fotos (`SilhouetteCarve`).
+    /// Crops: exact cut by the table planes, drop what falls outside the cylinder, drop the small loose pieces and, if the
+    /// cut is the base of the part, a flat cap.
+    /// `carved` (per vertex of `mesh`): remnants that fall outside the part's silhouette in the photos (`SilhouetteCarve`).
     public static func apply(_ volume: CropVolume, to mesh: TriangleMesh, minComponentFraction: Double = 0.03,
                              carved: [Bool]? = nil) -> (TriangleMesh, Report) {
         var positions = mesh.positions.map { SIMD3<Double>($0) }
@@ -213,21 +212,21 @@ public enum MeshCrop {
         }
         let before = triangles.count
 
-        // Cuánto seguía la malla por debajo de cada corte (papel, o la base de verdad).
+        // How far the mesh continued below each cut (paper, or the real base).
         let below = volume.planes.map { plane in
             -(positions.lazy.filter { volume.containsLaterally($0) }.map { plane.distance($0) }.min() ?? 0)
         }
 
         for plane in volume.planes { triangles = clip(triangles, positions: &positions, plane: plane) }
 
-        // Lateral y altura: por el centro del triángulo (lo de fuera es entorno, lejos de la pieza).
+        // Side and height: by the triangle's center (what is outside is surroundings, far from the part).
         triangles = triangles.filter { t in
             volume.containsLaterally((positions[Int(t.x)] + positions[Int(t.y)] + positions[Int(t.z)]) / 3)
         }
 
-        // Solapas de hoja que se quedan pegadas al pie de la pieza (por encima del corte, fuera de su huella).
-        // Con `carved`, también los restos (un trozo de hoja levantado, más alto que una solapa) que caen fuera de la
-        // silueta de la pieza en las fotos y fuera de su huella.
+        // Sheet flaps left stuck to the foot of the part (above the cut, outside its footprint). With `carved`, also the
+        // remnants (a lifted piece of sheet, taller than a flap) that fall outside the part's silhouette in the photos and
+        // outside its footprint.
         for plane in volume.planes where plane.capsBase && plane.baseDrop != nil {
             if let k = plane.millimetersPerUnit {
                 triangles = removeSkirt(triangles, positions: &positions, plane: plane, millimetersPerUnit: k, carved: carved)
@@ -237,7 +236,7 @@ public enum MeshCrop {
         let (kept, removed) = dropSmallComponents(triangles, positions: positions, minFraction: minComponentFraction)
         triangles = kept
 
-        // Triángulos que quedaron tumbados en el plano del corte: los cubre la tapa (si no, capas dobles en la base).
+        // Triangles left lying in the cut plane: the cap covers them (otherwise, double layers at the base).
         for plane in volume.planes where plane.capsBase {
             let tolerance = planeTolerance(plane)
             triangles.removeAll { t in
@@ -251,9 +250,9 @@ public enum MeshCrop {
             let cap = capHoles(triangles, positions: &positions, plane: plane)
             capTriangles += cap.count
             triangles += cap
-            // Base al nivel del papel reconstruido: baja el borde del corte y la tapa (la franja más baja se estira).
-            // Si la malla acababa justo ahí (una base ya limpia, sin papel debajo), no se baja más de lo que había: al cambiar
-            // la escala, el corte la rozaba y la pieza crecía 1 mm de altura.
+            // Base at the level of the reconstructed paper: the cut edge and the cap are lowered (the bottom strip is
+            // stretched). If the mesh ended right there (an already clean base, with no paper underneath), it is not
+            // lowered beyond what there was: when the scale changed, the cut grazed it and the part grew 1 mm in height.
             if let full = plane.baseDrop, case let drop = below < full / 2 ? max(0, below) : full, drop > 0, !cap.isEmpty {
                 let tolerance = max(volume.radius, 1e-9) * 1e-6
                 var onPlane = Set<UInt32>()
@@ -262,7 +261,7 @@ public enum MeshCrop {
             }
         }
 
-        // Compacta: fuera los vértices que ya no usa ningún triángulo.
+        // Compact: drop the vertices no triangle uses anymore.
         var remap = [UInt32](repeating: .max, count: positions.count)
         var out: [SIMD3<Float>] = []
         var indices: [UInt32] = []
@@ -280,15 +279,15 @@ public enum MeshCrop {
                 Report(trianglesBefore: before, trianglesAfter: triangles.count, componentsRemoved: removed, capTriangles: capTriangles))
     }
 
-    /// Triángulo de un resto: dos o tres de sus vértices caen fuera de la silueta (los vértices que crea el corte no
-    /// están en `carved` y cuentan como dentro).
+    /// Triangle of a remnant: two or three of its vertices fall outside the silhouette (the vertices created by the cut are
+    /// not in `carved` and count as inside).
     static func isCarved(_ t: SIMD3<UInt32>, _ carved: [Bool]) -> Bool {
         func c(_ v: UInt32) -> Int { Int(v) < carved.count && carved[Int(v)] ? 1 : 0 }
         return c(t.x) + c(t.y) + c(t.z) >= 2
     }
 
-    /// Recorte aproximado del OBJ texturizado (por triángulos enteros, sin cortar): para las imágenes con textura y
-    /// el visor. La geometría que se exporta sale de `apply`.
+    /// Approximate crop of the textured OBJ (by whole triangles, without cutting): for the textured images and the viewer.
+    /// The exported geometry comes from `apply`.
     public static func applyTextured(_ volume: CropVolume, to obj: OBJModel, minComponentFraction: Double = 0.03,
                                      carved: [Bool]? = nil) -> OBJModel {
         let p = obj.mesh.positions.map { SIMD3<Double>($0) }
@@ -308,15 +307,15 @@ public enum MeshCrop {
             original.append(t)
         }
         let candidates = triangles
-        // Las mismas solapas y restos de hoja o mesa junto al pie que se le quitan a la malla que se imprime (aquí sin
-        // mover vértices: la textura no se deforma).
+        // The same flaps and remnants of sheet or table next to the foot that are removed from the mesh being printed (here
+        // without moving vertices: the texture does not deform).
         for plane in volume.planes where plane.capsBase && plane.baseDrop != nil {
             if let k = plane.millimetersPerUnit {
                 var scratch = p
                 triangles = removeSkirt(triangles, positions: &scratch, plane: plane, millimetersPerUnit: k, carved: carved)
             }
         }
-        // Cada triángulo que queda vuelve a su posición en el OBJ (la limpieza de solapas filtra la lista).
+        // Each remaining triangle goes back to its position in the OBJ (the flap cleanup filters the list).
         func key(_ k: SIMD3<UInt32>) -> UInt64 { UInt64(k.x) << 42 | UInt64(k.y) << 21 | UInt64(k.z) }
         let (kept, _) = dropSmallComponents(triangles, positions: p, minFraction: minComponentFraction)
         let keptSet = Set(kept.map(key))
@@ -338,10 +337,10 @@ public enum MeshCrop {
         return out
     }
 
-    // MARK: - Corte por un plano
+    // MARK: - Cut by a plane
 
-    /// Sutherland–Hodgman de cada triángulo contra el plano; los vértices nuevos se comparten por arista, así el borde
-    /// del corte queda cerrado (sin grietas) y se puede tapar.
+    /// Sutherland–Hodgman of each triangle against the plane; the new vertices are shared per edge, so the cut edge is
+    /// closed (no cracks) and can be capped.
     static func clip(_ triangles: [SIMD3<UInt32>], positions: inout [SIMD3<Double>], plane: CropVolume.Plane) -> [SIMD3<UInt32>] {
         var d = positions.map { plane.distance($0) }
         var edgeVertex: [UInt64: UInt32] = [:]
@@ -377,7 +376,7 @@ public enum MeshCrop {
         return out
     }
 
-    // MARK: - Componentes
+    // MARK: - Components
 
     static func dropSmallComponents(_ triangles: [SIMD3<UInt32>], positions: [SIMD3<Double>], minFraction: Double)
         -> ([SIMD3<UInt32>], Int) {
@@ -406,22 +405,21 @@ public enum MeshCrop {
         return (triangles.filter { keep.contains(find(Int($0.x))) }, area.count - keep.count)
     }
 
-    // MARK: - Tapa plana
+    // MARK: - Flat cap
 
-    /// Bucles de aristas de borde que están en el plano → triangulación por recorte de orejas, orientada hacia fuera
-    /// de la pieza (−normal del plano).
-    /// Solapas de hoja pegadas al pie: triángulos que no suben más de 1,5 mm sobre el corte y caen fuera de la huella
-    /// (con 2 mm de margen) de lo que hay a más de 3 mm. Se quitan y el borde que dejan baja al plano del corte para que
-    /// la tapa lo cierre. Si no hay nada por encima (pieza plana y fina), no se toca.
+    /// Loops of boundary edges lying in the plane → ear-clipping triangulation, facing out of the part (−plane normal).
+    /// Sheet flaps stuck to the foot: triangles that rise no more than 1.5 mm above the cut and fall outside the footprint
+    /// (with a 2 mm margin) of what is above 3 mm. They are removed and the edge they leave is lowered to the cut plane so
+    /// the cap closes it. If there is nothing above (flat, thin part), it is left alone.
     ///
-    /// Con `carved` (vértices fuera de la silueta de la pieza en las fotos, `SilhouetteCarve`), los restos no cuentan para
-    /// la huella y se quitan si quedan fuera de ella hasta `SilhouetteCarve.baseBandMillimeters` sobre el corte; su borde
-    /// también baja al plano.
+    /// With `carved` (vertices outside the part's silhouette in the photos, `SilhouetteCarve`), the remnants do not count
+    /// for the footprint and are removed if they are outside it up to `SilhouetteCarve.baseBandMillimeters` above the cut;
+    /// their edge is also lowered to the plane.
     static func removeSkirt(_ triangles: [SIMD3<UInt32>], positions: inout [SIMD3<Double>], plane: CropVolume.Plane,
                             millimetersPerUnit k: Double, carved: [Bool]? = nil) -> [SIMD3<UInt32>] {
         guard k > 0 else { return triangles }
-        // Para la huella basta con que un vértice caiga fuera de la silueta (un borde de resto no la agranda); fuera
-        // de la huella, lejos de la pieza, también basta uno para quitarlo.
+        // For the footprint, one vertex outside the silhouette is enough to exclude a triangle (a remnant's edge does not
+        // enlarge it); outside the footprint, far from the part, one is also enough to remove it.
         func touchesRemnant(_ t: SIMD3<UInt32>) -> Bool {
             guard let carved else { return false }
             return [t.x, t.y, t.z].contains { Int($0) < carved.count && carved[Int($0)] }
@@ -430,14 +428,14 @@ public enum MeshCrop {
         let helper: SIMD3<Double> = abs(n.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
         let u = simd_normalize(simd_cross(helper, n)), v = simd_cross(n, u)
         let cell = 1 / k, band = 1.5 / k, upper = 3 / k
-        // Solo la sección de la pieza junto a la base (de 3 a 15 mm): la sombra de una parte en voladizo (la cabeza de
-        // un soplador, el asa de una taza) no es huella, y la hoja que queda debajo es resto.
+        // Only the section of the part next to the base (from 3 to 15 mm): the shadow of an overhanging portion (the head
+        // of a blower, the handle of a cup) is not footprint, and the sheet left underneath is a remnant.
         let footprintTop = 15 / k
         func key(_ p: SIMD3<Double>) -> SIMD2<Int32> {
             SIMD2(Int32((simd_dot(p, u) / cell).rounded(.down)), Int32((simd_dot(p, v) / cell).rounded(.down)))
         }
-        // Huella de lo que sube de 3 mm: los triángulos enteros rasterizados (una malla diezmada tiene caras grandes y
-        // pocos vértices; con solo los vértices quedarían huecos en la huella).
+        // Footprint of what rises 3 mm: the whole triangles rasterized (a decimated mesh has large faces and few vertices;
+        // with only the vertices there would be holes in the footprint).
         var footprint = Set<SIMD2<Int32>>()
         for t in triangles where !touchesRemnant(t) {
             let a = positions[Int(t.x)], b = positions[Int(t.y)], c = positions[Int(t.z)]
@@ -455,8 +453,8 @@ public enum MeshCrop {
         for c in footprint {
             for dx in Int32(-2)...2 { for dy in Int32(-2)...2 where dx * dx + dy * dy <= 4 { dilated.insert(c &+ SIMD2(dx, dy)) } }
         }
-        // Las paredes verticales solo dan el contorno de la sección: su interior también es huella (lo que no se alcanza
-        // desde fuera sin cruzar el contorno).
+        // Vertical walls only give the outline of the section: its interior is also footprint (what cannot be reached from
+        // outside without crossing the outline).
         let interior = Self.enclosed(by: dilated)
         footprint.formUnion(interior)
         dilated.formUnion(interior)
@@ -464,7 +462,7 @@ public enum MeshCrop {
         var kept: [SIMD3<UInt32>] = []
         kept.reserveCapacity(triangles.count)
         var removed = 0
-        // Vértices de los restos quitados: su borde puede quedar más alto que una solapa y también se baja al plano.
+        // Vertices of the removed remnants: their edge can be taller than a flap and is also lowered to the plane.
         var remnantVertices = Set<UInt32>()
         for t in triangles {
             let a = positions[Int(t.x)], b = positions[Int(t.y)], c = positions[Int(t.z)]
@@ -474,9 +472,9 @@ public enum MeshCrop {
                 removed += 1
                 continue
             }
-            // Un resto ya está marcado fuera de la silueta en las fotos: basta con que quede fuera de la huella sin margen.
-            // Solo junto a la base: lo que queda de hoja está ahí, y más arriba una pieza fina (un cable) puede caer fuera
-            // de una máscara que no la recoge entera.
+            // A remnant is already marked as outside the silhouette in the photos: being outside the footprint, without
+            // margin, is enough. Only next to the base: what is left of the sheet is there, and higher up a thin part (a
+            // cable) may fall outside a mask that does not capture it whole.
             if !footprint.contains(centroid), touchesRemnant(t), max(plane.distance(a), plane.distance(b), plane.distance(c)) < remnantBand {
                 removed += 1
                 remnantVertices.formUnion([t.x, t.y, t.z])
@@ -499,7 +497,8 @@ public enum MeshCrop {
         return kept
     }
 
-    /// Celdas rodeadas por `cells` (no se llega a ellas desde fuera de su caja sin pasar por una celda de `cells`).
+    /// Cells surrounded by `cells` (they cannot be reached from outside their box without passing through a cell of
+    /// `cells`).
     static func enclosed(by cells: Set<SIMD2<Int32>>) -> Set<SIMD2<Int32>> {
         guard let first = cells.first else { return [] }
         var lo = first, hi = first
@@ -528,11 +527,11 @@ public enum MeshCrop {
         return inside
     }
 
-    /// Tapa la base: los bordes que deja el corte sobre el plano, como polígonos con agujeros. Un bucle dentro de otro es
-    /// un agujero pasante (no se tapa: antes la base cerraba los agujeros por abajo y quedaban ciegos); dentro de un
-    /// agujero, otra isla vuelve a ser tapa. Los bucles que se tocan en un vértice se separan.
+    /// Caps the base: the edges left by the cut on the plane, as polygons with holes. A loop inside another is a through
+    /// hole (it is not capped: before, the base closed the holes from below and they ended up blind); inside a hole,
+    /// another island is cap again. Loops that touch at a vertex are separated.
     static func capHoles(_ triangles: [SIMD3<UInt32>], positions: inout [SIMD3<Double>], plane: CropVolume.Plane) -> [SIMD3<UInt32>] {
-        // Aristas dirigidas de borde: las que no tienen su gemela inversa.
+        // Directed boundary edges: those without an opposite twin.
         var directed = Set<UInt64>()
         for t in triangles {
             for (a, b) in [(t.x, t.y), (t.y, t.z), (t.z, t.x)] { directed.insert(UInt64(a) << 32 | UInt64(b)) }
@@ -545,12 +544,12 @@ public enum MeshCrop {
             guard abs(plane.distance(positions[Int(a)])) <= tolerance, abs(plane.distance(positions[Int(b)])) <= tolerance else { continue }
             outgoing[a, default: []].append(b)
         }
-        // Base del plano para pasar a 2D.
+        // Basis of the plane to go to 2D.
         let n = simd_normalize(plane.n)
         let helper: SIMD3<Double> = abs(n.x) < 0.9 ? [1, 0, 0] : [0, 1, 0]
         let u = simd_normalize(simd_cross(helper, n)), v = simd_cross(n, u)
 
-        // Recorridos cerrados por aristas sin usar, partidos en ciclos simples donde repiten vértice.
+        // Closed walks over unused edges, split into simple cycles where they repeat a vertex.
         var loops: [[UInt32]] = []
         for start in outgoing.keys.sorted() {
             while let first = outgoing[start]?.popLast() {
@@ -562,7 +561,7 @@ public enum MeshCrop {
                     cur = nxt
                     steps += 1
                 }
-                guard cur == start else { continue } // cadena abierta: no se puede tapar
+                guard cur == start else { continue } // open chain: cannot be capped
                 var stack: [UInt32] = []
                 var at: [UInt32: Int] = [:]
                 for w in walk {
@@ -581,7 +580,7 @@ public enum MeshCrop {
         let polys = loops.map { $0.map { SIMD2(simd_dot(positions[Int($0)], u), simd_dot(positions[Int($0)], v)) } }
         let areas = polys.map { abs(signedArea($0)) }
 
-        // Anidamiento: cuántos bucles mayores contienen a cada uno (par = tapa, impar = agujero) y cuál es su padre.
+        // Nesting: how many larger loops contain each one (even = cap, odd = hole) and which is its parent.
         var depth = [Int](repeating: 0, count: loops.count)
         var parent = [Int?](repeating: nil, count: loops.count)
         for i in loops.indices where areas[i] > 0 {
@@ -596,7 +595,7 @@ public enum MeshCrop {
             var ringIdx = loops[o], ringPts = polys[o]
             if signedArea(ringPts) < 0 { ringIdx.reverse(); ringPts.reverse() }
             let holes = loops.indices.filter { depth[$0] % 2 == 1 && parent[$0] == o && areas[$0] > 0 }
-            // Bordes enormes sin agujeros (mallas raw de millones de caras): abanico desde el centro, lineal.
+            // Huge boundaries without holes (raw meshes with millions of faces): fan from the center, linear.
             if holes.isEmpty, ringIdx.count > 6000 {
                 var centroid = SIMD3<Double>.zero
                 for i in ringIdx { centroid += positions[Int(i)] }
@@ -605,8 +604,8 @@ public enum MeshCrop {
                 for k in 0..<ringIdx.count { out.append(SIMD3(c, ringIdx[(k + 1) % ringIdx.count], ringIdx[k])) }
                 continue
             }
-            // Cada agujero se une al contorno con un «puente» desde su vértice más a la derecha al vértice del contorno
-            // más cercano que se vea sin cruzar ningún borde; queda un único polígono que el recorte de orejas acepta.
+            // Each hole is joined to the outline with a "bridge" from its rightmost vertex to the nearest outline vertex
+            // visible without crossing any edge; a single polygon remains that ear clipping accepts.
             var pending = holes.map { h -> (idx: [UInt32], pts: [SIMD2<Double>]) in
                 var idx = loops[h], pts = polys[h]
                 if signedArea(pts) > 0 { idx.reverse(); pts.reverse() }
@@ -620,13 +619,13 @@ public enum MeshCrop {
                 let candidates = ringPts.indices.sorted { simd_distance_squared(ringPts[$0], mp) < simd_distance_squared(ringPts[$1], mp) }
                 guard let k = candidates.prefix(500).first(where: {
                     Self.segmentIsClear(mp, ringPts[$0], rings: [ringPts, hole.pts] + others)
-                }) else { continue } // sin puente posible: el agujero queda tapado (como antes)
+                }) else { continue } // no possible bridge: the hole stays covered (as before)
                 let hIdx = Array(hole.idx[m...] + hole.idx[..<m]), hPts = Array(hole.pts[m...] + hole.pts[..<m])
                 ringIdx = Array(ringIdx[...k]) + hIdx + [hole.idx[m], ringIdx[k]] + Array(ringIdx[(k + 1)...])
                 ringPts = Array(ringPts[...k]) + hPts + [mp, ringPts[k]] + Array(ringPts[(k + 1)...])
             }
             for e in earClip(ringPts) {
-                // CCW en (u, v) es normal +n; la tapa mira hacia −n (fuera de la pieza, hacia la mesa).
+                // CCW in (u, v) is normal +n; the cap faces −n (out of the part, toward the table).
                 out.append(SIMD3(ringIdx[e.0], ringIdx[e.2], ringIdx[e.1]))
             }
         }
@@ -635,7 +634,7 @@ public enum MeshCrop {
 
     static func planeTolerance(_ plane: CropVolume.Plane) -> Double { 1e-6 * max(1e-9, plane.offset.magnitude + 1) }
 
-    /// Punto dentro de un polígono (regla par-impar).
+    /// Point inside a polygon (even-odd rule).
     static func contains(_ poly: [SIMD2<Double>], _ q: SIMD2<Double>) -> Bool {
         var inside = false
         var j = poly.count - 1
@@ -647,7 +646,7 @@ public enum MeshCrop {
         return inside
     }
 
-    /// El segmento a–b no cruza ningún borde (los que tocan a o b en un extremo no cuentan).
+    /// The segment a–b does not cross any edge (those touching a or b at an end do not count).
     static func segmentIsClear(_ a: SIMD2<Double>, _ b: SIMD2<Double>, rings: [[SIMD2<Double>]]) -> Bool {
         func orient(_ p: SIMD2<Double>, _ q: SIMD2<Double>, _ r: SIMD2<Double>) -> Double {
             (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
@@ -672,7 +671,7 @@ public enum MeshCrop {
         return s / 2
     }
 
-    /// Recorte de orejas de un polígono simple en CCW. Devuelve índices locales.
+    /// Ear clipping of a simple CCW polygon. Returns local indices.
     static func earClip(_ p: [SIMD2<Double>]) -> [(Int, Int, Int)] {
         var idx = Array(0..<p.count)
         var out: [(Int, Int, Int)] = []
@@ -691,7 +690,7 @@ public enum MeshCrop {
             var isEar = cross(a, b, c) > 0
             if isEar {
                 for k in idx where k != ia && k != ib && k != ic {
-                    // Solo los vértices reflejos pueden quedar dentro de una oreja convexa.
+                    // Only reflex vertices can lie inside a convex ear.
                     if inside(p[k], a, b, c), p[k] != a, p[k] != b, p[k] != c { isEar = false; break }
                 }
             }
@@ -708,7 +707,7 @@ public enum MeshCrop {
         if idx.count == 3 {
             out.append((idx[0], idx[1], idx[2]))
         } else if idx.count > 3 {
-            // Polígono degenerado (bucle que se toca a sí mismo): abanico con lo que queda, mejor que un agujero.
+            // Degenerate polygon (a loop that touches itself): fan with what is left, better than a hole.
             for k in 1..<(idx.count - 1) { out.append((idx[0], idx[k], idx[k + 1])) }
         }
         return out

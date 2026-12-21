@@ -7,14 +7,14 @@ import UniformTypeIdentifiers
 
 // MARK: - App
 
-/// En el SDK de macOS 27, `@State` se resuelve como macro (SwiftUIMacros), que solo viene con Xcode.
-/// El property wrapper `SwiftUI.State` sigue existiendo: este alias permite compilar ReconStudio también
-/// con las Command Line Tools (`swift run reconstudio`) sin cambiar el comportamiento.
+/// In the macOS 27 SDK, `@State` resolves as a macro (SwiftUIMacros), which only comes with Xcode. The `SwiftUI.State`
+/// property wrapper still exists: this alias lets ReconStudio also compile with the Command Line Tools (`swift run
+/// reconstudio`) without changing behavior.
 typealias ViewState<Value> = SwiftUI.State<Value>
 
 public struct ReconStudioScene: SwiftUI.Scene {
-    /// Uno para toda la app. `@State var model = StudioModel()` creaba otro cada vez que SwiftUI rehacía la escena, y aunque no se
-    /// usaran seguían vivos: vigilaban la biblioteca y retomaban procesos por su cuenta.
+    /// One for the whole app. `@State var model = StudioModel()` created another one every time SwiftUI rebuilt the scene,
+    /// and even though unused they stayed alive: they watched the library and resumed processing on their own.
     @ViewState private var model = StudioModel.main
 
     public init() {}
@@ -23,48 +23,48 @@ public struct ReconStudioScene: SwiftUI.Scene {
         WindowGroup("ReconStudio") {
             StudioRootView()
                 .environment(model)
-                // Las vistas se adaptan (En vivo, Fotos, Diagnóstico): la ventana puede ser más pequeña.
+                // The views adapt (Live, Photos, Diagnosis): the window can be smaller.
                 .frame(minWidth: 980, minHeight: 640)
                 .onAppear { model.autostartReceiver() }
         }
         .commands {
             CommandGroup(after: .newItem) {
-                Button("Importar carpeta…") { StudioRootView.pickFolder(model) }
+                Button("Import folder…") { StudioRootView.pickFolder(model) }
                     .keyboardShortcut("i")
                 Divider()
-                Button("Hoja de calibración…") { model.showSheetWizard = true }
+                Button("Calibration sheet…") { model.showSheetWizard = true }
                     .keyboardShortcut("k", modifiers: [.command, .shift])
-                Button("Conectar una IA…") { model.showConnectAI = true }
-                // Hace falta antes de la primera sesión: no puede depender de tener una abierta.
+                Button("Connect an AI…") { model.showConnectAI = true }
+                // Needed before the first session: it cannot depend on having one open.
                 ForEach(CalibrationSheet.Paper.allCases, id: \.self) { paper in
-                    Button("Guardar hoja de calibración en \(paper.displayName)…") { model.saveSheetPDF(paper: paper) }
+                    Button("Save calibration sheet in \(paper.displayName)…") { model.saveSheetPDF(paper: paper) }
                 }
-                Button("Guardar pieza de referencia para imprimir…") { model.saveReferenceSTL() }
+                Button("Save reference part to print…") { model.saveReferenceSTL() }
             }
-            CommandMenu("Sesión") {
-                Button("Procesar") { model.process() }
+            CommandMenu("Session") {
+                Button("Process") { model.process() }
                     .keyboardShortcut("p", modifiers: [.command, .shift])
                     .disabled(model.selected == nil)
-                Button("Exportar para imprimir…") { model.exportSTL() }
+                Button("Export for printing…") { model.exportSTL() }
                     .keyboardShortcut("e")
                     .disabled(model.selected?.hasModel != true)
-                Button("Grabar vídeo de demostración…") { model.showDemoVideo = true }
+                Button("Record demo video…") { model.showDemoVideo = true }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
                     .disabled(model.selected?.hasModel != true || model.selectedIsReconstructing)
                 Divider()
-                Button("Mover a la Papelera") { model.trashSession() }
+                Button("Move to Trash") { model.trashSession() }
                     .keyboardShortcut(.delete, modifiers: .command)
                     .disabled(model.selected == nil || model.showLive)
                 Divider()
-                Button("Actualizar biblioteca") { model.reload() }
+                Button("Refresh library") { model.reload() }
                     .keyboardShortcut("r")
-                Button(model.showInspector ? "Ocultar inspector" : "Mostrar inspector") { model.showInspector.toggle() }
+                Button(model.showInspector ? "Hide inspector" : "Show inspector") { model.showInspector.toggle() }
                     .keyboardShortcut("i", modifiers: [.command, .option])
             }
             GuideCommands()
         }
 
-        Window("Guía de ReconStudio", id: StudioGuideView.windowID) {
+        Window("ReconStudio Guide", id: StudioGuideView.windowID) {
             StudioGuideView()
         }
         .defaultSize(width: 860, height: 580)
@@ -72,8 +72,8 @@ public struct ReconStudioScene: SwiftUI.Scene {
 }
 
 public enum ReconStudioMain {
-    /// `ReconStudio mcp [carpeta]`: el mismo programa hace de servidor MCP, sin ventanas. Así conectar una IA es apuntar a la app, y
-    /// el servidor se actualiza con ella. No vuelve si era eso.
+    /// `ReconStudio mcp [folder]`: the same program acts as an MCP server, without windows. So connecting an AI is just
+    /// pointing at the app, and the server is updated with it. It does not return if that was the case.
     public static func serveMCPIfAsked() {
         let arguments = CommandLine.arguments
         guard arguments.count > 1, arguments[1] == "mcp" else { return }
@@ -83,10 +83,10 @@ public enum ReconStudioMain {
         dispatchMain()
     }
 
-    /// Punto de entrada del ejecutable de desarrollo (`swift run reconstudio`).
+    /// Entry point of the development executable (`swift run reconstudio`).
     @MainActor public static func main() {
         serveMCPIfAsked()
-        MemoryRelief.relaunchIfNeeded() // sin Info.plist
+        MemoryRelief.relaunchIfNeeded() // without Info.plist
         NSApplication.shared.setActivationPolicy(.regular)
         ReconStudioDevApp.main()
     }
@@ -96,15 +96,15 @@ struct ReconStudioDevApp: App {
     var body: some SwiftUI.Scene { ReconStudioScene() }
 }
 
-// MARK: - Raíz
+// MARK: - Root
 
 struct StudioRootView: View {
     @Environment(StudioModel.self) private var model
     @Environment(\.openWindow) private var openWindow
-    /// Última versión de la guía que se abrió sola: la primera vez (o si cambia mucho) aparece al arrancar.
+    /// Last version of the guide that opened on its own: it appears at launch the first time (or if it changes a lot).
     @AppStorage("guideVersionSeen") private var guideVersionSeen = 0
-    /// Ancho de la ventana: por debajo de `compactToolbarWidth` el selector de vistas muestra solo iconos, para que
-    /// la barra no esconda «Procesar» ni el botón del inspector tras «»».
+    /// Window width: below `compactToolbarWidth` the view picker shows only icons, so that the toolbar does not hide
+    /// "Process" or the inspector button behind the overflow chevron.
     @ViewState private var windowWidth: CGFloat = 1200
     static let compactToolbarWidth: CGFloat = 1120
 
@@ -122,24 +122,24 @@ struct StudioRootView: View {
                         .id(item.id)
                 } else {
                     ContentUnavailableView {
-                        Label("Sin escaneos", systemImage: "cube.transparent")
+                        Label("No scans", systemImage: "cube.transparent")
                     } description: {
-                        Text("Escanea una pieza con el iPhone o importa una carpeta de fotos.")
+                        Text("Scan a part with the iPhone or import a folder of photos.")
                     } actions: {
-                        Button("Importar carpeta…") { Self.pickFolder(model) }
-                        Button("Cómo se usa") { openWindow(id: StudioGuideView.windowID) }
+                        Button("Import folder…") { Self.pickFolder(model) }
+                        Button("How to use it") { openWindow(id: StudioGuideView.windowID) }
                     }
                 }
             }
-            // En vivo el inspector no tiene nada que mostrar: se oculta y la captura gana el espacio.
-            // (al ocultarlo en vivo, el panel avisa de que se cerró: eso no debe borrar la preferencia del usuario)
+            // In live mode the inspector has nothing to show: it is hidden and the capture gains the space. (when it is
+            // hidden in live mode, the panel reports that it closed: that must not erase the user's preference)
             .inspector(isPresented: Binding(get: { model.showInspector && !model.showLive },
                                             set: { if !model.showLive { model.showInspector = $0 } })) {
                 Group {
                     if let item = model.selected, !model.showLive {
                         SessionInspector(item: item)
                     } else {
-                        ContentUnavailableView("Sin selección", systemImage: "sidebar.trailing")
+                        ContentUnavailableView("No selection", systemImage: "sidebar.trailing")
                     }
                 }
                 .inspectorColumnWidth(min: 300, ideal: 340, max: 480)
@@ -167,7 +167,7 @@ struct StudioRootView: View {
     private var toolbar: some ToolbarContent {
         if let item = model.selected, !model.showLive {
             ToolbarItem(placement: .principal) {
-                // Un segmento de macOS solo respeta los estilos de etiqueta del sistema: por eso dos ramas.
+                // A macOS segment only respects the system label styles: hence two branches.
                 if windowWidth < Self.compactToolbarWidth {
                     DetailPicker().labelStyle(.iconOnly).frame(width: 180)
                 } else {
@@ -177,16 +177,16 @@ struct StudioRootView: View {
             ToolbarItem(placement: .primaryAction) { PrimaryAction(item: item) }
         }
         ToolbarItemGroup(placement: .secondaryAction) {
-            Button { Self.pickFolder(model) } label: { Label("Importar", systemImage: "square.and.arrow.down") }
+            Button { Self.pickFolder(model) } label: { Label("Import", systemImage: "square.and.arrow.down") }
                 .disabled(model.isImporting)
-                .help("Importar una carpeta de sesión o de fotos (⌘I)")
-            Button { openWindow(id: StudioGuideView.windowID) } label: { Label("Guía", systemImage: "questionmark.circle") }
-                .help("Cómo se usa ReconStudio y la app del iPhone (⌘?)")
+                .help("Import a session folder or a photo folder (⌘I)")
+            Button { openWindow(id: StudioGuideView.windowID) } label: { Label("Guide", systemImage: "questionmark.circle") }
+                .help("How to use ReconStudio and the iPhone app (⌘?)")
         }
         ToolbarItem(placement: .automatic) {
             Button { model.showInspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.trailing") }
-                .disabled(model.showLive) // en vivo no hay inspector
-                .help("Mostrar u ocultar el inspector (⌥⌘I)")
+                .disabled(model.showLive) // no inspector in live mode
+                .help("Show or hide the inspector (⌥⌘I)")
         }
     }
 
@@ -194,20 +194,20 @@ struct StudioRootView: View {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.prompt = "Importar"
-        panel.message = "Elige una carpeta de sesión (con session.json) o una carpeta de fotos"
+        panel.prompt = "Import"
+        panel.message = "Choose a session folder (with session.json) or a photo folder"
         if panel.runModal() == .OK, let url = panel.url { model.importFolder(url) }
     }
 }
 
-/// Selector de Modelo, Fotos y Diagnóstico. Vista aparte: leer aquí la pestaña hace que solo él se rehaga al cambiarla, y no la
-/// ventana entera (barra lateral, inspector y barra de herramientas).
+/// Model, Photos and Diagnosis picker. A separate view: reading the tab here means only it is rebuilt when the tab changes,
+/// and not the whole window (sidebar, inspector and toolbar).
 struct DetailPicker: View {
     @Environment(StudioModel.self) private var model
 
     var body: some View {
         @Bindable var model = model
-        Picker("Vista", selection: $model.detailMode) {
+        Picker("View", selection: $model.detailMode) {
             ForEach(StudioModel.DetailMode.allCases) { mode in
                 Label(mode.title, systemImage: mode.symbol).tag(mode).help(mode.title)
             }
@@ -216,7 +216,7 @@ struct DetailPicker: View {
     }
 }
 
-/// La acción principal de la sesión: procesar, cancelar o exportar el STL.
+/// The session's main action: process, cancel or export the STL.
 struct PrimaryAction: View {
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
@@ -224,24 +224,24 @@ struct PrimaryAction: View {
     var body: some View {
         if model.isQueuedOrProcessing(item.id) {
             Button(role: .destructive) { model.cancelProcessing(item.id) } label: {
-                Label(model.autoRunningID == item.id ? "Detener" : "Quitar de la cola", systemImage: "stop.fill")
+                Label(model.autoRunningID == item.id ? "Stop" : "Remove from queue", systemImage: "stop.fill")
             }
-            .help("Detiene el proceso; se conserva el modelo anterior")
+            .help("Stops processing; the previous model is kept")
         } else if item.autoUpToDate || (item.hasModel && item.manifest.effectiveScale.source != .none) {
-            Button { model.exportSTL() } label: { Label("Exportar para imprimir", systemImage: "square.and.arrow.up") }
+            Button { model.exportSTL() } label: { Label("Export for printing", systemImage: "square.and.arrow.up") }
                 .buttonStyle(.glassProminent)
                 .disabled(model.exportBusy || model.selectedIsReconstructing)
-                .help("Escribe part_scaled_mm.stl en milímetros y lo muestra en el Finder (⌘E)")
+                .help("Writes part_scaled_mm.stl in millimeters and shows it in the Finder (⌘E)")
         } else {
-            Button { model.process(item.id) } label: { Label("Procesar", systemImage: "wand.and.sparkles") }
+            Button { model.process(item.id) } label: { Label("Process", systemImage: "wand.and.sparkles") }
                 .buttonStyle(.glassProminent)
                 .disabled(item.manifest.activeShots.count < 3 || model.runningSessionID != nil && model.runningSessionID != item.id)
-                .help("De las fotos al STL: poda, reconstrucción, escala, recorte de la pieza y diagnóstico (⇧⌘P)")
+                .help("From photos to STL: pruning, reconstruction, scale, part crop and diagnosis (⇧⌘P)")
         }
     }
 }
 
-/// Aviso inferior flotante, con una acción opcional.
+/// Floating bottom notice, with an optional action.
 struct BannerView: View {
     @Environment(StudioModel.self) private var model
 
@@ -261,7 +261,7 @@ struct BannerView: View {
             .onTapGesture { model.banner = nil }
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .task(id: banner) {
-                // Los avisos con acción duran más: hay que llegar a pulsarla.
+                // Notices with an action last longer: there has to be time to click it.
                 try? await Task.sleep(for: .seconds(banner.action == nil ? 6 : 15))
                 if model.banner == banner { withAnimation { model.banner = nil } }
             }
@@ -269,9 +269,9 @@ struct BannerView: View {
     }
 }
 
-// MARK: - Barra lateral
+// MARK: - Sidebar
 
-/// Fila «En vivo»: lee `live` ella sola, para que sus cambios no redibujen toda la barra lateral.
+/// "Live" row: it reads `live` on its own, so that its changes do not redraw the whole sidebar.
 struct LiveSidebarRow: View {
     @Environment(StudioModel.self) private var model
 
@@ -286,47 +286,47 @@ struct SessionSidebar: View {
     var body: some View {
         List(selection: Binding(get: { model.showLive ? nil : model.selectedID }, set: { model.select($0) })) {
             if model.liveActive {
-                Section("En vivo") {
+                Section("Live") {
                     Button { model.showLive = true } label: { LiveSidebarRow() }
                         .buttonStyle(.plain)
                         .listRowBackground(model.showLive ? Color.accentColor.opacity(0.2) : nil)
                 }
             }
-            Section("Escaneos") {
+            Section("Scans") {
                 ForEach(model.visibleSessions) { item in
                     SessionRow(item: item)
                         .tag(item.id)
                         .contextMenu {
-                            Button("Procesar") { model.process(item.id) }
-                            Button("Mostrar en el Finder") { model.reveal(item.folder.root) }
-                            if item.hasSTL { Button("Mostrar el STL") { model.reveal(item.folder.scaledSTLURL) } }
-                            Menu("Añadir las fotos de otro escaneo") {
-                                // Mismo objeto, otra pasada: p. ej. el escaneo con el TrueDepth (profundidad infrarroja).
+                            Button("Process") { model.process(item.id) }
+                            Button("Show in Finder") { model.reveal(item.folder.root) }
+                            if item.hasSTL { Button("Show the STL") { model.reveal(item.folder.scaledSTLURL) } }
+                            Menu("Add the photos from another scan") {
+                                // Same object, another pass: e.g. the TrueDepth scan (infrared depth).
                                 ForEach(model.sessions.filter { $0.id != item.id }) { other in
-                                    Button("«\(other.manifest.name)» · \(other.manifest.shots.count) fotos"
+                                    Button("“\(other.manifest.name)” · \(other.manifest.shots.count) photos"
                                            + (other.manifest.depthSourcesUsed.isEmpty ? "" : " · " + other.manifest.depthSourcesUsed.map(\.displayName).joined(separator: "/"))) {
                                         model.mergeSessions(into: item.id, from: other.id)
                                     }
                                 }
                             }
                             Divider()
-                            Button("Mover a la Papelera", systemImage: "trash", role: .destructive) { model.trashSession(item.id) }
+                            Button("Move to Trash", systemImage: "trash", role: .destructive) { model.trashSession(item.id) }
                         }
                 }
             }
         }
         .listStyle(.sidebar)
         .searchable(text: Binding(get: { model.librarySearch }, set: { model.librarySearch = $0 }), placement: .sidebar,
-                    prompt: "Buscar escaneos")
+                    prompt: "Search scans")
         .toolbar {
             ToolbarItem {
                 Menu {
-                    Picker("Ordenar por", selection: Binding(get: { model.librarySort }, set: { model.librarySort = $0 })) {
+                    Picker("Sort by", selection: Binding(get: { model.librarySort }, set: { model.librarySort = $0 })) {
                         ForEach(StudioModel.LibrarySort.allCases, id: \.self) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.inline)
-                } label: { Label("Ordenar", systemImage: "arrow.up.arrow.down") }
-                .help("Ordenar la biblioteca")
+                } label: { Label("Sort", systemImage: "arrow.up.arrow.down") }
+                .help("Sort the library")
             }
         }
         .overlay {
@@ -334,7 +334,7 @@ struct SessionSidebar: View {
                 ContentUnavailableView.search(text: model.librarySearch)
             }
         }
-        // Tecla ⌫ (y Edición › Eliminar) sobre el escaneo elegido, como en el Finder.
+        // ⌫ key (and Edit › Delete) on the selected scan, as in the Finder.
         .onDeleteCommand { if !model.showLive { model.trashSession() } }
         .safeAreaInset(edge: .bottom) {
             ReceiverCard()
@@ -352,12 +352,12 @@ struct LiveRow: View {
                 Circle().fill(live.isConnected ? Color.red.gradient : Color.gray.gradient).frame(width: 30, height: 30)
                 Image(systemName: live.isConnected ? "dot.radiowaves.left.and.right" : "pause.fill")
                     .font(.caption.bold()).foregroundStyle(.white)
-                    // Sin `.symbolEffect(.pulse)`: era una animación infinita mientras el iPhone está conectado y, con Liquid
-                    // Glass, cada fotograma de la barra lateral costaba ~30 % del hilo principal (medido).
+                    // Without `.symbolEffect(.pulse)`: it was an infinite animation while the iPhone is connected and, with
+                    // Liquid Glass, every frame of the sidebar cost ~30% of the main thread (measured).
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(live.deviceName).font(.headline).lineLimit(1)
-                Text(live.isConnected ? "\(live.state?.shotCount ?? 0) fotos · capturando" : "Captura terminada")
+                Text(live.isConnected ? "\(live.state?.shotCount ?? 0) photos · capturing" : "Capture finished")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -370,7 +370,7 @@ struct SessionRow: View {
     let item: StudioModel.SessionItem
     @ViewState private var thumbnail: NSImage?
 
-    /// Cambia cuando hay un render nuevo de la pieza (fin del proceso) o cambia la primera foto.
+    /// Changes when there is a new render of the part (end of processing) or the first photo changes.
     private var thumbnailKey: String {
         (item.autoReport?.finishedAt?.timeIntervalSince1970).map { "render-\($0)" } ?? (item.thumbnailShot?.sha256 ?? "")
     }
@@ -385,7 +385,7 @@ struct SessionRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.manifest.name).font(.headline).lineLimit(1)
                 HStack(spacing: 4) {
-                    Text("\(item.manifest.activeShots.count) fotos")
+                    Text("\(item.manifest.activeShots.count) photos")
                     Text("·")
                     Text(item.manifest.createdAt, format: .relative(presentation: .named))
                 }
@@ -396,7 +396,7 @@ struct SessionRow: View {
         }
         .padding(.vertical, 3)
         .task(id: thumbnailKey) {
-            // Con la pieza ya reconstruida, su render (sin fondo) dice más que la primera foto.
+            // With the part already reconstructed, its render (without background) says more than the first photo.
             let render = Diagnostics.imagesDirectory(item.folder).appending(path: "iso-texture.png")
             if FileManager.default.fileExists(atPath: render.path) {
                 thumbnail = await ThumbnailLoader.shared.thumbnail(for: render, key: thumbnailKey)
@@ -407,7 +407,7 @@ struct SessionRow: View {
     }
 }
 
-/// Estado de una sesión en una píldora: procesando, en cola, STL listo, error…
+/// A session's status in a pill: processing, queued, STL ready, error…
 struct StatusBadge: View {
     @Environment(StudioModel.self) private var model
     let item: StudioModel.SessionItem
@@ -430,24 +430,24 @@ struct StatusBadge: View {
 
     var status: (String, String, Color) {
         if model.autoRunningID == item.id {
-            return ("\(model.autoProgress?.stage.displayName ?? "Procesando") \(Int((model.autoProgress?.fraction ?? 0) * 100)) %", "", .accentColor)
+            return ("\(model.autoProgress?.stage.displayName ?? "Processing") \(Int((model.autoProgress?.fraction ?? 0) * 100))%", "", .accentColor)
         }
-        if model.runningSessionID == item.id { return ("Reconstruyendo \(Int(model.progress * 100)) %", "", .accentColor) }
-        if model.autoQueue.contains(item.id) || model.queue.contains(item.id) { return ("En cola", "clock", .secondary) }
+        if model.runningSessionID == item.id { return ("Reconstructing \(Int(model.progress * 100))%", "", .accentColor) }
+        if model.autoQueue.contains(item.id) || model.queue.contains(item.id) { return ("Queued", "clock", .secondary) }
         if model.liveCaptureRoot == item.id, item.manifest.captureFinishedAt == nil {
-            return ("Capturando", "dot.radiowaves.left.and.right", .red)
+            return ("Capturing", "dot.radiowaves.left.and.right", .red)
         }
-        if item.autoUpToDate { return ("STL listo", "checkmark.seal.fill", .green) }
+        if item.autoUpToDate { return ("STL ready", "checkmark.seal.fill", .green) }
         if let r = item.autoReport, !r.succeeded, r.fingerprint == AutoPipeline.fingerprint(item.manifest) {
-            return (r.error == "Cancelado" ? "Cancelado" : "Error", "exclamationmark.triangle.fill", r.error == "Cancelado" ? Color.secondary : Color.orange)
+            return (r.error == "Cancelled" ? "Cancelled" : "Error", "exclamationmark.triangle.fill", r.error == "Cancelled" ? Color.secondary : Color.orange)
         }
         if item.hasSTL { return ("STL", "cube.fill", .green) }
-        if item.hasModel { return ("Reconstruida", "cube", .blue) }
-        return ("Sin procesar", "circle.dashed", .secondary)
+        if item.hasModel { return ("Reconstructed", "cube", .blue) }
+        return ("Not processed", "circle.dashed", .secondary)
     }
 }
 
-/// Recepción Wi‑Fi: interruptor, código para el iPhone y actividad reciente.
+/// Wi‑Fi receiver: switch, code for the iPhone and recent activity.
 struct ReceiverCard: View {
     @Environment(StudioModel.self) private var model
     @ViewState private var showActivity = false
@@ -459,11 +459,11 @@ struct ReceiverCard: View {
                     .foregroundStyle(model.isServerRunning ? .green : .secondary)
                     .frame(width: 18)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text("Recepción Wi‑Fi").font(.subheadline.weight(.semibold))
+                    Text("Wi‑Fi receiver").font(.subheadline.weight(.semibold))
                     Text(model.serverStatus).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer()
-                Toggle("Recepción Wi‑Fi", isOn: Binding(get: { model.isServerRunning },
+                Toggle("Wi‑Fi receiver", isOn: Binding(get: { model.isServerRunning },
                                                        set: { $0 ? model.startServer() : model.stopServer() }))
                     .toggleStyle(.switch).labelsHidden().controlSize(.mini)
             }
@@ -472,19 +472,19 @@ struct ReceiverCard: View {
                     Text(model.pairingCode.chunked)
                         .font(.system(size: 24, weight: .semibold, design: .rounded).monospacedDigit())
                         .textSelection(.enabled)
-                        .help("Código para el iPhone")
+                        .help("Code for the iPhone")
                     Spacer()
                     Button { model.regeneratePairingCode() } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(.borderless)
-                        .help("Generar un código nuevo: los iPhone ya enlazados tendrán que teclearlo")
+                        .help("Generate a new code: already paired iPhones will have to type it")
                 }
-                Text("Código para el iPhone").font(.caption2).foregroundStyle(.secondary)
+                Text("Code for the iPhone").font(.caption2).foregroundStyle(.secondary)
             }
             if !model.transferLog.isEmpty || !model.incompleteTransfers.isEmpty {
-                DisclosureGroup("Actividad", isExpanded: $showActivity) {
+                DisclosureGroup("Activity", isExpanded: $showActivity) {
                     VStack(alignment: .leading, spacing: 3) {
                         if model.receivedBytes > 0 {
-                            Text("Recibido: \(ByteCountFormatter.string(fromByteCount: model.receivedBytes, countStyle: .file))")
+                            Text("Received: \(ByteCountFormatter.string(fromByteCount: model.receivedBytes, countStyle: .file))")
                         }
                         ForEach(model.transferLog.prefix(8)) { line in
                             Text(line.text).lineLimit(1).help(line.text)
@@ -492,11 +492,11 @@ struct ReceiverCard: View {
                         if !model.incompleteTransfers.isEmpty {
                             let bytes = model.incompleteTransfers.reduce(Int64(0)) { $0 + $1.bytes }
                             HStack {
-                                Text("\(model.incompleteTransfers.count) envío(s) sin terminar · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
+                                Text("\(model.incompleteTransfers.count) unfinished transfer(s) · \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
                                     .foregroundStyle(.orange)
                                 Spacer()
-                                Button("Borrar") { model.deleteIncompleteTransfers() }.controlSize(.mini)
-                                    .help("Reenviar la sesión desde el iPhone la reanuda donde quedó; bórralas si ya no las quieres.")
+                                Button("Delete") { model.deleteIncompleteTransfers() }.controlSize(.mini)
+                                    .help("Sending the session again from the iPhone resumes it where it left off; delete them if you no longer want them.")
                             }
                         }
                     }
@@ -512,14 +512,14 @@ struct ReceiverCard: View {
 }
 
 extension String {
-    /// "123456" → "123 456" (se lee y se teclea mejor).
+    /// "123456" → "123 456" (easier to read and type).
     var chunked: String {
         guard count == 6 else { return self }
         return String(prefix(3)) + " " + String(suffix(3))
     }
 }
 
-// MARK: - Detalle
+// MARK: - Detail
 
 struct SessionDetailView: View {
     @Environment(StudioModel.self) private var model
@@ -538,16 +538,16 @@ struct SessionDetailView: View {
     }
 
     var subtitle: String {
-        var parts = ["\(item.manifest.activeShots.count) de \(item.manifest.shots.count) fotos"]
-        if item.manifest.guided != nil { parts.append("captura guiada") }
+        var parts = ["\(item.manifest.activeShots.count) of \(item.manifest.shots.count) photos"]
+        if item.manifest.guided != nil { parts.append("guided capture") }
         if item.manifest.hasDepth { parts.append(item.manifest.depthSourcesUsed.filter(\.isMetric).map(\.displayName).joined(separator: " + ")) }
         let scale = item.manifest.effectiveScale
-        if scale.source != .none { parts.append("escala: \(StudioModel.scaleName(scale.source).lowercased())") }
+        if scale.source != .none { parts.append("scale: \(StudioModel.scaleName(scale.source).lowercased())") }
         return parts.joined(separator: " · ")
     }
 }
 
-// MARK: - Fotos
+// MARK: - Photos
 
 struct PhotosView: View {
     @Environment(StudioModel.self) private var model
@@ -569,14 +569,14 @@ struct PhotosView: View {
                     ShotCell(folder: item.folder, shot: shot, quality: model.quality[shot.index], median: median,
                              showMask: showMasks && hasMasks)
                         .onTapGesture { model.toggleExcluded(shot.index) }
-                        .help(shot.excluded ? "Excluida: clic para volver a incluirla" : "Clic para excluirla de la reconstrucción")
+                        .help(shot.excluded ? "Excluded: click to include it again" : "Click to exclude it from reconstruction")
                 }
             }
             .padding(16)
         }
         .safeAreaInset(edge: .top) {
             GlassEffectContainer {
-                // Con títulos si caben; si no, solo iconos (con su ayuda al pasar el ratón), nunca cortados.
+                // With titles if they fit; if not, only icons (with their help tag on hover), never truncated.
                 ByWidth(from: 1040) { photoActions(item, compact: false) } narrow: { photoActions(item, compact: true) }
                 .buttonStyle(.glass)
                 .disabled(model.qaProgress != nil)
@@ -589,40 +589,40 @@ struct PhotosView: View {
     private func photoActions(_ item: StudioModel.SessionItem, compact: Bool) -> some View {
                 HStack(spacing: 10) {
                     Group {
-                        Button { model.runQA(prune: true) } label: { Label("Analizar y podar", systemImage: "wand.and.rays") }
-                            .help("Analizar y podar: descarta fotos movidas, quemadas o repetidas. Lo que excluyas a mano se respeta.")
-                        Button { model.runQA(prune: false) } label: { Label("Solo analizar", systemImage: "chart.bar") }
-                            .help("Solo analizar: mide la nitidez y la exposición sin excluir nada")
-                        Button { model.includeAll() } label: { Label("Incluir todas", systemImage: "checkmark.circle") }
-                            .help("Incluir todas: vuelve a usar las fotos excluidas")
-                        Button { model.regeneratePartMasks() } label: { Label("Aislar la pieza", systemImage: "person.crop.rectangle.badge.plus") }
-                            .help("Aislar la pieza: recalcula en cada foto la máscara de la pieza sola (sin la hoja ni la mesa) y quita de la malla los trozos de hoja pegados a la base. Al volver a procesar se usan también para reconstruir: igual de precisa y más rápido")
+                        Button { model.runQA(prune: true) } label: { Label("Analyze and prune", systemImage: "wand.and.rays") }
+                            .help("Analyze and prune: discards blurry, blown-out or repeated photos. What you exclude by hand is respected.")
+                        Button { model.runQA(prune: false) } label: { Label("Analyze only", systemImage: "chart.bar") }
+                            .help("Analyze only: measures sharpness and exposure without excluding anything")
+                        Button { model.includeAll() } label: { Label("Include all", systemImage: "checkmark.circle") }
+                            .help("Include all: uses the excluded photos again")
+                        Button { model.regeneratePartMasks() } label: { Label("Isolate the part", systemImage: "person.crop.rectangle.badge.plus") }
+                            .help("Isolate the part: recomputes in each photo the mask of the part alone (without the sheet or the table) and removes from the mesh the bits of sheet stuck to the base. When processing again they are also used to reconstruct: just as accurate and faster")
                             .disabled(model.partMasksProgress != nil)
                     }
                     .labelStyle(AdaptiveLabelStyle(compact: compact))
                     if let p = model.qaProgress ?? model.partMasksProgress { ProgressView(value: p).frame(width: compact ? 60 : 120) }
                     Spacer()
                     if hasMasks {
-                        Toggle(isOn: $showMasks) { Label("Máscaras", systemImage: "person.crop.rectangle") }
+                        Toggle(isOn: $showMasks) { Label("Masks", systemImage: "person.crop.rectangle") }
                             .toggleStyle(.button)
-                            .help("Resalta lo que la máscara considera la pieza (en las capturas antiguas, la hoja entera: pulsa «Aislar la pieza»)")
+                            .help("Highlights what the mask considers the part (in old captures, the whole sheet: click “Isolate the part”)")
                     }
-                    Slider(value: $size, in: 100...260).frame(width: 100).help("Tamaño de las miniaturas")
+                    Slider(value: $size, in: 100...260).frame(width: 100).help("Thumbnail size")
                     let active = item.manifest.activeShots.count, excluded = item.manifest.shots.filter(\.excluded).count
-                    Text(compact ? "\(active)/\(active + excluded)" : "\(active) activas · \(excluded) excluidas")
+                    Text(compact ? "\(active)/\(active + excluded)" : "\(active) active · \(excluded) excluded")
                         .font(.callout).foregroundStyle(.secondary).monospacedDigit()
                         .lineLimit(1)
-                        .help("\(active) fotos activas · \(excluded) excluidas")
+                        .help("\(active) active photos · \(excluded) excluded")
                 }
     }
 }
 
 
-/// Título e icono, o solo el icono cuando no hay sitio (la ayuda del botón dice qué hace).
+/// Title and icon, or only the icon when there is no room (the button's help tag says what it does).
 struct AdaptiveLabelStyle: LabelStyle {
     var compact: Bool
     func makeBody(configuration: Configuration) -> some View {
-        // Los estilos del sistema conservan el nombre para VoiceOver aunque solo se vea el icono.
+        // The system styles keep the name for VoiceOver even if only the icon is visible.
         if compact {
             Label(configuration).labelStyle(.iconOnly)
         } else {
@@ -653,7 +653,7 @@ struct ShotCell: View {
                     .overlay {
                         if let image {
                             if showMask, let mask {
-                                // Fondo atenuado y la pieza a todo color, recortada con la máscara.
+                                // Dimmed background and the part in full color, cut out with the mask.
                                 ZStack {
                                     Image(nsImage: image).resizable().scaledToFill().opacity(0.25).saturation(0)
                                     Image(nsImage: image).resizable().scaledToFill()
@@ -685,9 +685,9 @@ struct ShotCell: View {
                 Text(shot.ring.displayName).foregroundStyle(.secondary)
                 Spacer()
                 if let r = relative {
-                    Text(String(format: "%.0f %%", r * 100))
+                    Text(String(format: "%.0f%%", r * 100))
                         .foregroundStyle(r < 0.35 ? .red : r < 0.7 ? .orange : .green)
-                        .help("Nitidez relativa a la mediana de la sesión")
+                        .help("Sharpness relative to the session median")
                 }
             }
             .font(.caption).monospacedDigit()
@@ -703,8 +703,8 @@ struct ShotCell: View {
     }
 }
 
-/// Miniaturas de la rejilla de fotos: caché por contenido, pocas decodificaciones a la vez y ninguna para celdas
-/// que ya salieron de pantalla. Antes cada celda decodificaba su foto de 48 MP entera, sin límite ni caché.
+/// Thumbnails of the photo grid: cache by content, few decodes at a time and none for cells that have already left the
+/// screen. Before, each cell decoded its whole 48 MP photo, with no limit or cache.
 actor ThumbnailLoader {
     static let shared = ThumbnailLoader()
     private let cache = NSCache<NSString, NSImage>()
@@ -712,7 +712,7 @@ actor ThumbnailLoader {
     private var waiters: [CheckedContinuation<Void, Never>] = []
     private static let maxConcurrent = 4
 
-    /// Por memoria, no por número: 800 miniaturas eran unos 300 MB. Con 64 caben unas 160, varias pantallas de la rejilla.
+    /// By memory, not by count: 800 thumbnails were about 300 MB. With 64, about 160 fit, several screens of the grid.
     init() { cache.totalCostLimit = 64 << 20 }
 
     func thumbnail(for url: URL?, key: String) async -> NSImage? {
@@ -726,12 +726,12 @@ actor ThumbnailLoader {
         defer {
             if waiters.isEmpty { running -= 1 } else { waiters.removeFirst().resume() }
         }
-        // La celda pudo salir de pantalla mientras esperaba turno.
+        // The cell may have left the screen while waiting its turn.
         if Task.isCancelled { return nil }
         if let hit = cache.object(forKey: key as NSString) { return hit }
         let image = await Task.detached(priority: .utility) { () -> NSImage? in
             guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            // Las fotos del iPhone llevan una vista previa incrustada: si existe y basta, no se decodifica la foto entera.
+            // iPhone photos carry an embedded preview: if it exists and is enough, the whole photo is not decoded.
             let options: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
                 kCGImageSourceThumbnailMaxPixelSize: 360,

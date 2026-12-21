@@ -3,7 +3,7 @@ import ReconEngine
 import ScanCore
 import SwiftUI
 
-// MARK: - Diagnóstico
+// MARK: - Diagnosis
 
 struct DiagnosticsTab: View {
     @Environment(StudioModel.self) private var model
@@ -17,19 +17,19 @@ struct DiagnosticsTab: View {
                 HStack {
                     Button {
                         Task { await ai.runDiagnostics(folder: item.folder) }
-                    } label: { Label("Generar diagnóstico", systemImage: "stethoscope") }
+                    } label: { Label("Run diagnosis", systemImage: "stethoscope") }
                     .buttonStyle(.borderedProminent)
                     .disabled(ai.diagnosticsStep != nil || !item.hasModel || model.selectedIsReconstructing)
                     if let step = ai.diagnosticsStep { ProgressView().controlSize(.small); Text(step).foregroundStyle(.secondary) }
                     Spacer()
-                    if let r = ai.report { Text("Generado \(r.generatedAt.formatted(date: .abbreviated, time: .shortened))").foregroundStyle(.secondary) }
+                    if let r = ai.report { Text("Generated \(r.generatedAt.formatted(date: .abbreviated, time: .shortened))").foregroundStyle(.secondary) }
                 }
                 if !item.hasModel {
-                    Text("Reconstruye primero (con salida OBJ y poses) para poder diagnosticar.").foregroundStyle(.secondary)
+                    Text("Reconstruct first (with OBJ output and poses) to be able to run the diagnosis.").foregroundStyle(.secondary)
                 }
                 if let error = ai.error { Label(error, systemImage: "xmark.octagon").foregroundStyle(.red) }
                 if ai.report != nil, ai.diagnosticsIsStale {
-                    Label("Calculado con los datos de antes: la escala, el recorte, las cotas o la malla cambiaron después. «Generar diagnóstico» lo pone al día.",
+                    Label("Computed with earlier data: the scale, crop, dimensions or mesh changed afterwards. “Run diagnosis” brings it up to date.",
                           systemImage: "clock.arrow.circlepath")
                         .font(.caption).foregroundStyle(.orange)
                 }
@@ -43,35 +43,35 @@ struct DiagnosticsTab: View {
 
     @ViewBuilder
     private func meshAndCoverage(_ r: DiagnosticsReport) -> some View {
-            GroupBox("Malla") {
+            GroupBox("Mesh") {
                 Grid(alignment: .leading, verticalSpacing: 4) {
-                    GridRow { Text("Triángulos"); Text("\(r.mesh.triangleCount)") }
-                    GridRow { Text("Cerrada"); Text(r.mesh.isWatertight ? "sí" : "no (\(r.mesh.holes.count) huecos)") }
-                    GridRow { Text("Componentes"); Text("\(r.mesh.components.count) (\(r.mesh.components.filter(\.isFloater).count) sueltas)") }
-                    GridRow { Text("Tamaño"); Text(String(format: "%.1f × %.1f × %.1f mm", r.mesh.boundsMax.x - r.mesh.boundsMin.x,
+                    GridRow { Text("Triangles"); Text("\(r.mesh.triangleCount)") }
+                    GridRow { Text("Closed"); Text(r.mesh.isWatertight ? "yes" : "no (\(r.mesh.holes.count) holes)") }
+                    GridRow { Text("Components"); Text("\(r.mesh.components.count) (\(r.mesh.components.filter(\.isFloater).count) loose)") }
+                    GridRow { Text("Size"); Text(String(format: "%.1f × %.1f × %.1f mm", r.mesh.boundsMax.x - r.mesh.boundsMin.x,
                                                           r.mesh.boundsMax.y - r.mesh.boundsMin.y, r.mesh.boundsMax.z - r.mesh.boundsMin.z)) }
-                    if let v = r.mesh.volume { GridRow { Text("Volumen"); Text(String(format: "%.1f cm³", v / 1000)) } }
-                    GridRow { Text("Escala"); Text(String(format: "×%.5f (%@)", r.scale.factor, r.scale.source)) }
+                    if let v = r.mesh.volume { GridRow { Text("Volume"); Text(String(format: "%.1f cm³", v / 1000)) } }
+                    GridRow { Text("Scale"); Text(String(format: "×%.5f (%@)", r.scale.factor, r.scale.source)) }
                 }
                 .font(.caption)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let cov = r.coverage {
-                GroupBox("Cobertura de cámaras") {
+                GroupBox("Camera coverage") {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(String(format: "%.0f %% bien vista · %.0f %% débil · %d cámaras", cov.fractionWellSeen * 100, cov.fractionWeak * 100, cov.cameras))
+                        Text(String(format: "%.0f%% well seen · %.0f%% weak · %d cameras", cov.fractionWellSeen * 100, cov.fractionWeak * 100, cov.cameras))
                         ForEach(cov.regions, id: \.id) { z in
-                            Text(String(format: "%@ %@: %.1f cm², máx %d vistas", z.id, z.direction, z.areaSquareCentimeters, z.maxViews))
+                            Text(String(format: "%@ %@: %.1f cm², max %d views", z.id, z.direction, z.areaSquareCentimeters, z.maxViews))
                         }
                         let missing = PhotoRequests.spots(r)
                         if !missing.isEmpty {
                             let waiting = model.photoRequests[item.id]?.status == .waiting
                             Button { model.requestPhotos(item, zones: missing) } label: {
-                                Label(waiting ? "Pedidas al iPhone" : "Pedir al iPhone las fotos que faltan", systemImage: "iphone.gen3")
+                                Label(waiting ? "Requested from the iPhone" : "Ask the iPhone for the missing photos", systemImage: "iphone.gen3")
                             }
                             .controlSize(.small)
                             .disabled(waiting || model.preparingPhotoRequest || model.isQueuedOrProcessing(item.id))
-                            .help("Al iPhone le llega una imagen de cada sitio (\(missing.map(\.title).joined(separator: ", "))); al hacer las fotos se suman a este escaneo y se vuelve a procesar")
+                            .help("The iPhone gets an image of each spot (\(missing.map(\.title).joined(separator: ", "))); once the photos are taken they are added to this scan and it is processed again")
                             .padding(.top, 4)
                         }
                     }
@@ -83,17 +83,17 @@ struct DiagnosticsTab: View {
 
     @ViewBuilder
     func content(_ r: DiagnosticsReport) -> some View {
-        GroupBox("Problemas detectados (\(r.issues.count))") {
+        GroupBox("Problems detected (\(r.issues.count))") {
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(r.issues) { issue in IssueRow(issue: issue) }
-                if r.issues.isEmpty { Text("Sin problemas detectados por las reglas.").foregroundStyle(.secondary) }
+                if r.issues.isEmpty { Text("No problems detected by the rules.").foregroundStyle(.secondary) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
 
         let images = r.images
         if !images.isEmpty {
-            GroupBox("Vistas") {
+            GroupBox("Views") {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
                     ForEach(images, id: \.id) { ref in
                         VStack(spacing: 4) {
@@ -105,38 +105,38 @@ struct DiagnosticsTab: View {
             }
         }
 
-        // Lado a lado si caben; si no, una debajo de otra (ventana estrecha o inspector abierto).
+        // Side by side if they fit; otherwise, one below the other (narrow window or inspector open).
         ByWidth(from: 620) {
             HStack(alignment: .top, spacing: 16) { meshAndCoverage(r) }
         } narrow: {
             VStack(alignment: .leading, spacing: 12) { meshAndCoverage(r) }
         }
 
-        GroupBox("Rasgos detectados") {
+        GroupBox("Detected features") {
             VStack(alignment: .leading, spacing: 3) {
                 ForEach(r.features.cylinders, id: \.id) { c in
-                    Text(String(format: "%@ · %@ Ø%.2f mm · largo %.1f mm · arco %.0f %% · residuo %.3f mm", c.id,
-                                c.isHole ? "agujero" : "resalte", c.diameter, c.length, c.arcCoverage * 100, c.residualRMS))
+                    Text(String(format: "%@ · %@ Ø%.2f mm · length %.1f mm · arc %.0f%% · residual %.3f mm", c.id,
+                                c.isHole ? "hole" : "boss", c.diameter, c.length, c.arcCoverage * 100, c.residualRMS))
                 }
                 ForEach(r.features.planes, id: \.id) { p in
-                    Text(String(format: "%@ · cara %@ · %.1f cm² · planitud %.2f mm", p.id, CoverageAnalyzer.describe(p.normal.simd),
+                    Text(String(format: "%@ · face %@ · %.1f cm² · flatness %.2f mm", p.id, CoverageAnalyzer.describe(p.normal.simd),
                                 p.area / 100, p.flatnessRMS))
                 }
-                if r.features.planes.isEmpty && r.features.cylinders.isEmpty { Text("Ninguno (superficie orgánica).").foregroundStyle(.secondary) }
+                if r.features.planes.isEmpty && r.features.cylinders.isEmpty { Text("None (organic surface).").foregroundStyle(.secondary) }
             }
             .font(.caption.monospaced())
             .frame(maxWidth: .infinity, alignment: .leading)
         }
 
         if !r.knownDimensions.isEmpty {
-            GroupBox("Cotas conocidas") {
+            GroupBox("Known dimensions") {
                 Grid(alignment: .leading, verticalSpacing: 4) {
                     ForEach(r.knownDimensions, id: \.id) { d in
                         GridRow {
                             Text("\(d.id) \(d.name)")
                             Text(String(format: "%.2f ± %.2f", d.nominalMillimeters, d.toleranceMillimeters))
                             Text(d.measuredMillimeters.map { String(format: "%.2f mm", $0) } ?? "—")
-                            Text(d.status == .ok ? "OK" : d.status == .outOfTolerance ? "Fuera" : "Sin resolver")
+                            Text(d.status == .ok ? "OK" : d.status == .outOfTolerance ? "Out" : "Unresolved")
                                 .foregroundStyle(d.status == .ok ? .green : d.status == .outOfTolerance ? .red : .orange)
                         }
                     }
@@ -167,7 +167,7 @@ struct IssueRow: View {
     }
 }
 
-/// Imagen del disco cargada fuera del cuerpo de la vista (antes se releía del disco en cada redibujado).
+/// Image from disk loaded outside the view body (previously it was re-read from disk on every redraw).
 struct DiskImage: View {
     let url: URL
     @ViewState private var image: NSImage?
@@ -183,7 +183,7 @@ struct DiskImage: View {
     }
 }
 
-// MARK: - Cotas conocidas (pestaña Modelo)
+// MARK: - Known dimensions (Model tab)
 
 struct KnownDimensionsSection: View {
     @Environment(StudioModel.self) private var model
@@ -198,26 +198,26 @@ struct KnownDimensionsSection: View {
     var needed: Int { kind == .overall ? 0 : kind == .diameter ? 1 : 2 }
 
     var body: some View {
-        Section("Cotas conocidas") {
+        Section("Known dimensions") {
             ForEach(item.manifest.knownDimensions, id: \.id) { (d: KnownDimension) in
                 KnownDimensionRow(dimension: d) { model.deleteKnownDimension(d.id) }
             }
-            TextField("Nombre (p. ej. Agujero de montaje)", text: $name)
-            Picker("Tipo", selection: $kind) {
+            TextField("Name (e.g. Mounting hole)", text: $name)
+            Picker("Type", selection: $kind) {
                 ForEach(KnownDimension.Kind.allCases, id: \.self) { Text($0.displayName).tag($0) }
             }
             if kind == .overall {
-                Picker("Eje", selection: $axis) { Text("X").tag("x"); Text("Y").tag("y"); Text("Z (alto)").tag("z") }
+                Picker("Axis", selection: $axis) { Text("X").tag("x"); Text("Y").tag("y"); Text("Z (height)").tag("z") }
             } else {
-                Text(kind == .diameter ? "Marca un punto sobre el agujero o resalte (punto A), o déjalo sin marcar y que lo busque tu IA conectada."
-                     : "Marca los puntos A y B en el visor (en cada cara, para un espesor).")
+                Text(kind == .diameter ? "Mark a point on the hole or boss (point A), or leave it unmarked and let your connected AI find it."
+                     : "Mark points A and B in the viewer (on each face, for a thickness).")
                     .font(.caption).foregroundStyle(.secondary)
             }
             HStack {
                 TextField("Nominal (mm)", text: $nominal)
-                TextField("Tolerancia ± (mm)", text: $tolerance)
+                TextField("Tolerance ± (mm)", text: $tolerance)
             }
-            Button("Añadir cota") {
+            Button("Add dimension") {
                 let anchors = points.count >= needed ? Array(points.prefix(needed)) : []
                 model.addKnownDimension(name: name.isEmpty ? kind.displayName : name, kind: kind, nominal: nominal, tolerance: tolerance,
                                         anchors: anchors, axis: kind == .overall ? axis : nil)
@@ -235,7 +235,7 @@ struct KnownDimensionRow: View {
 
     var detail: String {
         let base = "\(dimension.kind.displayName) " + String(format: "%.2f ± %.2f mm", dimension.nominalMillimeters, dimension.toleranceMillimeters)
-        return dimension.hasReferences ? base : base + " · sin referencia"
+        return dimension.hasReferences ? base : base + " · no reference"
     }
 
     var body: some View {
