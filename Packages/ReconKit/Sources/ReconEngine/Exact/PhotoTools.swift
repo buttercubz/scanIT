@@ -142,7 +142,11 @@ public enum PhotoTools {
                 return (c, r * pow(min(3, max(0.2, (sharp[c.shotIndex] ?? typical) / typical)), 0.25), r)
             }.sorted { $0.score > $1.score }
         }
-        guard let best = ranked.first else { throw ShapeError("ninguna foto ve esa cara de frente: revisa plane, at y side") }
+        guard let best = ranked.first else {
+            let facing = bench.cameras.filter { resolution($0) > 0 }.count
+            throw ShapeError(facing > 0 ? "\(facing) fotos miran hacia ahí, pero la propia pieza tapa ese plano: at tiene que ser la superficie (p. ej. la cara, no el centro de la pieza)"
+                : "ninguna foto mira esa cara de frente: prueba el otro side, o revisa plane y rect")
+        }
         let scale = min(1200 / size.x, 1200 / size.y, 40) // px por mm
         let w = max(2, Int(size.x * scale)), h = max(2, Int(size.y * scale))
         // Vista desde el lado de la normal: si no, la cara saldría en espejo.
@@ -288,31 +292,38 @@ public enum PhotoTools {
         let local = mesh.positions.map { p -> (SIMD2<Double>, Double) in plane.split(place.local(SIMD3<Double>(p))) }
         // Un pelo fuera del plano: un vértice justo en él partiría el contorno.
         let h = at + 1.37e-5
-        var next: [UInt64: (UInt64, SIMD2<Double>)] = [:]
-        func key(_ a: UInt32, _ b: UInt32) -> UInt64 { UInt64(min(a, b)) << 32 | UInt64(max(a, b)) }
-        func cross(_ a: UInt32, _ b: UInt32) -> SIMD2<Double> {
-            let (p, x) = local[Int(a)], (q, y) = local[Int(b)]
-            return p + (q - p) * ((h - x) / (y - x))
+        // Vértices en el mismo sitio, uno solo: en una malla escaneada hay bordes dobles que cortarían el contorno.
+        var welded: [SIMD3<Float>: UInt32] = [:]
+        let same = mesh.positions.enumerated().map { i, p -> UInt32 in
+            if let j = welded[p] { return j }
+            welded[p] = UInt32(i)
+            return UInt32(i)
         }
+        // Cada triángulo cortado da un tramo entre dos de sus aristas. Se encadenan por las aristas que comparten, sin fiarse
+        // de hacia dónde mira cada triángulo.
+        func key(_ a: UInt32, _ b: UInt32) -> UInt64 { UInt64(min(a, b)) << 32 | UInt64(max(a, b)) }
+        var point: [UInt64: SIMD2<Double>] = [:], links: [UInt64: [UInt64]] = [:]
         for t in stride(from: 0, to: mesh.indices.count - 2, by: 3) {
-            let v = [mesh.indices[t], mesh.indices[t + 1], mesh.indices[t + 2]]
+            let v = [same[Int(mesh.indices[t])], same[Int(mesh.indices[t + 1])], same[Int(mesh.indices[t + 2])]]
             let above = v.map { local[Int($0)].1 > h }
             guard above[0] != above[1] || above[1] != above[2] else { continue }
-            var enter: (UInt64, SIMD2<Double>)?, leave: (UInt64, SIMD2<Double>)?
+            var ends: [UInt64] = []
             for k in 0..<3 where above[k] != above[(k + 1) % 3] {
-                let e = (key(v[k], v[(k + 1) % 3]), cross(v[k], v[(k + 1) % 3]))
-                if above[k] { enter = e } else { leave = e }
+                let a = v[k], b = v[(k + 1) % 3], e = key(a, b), (p, x) = local[Int(a)], (q, y) = local[Int(b)]
+                if point[e] == nil { point[e] = p + (q - p) * ((h - x) / (y - x)) }
+                ends.append(e)
             }
-            if let enter, let leave { next[enter.0] = (leave.0, enter.1) }
+            guard ends.count == 2, ends[0] != ends[1] else { continue }
+            links[ends[0], default: []].append(ends[1])
+            links[ends[1], default: []].append(ends[0])
         }
         var loops: [Loop] = [], used: Set<UInt64> = []
-        for start in next.keys.sorted() where !used.contains(start) {
-            var points: [SIMD2<Double>] = [], k = start, closed = false
-            while let (to, p) = next[k], used.insert(k).inserted {
-                points.append(p)
-                k = to
-                if k == start { closed = true; break }
-            }
+        // Primero los que tienen extremo (contornos abiertos), desde su punta; luego los cerrados.
+        for start in links.keys.sorted(by: { (links[$0]!.count == 1 ? 0 : 1, $0) < (links[$1]!.count == 1 ? 0 : 1, $1) }) where !used.contains(start) {
+            var chain = [start]
+            used.insert(start)
+            while let next = links[chain.last!]!.first(where: { !used.contains($0) }) { chain.append(next); used.insert(next) }
+            let points = chain.map { point[$0]! }, closed = chain.count > 2 && links[chain.last!]!.contains(start)
             guard points.count >= 3 else { continue }
             let area = abs(Polygon2.area(points))
             guard area > 0.2 else { continue }
@@ -525,6 +536,10 @@ enum Polygon2 {
         guard abs(m.determinant) > 1e-12 else { return nil }
         let s = m.inverse * b, c = SIMD2(s.x, s.y) / 2, r = (max(0, s.z + simd_length_squared(c))).squareRoot()
         let e = p.map { abs(simd_distance($0 - c0, c) - r) }.sorted()
+        // Que dé (casi) la vuelta: una pared algo curva también «encaja» en un círculo enorme.
+        var seen: Set<Int> = []
+        for q in p { let v = q - c0 - c; seen.insert(Int((atan2(v.y, v.x) + .pi) / (2 * .pi) * 24) % 24) }
+        guard seen.count >= 20 else { return nil }
         guard e[e.count * 9 / 10] < max(0.35, r * 0.04) else { return nil }
         return (c0 + c, r, e[e.count / 2])
     }

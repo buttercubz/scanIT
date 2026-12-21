@@ -126,6 +126,11 @@ struct ExactModelTests {
         #expect(simd_distance(hi - lo, [60, 34]) < 0.1 && low[0].circle == nil)
         let circle = try #require(high.first?.circle)
         #expect(high.count == 1 && abs(circle.radius - 9) < 0.05 && simd_distance(circle.center, [16, 0]) < 0.05)
+        // Una malla escaneada trae vértices repetidos y triángulos girados: el contorno sale entero igual.
+        var messy = TriangleMesh(positions: mesh.indices.map { mesh.positions[Int($0)] }, indices: (0..<UInt32(mesh.indices.count)).map { $0 })
+        for t in stride(from: 0, to: messy.indices.count, by: 15) { messy.indices.swapAt(t, t + 1) }
+        let again = try PhotoTools.section(messy, place: place, plane: .xy, at: 9)
+        #expect(again.count == 1 && again[0].closed && abs(again[0].area - low[0].area) < 0.5)
     }
 
     // MARK: - En una sesión
