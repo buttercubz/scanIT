@@ -115,6 +115,21 @@ struct LinkUpgradeTests {
         #expect(welcome == .welcome(accepted: true, reason: nil, serverName: "Mac"))
     }
 
+    @Test("Each app knows whether the other one is from another version")
+    func versions() throws {
+        let info: [String: Any] = ["CFBundleShortVersionString": "0.3", "CFBundleVersion": "98", "ScanITCommit": "3ead590+"]
+        let mine = try #require(AppVersion(info: info))
+        #expect(mine.text == "0.3 (98 · 3ead590+)" && AppVersion(info: [:]) == nil)
+        #expect(AppVersion(version: "0.3", build: 98).text == "0.3 (98)", "built without git")
+        #expect(AppVersion.difference(of: mine, from: mine) == nil)
+        #expect(AppVersion.difference(of: .init(version: "0.3", build: 90), from: mine) == .older)
+        #expect(AppVersion.difference(of: .init(version: "0.4", build: 120), from: mine) == .newer)
+        #expect(AppVersion.difference(of: nil, from: mine) == .older, "from before they told each other")
+        #expect(AppVersion.difference(of: mine, from: nil) == nil, "the command line tools carry no version")
+        let greeting = TransferMessage.hello(.init(sessionID: UUID(), sessionName: "", deviceName: "iPhone", fileCount: 0, totalBytes: 0, appVersion: mine))
+        #expect(try JSONDecoder().decode(TransferMessage.self, from: JSONEncoder().encode(greeting)) == greeting)
+    }
+
     /// `ShotRecord` and `SessionManifest` keep the field list by hand: a missing one is lost on save without warning (it
     /// happened with `mergedFrom`, and the photos added from another scan disappeared on the next sync).
     @Test func everyFieldSurvivesTheDisk() throws {

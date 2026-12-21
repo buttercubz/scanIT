@@ -1388,6 +1388,12 @@ struct SettingsView: View {
                 } footer: {
                     Text(model.hasLiDAR ? "Your iPhone has LiDAR: the scale comes automatically." : "Your iPhone has no LiDAR: the scale comes from ARKit (±1–2%) and, more precisely, from the calibration sheet.")
                 }
+
+                Section {
+                    LabeledContent("Version") { Text(AppVersion.current?.text ?? "–").textSelection(.enabled) }
+                } footer: {
+                    if let notice = model.versionNotice { Label(notice, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)

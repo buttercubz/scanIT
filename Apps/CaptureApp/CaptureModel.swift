@@ -379,6 +379,17 @@ final class CaptureModel {
         }
     }
     var linkStatus: LinkStatus = .off
+    /// Says that ReconStudio on the linked Mac is from another version than this app.
+    private(set) var versionNotice: String?
+
+    static func versionNotice(mac: AppVersion?, mine: AppVersion? = .current) -> String? {
+        let which = mac.map { " (\($0.text))" } ?? ""
+        return switch AppVersion.difference(of: mac, from: mine) {
+        case .older: "ReconStudio on the Mac is older than this app\(which): update it too."
+        case .newer: "ReconStudio on the Mac is newer than this app\(which): update scanIT on the iPhone too."
+        case nil: nil
+        }
+    }
     var macFeedback: LiveFeedback?
     /// The part according to the Mac's preview, with its colors, and the map of what is left to photograph.
     var macImage: UIImage?
@@ -1377,6 +1388,7 @@ final class CaptureModel {
             if let given = await link.issuedKey, let data = try? JSONEncoder().encode(given),
                LinkKeychain.save(data, service: Self.keyService, account: name) { self.codeTypedFor = nil }
             self.connectedAt = Date()
+            self.versionNotice = Self.versionNotice(mac: await link.macVersion)
             Task { [weak self] in for await (request, images) in link.photoRequests { self?.received(request, images: images) } }
             self.linkStatus = .connected(name)
             self.previewRelay.setLink(link)

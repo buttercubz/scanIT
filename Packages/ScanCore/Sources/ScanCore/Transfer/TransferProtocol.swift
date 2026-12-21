@@ -48,6 +48,8 @@ public struct TransferHello: Codable, Sendable, Equatable {
     public var features: [String]?
     /// It has connected with the code and wants an own key for next times.
     public var wantsKey: Bool?
+    /// The iPhone's app; `nil` in earlier versions.
+    public var appVersion: AppVersion?
 
     public enum Role: String, Codable, Sendable {
         /// Sending or syncing files of the session `sessionID`.
@@ -57,7 +59,8 @@ public struct TransferHello: Codable, Sendable, Equatable {
     }
 
     public init(protocolVersion: Int = TransferProtocol.version, sessionID: UUID, sessionName: String, deviceName: String,
-                fileCount: Int, totalBytes: Int64, role: Role? = nil, features: [String]? = LinkFeature.all, wantsKey: Bool? = nil) {
+                fileCount: Int, totalBytes: Int64, role: Role? = nil, features: [String]? = LinkFeature.all, wantsKey: Bool? = nil,
+                appVersion: AppVersion? = .current) {
         self.protocolVersion = protocolVersion
         self.sessionID = sessionID
         self.sessionName = sessionName
@@ -67,6 +70,7 @@ public struct TransferHello: Codable, Sendable, Equatable {
         self.role = role
         self.features = features
         self.wantsKey = wantsKey
+        self.appVersion = appVersion
     }
 
     public func supports(_ feature: LinkFeature) -> Bool { features?.contains(feature.rawValue) == true }
@@ -187,8 +191,8 @@ extension LiveFeedback {
 
 public enum TransferMessage: Codable, Sendable, Equatable {
     case hello(TransferHello)
-    /// `features`: what the Mac can do (`LinkFeature`). `key`: this iPhone's own key, if it asked for it.
-    case welcome(accepted: Bool, reason: String?, serverName: String, features: [String]? = nil, key: LinkKey? = nil)
+    /// `features`: what the Mac can do (`LinkFeature`). `key`: this iPhone's own key, if it asked for it. `app`: the Mac's app.
+    case welcome(accepted: Bool, reason: String?, serverName: String, features: [String]? = nil, key: LinkKey? = nil, app: AppVersion? = nil)
     case offer(path: String, size: Int64, sha256: String)
     /// `resumeFrom == size` means the Mac already has the file verified.
     case offerReply(path: String, resumeFrom: Int64)
@@ -419,7 +423,7 @@ public final class TransferReceiver {
             hello = h
             onEvent(.init(kind: .accepted(h)))
             return [.welcome(accepted: true, reason: nil, serverName: serverName, features: LinkFeature.all,
-                             key: h.isLive && h.wantsKey == true ? issueKey() : nil)]
+                             key: h.isLive && h.wantsKey == true ? issueKey() : nil, app: .current)]
 
         case .offer(let path, let size, let sha):
             let folder = try requireSession()

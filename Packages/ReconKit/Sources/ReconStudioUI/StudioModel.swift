@@ -937,7 +937,16 @@ public final class StudioModel {
                     livePeer = peer
                     live = LiveCapture(deviceName: hello.deviceName)
                     appendTransfer("● Live: \(hello.deviceName)")
-                    if !showLive { say("\(hello.deviceName) is capturing live", actionTitle: "View", action: .showLive) }
+                    if let gap = AppVersion.difference(of: hello.appVersion) {
+                        // Each one is installed on its own, and updating only one is easy to miss.
+                        let which = hello.appVersion.map { " (\($0.text))" } ?? ""
+                        let text = gap == .older ? "scanIT on \(hello.deviceName) is older than this ReconStudio\(which): update it too"
+                            : "scanIT on \(hello.deviceName) is newer than this ReconStudio\(which): update ReconStudio too"
+                        appendTransfer("⚠︎ \(text)")
+                        say(text, actionTitle: showLive ? nil : "View live", action: showLive ? nil : .showLive)
+                    } else if !showLive {
+                        say("\(hello.deviceName) is capturing live", actionTitle: "View", action: .showLive)
+                    }
                     startCoordinator()
                     deliveredPhotoRequests = []
                 } else {

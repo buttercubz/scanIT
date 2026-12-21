@@ -388,7 +388,7 @@ public final class TransferServer: @unchecked Sendable {
                         let (message, payload) = beats ? try await conn.receive(timeout: Self.silenceLimit) : try await conn.receive()
                         for reply in try receiver.handle(message, payload: payload) {
                             try await conn.send(reply)
-                            if case .welcome(let accepted, _, _, _, _) = reply {
+                            if case .welcome(let accepted, _, _, _, _, _) = reply {
                                 guard accepted else { throw FramedConnection.ConnectionError.closed }
                                 if let h = receiver.hello, h.isLive {
                                     self.setLive(conn, h)
@@ -588,6 +588,7 @@ public enum TransferClient {
         var features: [String]
         /// Own key the Mac has just given.
         var key: LinkKey?
+        var app: AppVersion?
         func supports(_ f: LinkFeature) -> Bool { features.contains(f.rawValue) }
     }
 
@@ -605,11 +606,11 @@ public enum TransferClient {
                 throw e
             }
             try await c.send(.hello(hello))
-            guard case .welcome(let ok, let reason, let server, let features, let given) = try await c.receive(timeout: timeout).0 else {
+            guard case .welcome(let ok, let reason, let server, let features, let given, let app) = try await c.receive(timeout: timeout).0 else {
                 throw TransferClientError.unexpected("expected welcome")
             }
             guard ok else { throw TransferClientError.rejected(reason ?? "no reason given") }
-            return (c, Welcome(serverName: server, features: features ?? [], key: given))
+            return (c, Welcome(serverName: server, features: features ?? [], key: given, app: app))
         } catch {
             c.cancel()
             throw error

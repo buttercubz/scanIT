@@ -141,7 +141,7 @@ public actor MCPServer {
     }
 
     private static var identity: JSONValue {
-        ["name": "scanit", "title": "scanIT", "version": .string(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")]
+        ["name": "scanit", "title": "scanIT", "version": .string(AppVersion.current?.text ?? "development")]
     }
 
     private func caller(_ params: JSONValue) throws -> Caller {

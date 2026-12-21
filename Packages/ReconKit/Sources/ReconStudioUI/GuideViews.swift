@@ -105,10 +105,23 @@ struct GuideCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        CommandGroup(replacing: .appInfo) {
+            Button("About ReconStudio") { Self.showAbout() }
+        }
         CommandGroup(replacing: .help) {
             Button("ReconStudio Guide") { openWindow(id: StudioGuideView.windowID) }
                 .keyboardShortcut("?", modifiers: .command)
         }
+    }
+
+    /// The system's panel, with the commit next to the build number and a link to the code.
+    static func showAbout() {
+        let link = NSAttributedString(string: "github.com/buttercubz/scanIT", attributes: [
+            .link: URL(string: "https://github.com/buttercubz/scanIT")!, .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize)])
+        var options: [NSApplication.AboutPanelOptionKey: Any] = [.credits: link]
+        if let current = AppVersion.current { options[.version] = current.buildText }
+        NSApplication.shared.orderFrontStandardAboutPanel(options: options)
+        NSApplication.shared.activate()
     }
 }
 

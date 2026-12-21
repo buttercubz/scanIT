@@ -563,6 +563,10 @@ It runs the packages and the iPhone app (in the first available simulator) at th
 
 In ReconStudio's scheme use the *Release* configuration to process real scans.
 
+Each app says exactly what it was built from, for example `0.3 (85 · 3ead590)`: version, number of commits and last commit, with a `+` if there were
+uncommitted changes. It is in *ReconStudio › About ReconStudio* and in the iPhone's *Settings*. When they connect, each app warns if the other one is
+from another build.
+
 The texts of the guide live in `ScanCore/Guide/Guide.swift`; after changing them, `scanit guide --out docs/GUIDE.md` writes the copy.
 
 ---
@@ -586,6 +590,8 @@ Averaged over a whole scan, TrueDepth itself is off by 0.5–0.7 mm, which is wh
 ---
 
 ## Limits and open issues
+
+What is left to do or to check is in [docs/PENDING.md](docs/PENDING.md). The main limits:
 
 - **A badly printed sheet is the easiest way to get a wrong size.** The three examples above were scanned on an A4 sheet printed on Letter
   paper, where 140 mm came out as about 129. The apps notice when there is a depth sensor or a guided capture to compare with; in manual mode
@@ -639,7 +645,8 @@ Packages/
       Assistant/             MCP server, its tools, timeline
     ReconStudioUI/           windows and panels of the Mac app
     scanit/                  command line
-docs/                        guide, engineering log, sheet to print, images
+docs/                        guide, pending items, engineering log, sheet to print, images
+CLAUDE.md                    instructions for AI coding assistants
 scripts/test.sh              all the tests
 ```
 

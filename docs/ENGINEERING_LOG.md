@@ -1438,3 +1438,13 @@ Found while writing them:
 - A "Start" that did not find the part left an empty scan behind. The scan is now created once the part is located.
 - The Mac greets the iPhone an instant before it can send it anything, and what was sent in between was lost. ReconStudio covered it by waiting
   0.6 s; now the receiver says when the iPhone is ready (`liveReady`).
+
+## Which build each app is
+
+Both apps had always said "0.2 (1)", so there was no way to know whether the latest one was installed, or whether only one of the two had been updated.
+
+- `scripts/stamp-version.sh`, a build phase of both, writes the number of commits and the last commit into the app. `ENABLE_USER_SCRIPT_SANDBOXING` is off
+  because the script reads the git history.
+- `AppVersion` travels in the link's greeting, in both directions, as an optional field. Whoever does not send it is from before.
+- Pending items, until now scattered through this document, are in [PENDING.md](PENDING.md).
+

@@ -79,6 +79,9 @@ public actor LiveLink {
 
     public var isConnected: Bool { control != nil }
 
+    /// Version of ReconStudio on the other side; `nil` in the ones from before it was sent.
+    public private(set) var macVersion: AppVersion?
+
     /// Opens the live channel (only once per link). Returns the Mac's name.
     @discardableResult
     public func connect(timeout: TimeInterval = 15) async throws -> String {
@@ -89,6 +92,7 @@ public actor LiveLink {
                                   role: .live, wantsKey: key.isCode)
         let (connection, welcome) = try await TransferClient.open(endpoint: endpoint, key: key, hello: hello, timeout: timeout)
         if let given = welcome.key { (issued, key) = (given, given) }
+        macVersion = welcome.app
         control = connection
         endpoint = connection.connection.endpoint
         let continuation = feedbackContinuation, requests = requestContinuation
